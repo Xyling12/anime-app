@@ -6,6 +6,8 @@ import com.anipulse.app.data.AnimeRepository
 import com.anipulse.app.data.db.ContinueHidden
 import com.anipulse.app.data.db.ContinueHiddenDao
 import com.anipulse.app.data.db.EpisodeProgress
+import com.anipulse.app.data.db.Favorite
+import com.anipulse.app.data.db.FavoriteDao
 import com.anipulse.app.data.db.ProgressDao
 import com.anipulse.app.data.shikimori.ShikiAnime
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -15,6 +17,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -22,8 +25,9 @@ import javax.inject.Inject
 
 data class HomeState(
     val banner: List<ShikiAnime> = emptyList(),    // топ-онгоинги для карусели
+    val ongoing: List<ShikiAnime> = emptyList(),   // сейчас выходит
     val forYou: List<ShikiAnime> = emptyList(),    // персональные рекомендации
-    val popular: List<ShikiAnime> = emptyList(),   // популярное всех времён
+    val popular: List<ShikiAnime> = emptyList(),   // популярное у пользователей
     val topRated: List<ShikiAnime> = emptyList(),  // высший рейтинг
     val pulseRatings: Map<Long, Double> = emptyMap(),
     val isLoading: Boolean = true,
@@ -34,10 +38,36 @@ data class HomeState(
 class HomeViewModel @Inject constructor(
     private val progressDao: ProgressDao,
     private val continueHiddenDao: ContinueHiddenDao,
+    private val favoriteDao: FavoriteDao,
     private val repo: AnimeRepository,
     private val gateway: com.anipulse.app.data.GatewayApi,
     private val syncRepository: com.anipulse.app.data.SyncRepository,
 ) : ViewModel() {
+
+    val favoriteIds: StateFlow<Set<Long>> = favoriteDao.all()
+        .map { list -> list.map { it.animeId }.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    fun toggleFavorite(anime: ShikiAnime, onResult: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            val exists = anime.id in favoriteIds.value
+            if (exists) {
+                favoriteDao.delete(anime.id)
+                runCatching { syncRepository.deleteFavorite(anime.id) }
+                onResult(false)
+            } else {
+                val fav = Favorite(
+                    animeId = anime.id,
+                    title = anime.russian?.ifBlank { null } ?: anime.name,
+                    score = anime.score,
+                    status = "planned",
+                )
+                favoriteDao.upsert(fav)
+                runCatching { syncRepository.pushFavorite(fav) }
+                onResult(true)
+            }
+        }
+    }
 
     /**
      * Лента «Продолжить просмотр»: недосмотренные тайтлы, свежие сверху, без скрытых.
@@ -49,7 +79,7 @@ class HomeViewModel @Inject constructor(
     val continueWatching: StateFlow<List<EpisodeProgress>> =
         combine(progressDao.continueWatching(), continueHiddenDao.all()) { list, hidden ->
             val hiddenAt = hidden.associate { it.animeId to it.hiddenAt }
-            list.mapNotNull { item ->
+            list.distinctBy { it.animeId }.mapNotNull { item ->
                 if (item.updatedAt <= (hiddenAt[item.animeId] ?: Long.MIN_VALUE)) return@mapNotNull null
                 when {
                     !item.watched && item.positionMs > 1000 -> item
@@ -69,9 +99,22 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    /** Отмена скрытия — кнопка «Вернуть» в снекбаре. */
+    /** Отмена скрытия — кнопка «Вернуть» в снекбаре. Поднимает updatedAt прогресса выше hiddenAt, чтобы синк не спрятал тайтл обратно. */
     fun unhideFromContinue(animeId: Long) {
-        viewModelScope.launch { continueHiddenDao.unhide(animeId) }
+        viewModelScope.launch {
+            val prevHidden = runCatching {
+                continueHiddenDao.allOnce().firstOrNull { it.animeId == animeId }?.hiddenAt
+            }.getOrNull() ?: 0L
+            continueHiddenDao.unhide(animeId)
+            val latest = runCatching {
+                progressDao.forAnime(animeId).maxByOrNull { it.updatedAt }
+            }.getOrNull()
+            if (latest != null) {
+                val bumped = latest.copy(updatedAt = maxOf(System.currentTimeMillis(), prevHidden + 1L))
+                progressDao.upsert(bumped)
+                runCatching { syncRepository.pushProgress(bumped) }
+            }
+        }
     }
 
     private val _state = MutableStateFlow(HomeState())
@@ -96,6 +139,7 @@ class HomeViewModel @Inject constructor(
             _state.update {
                 it.copy(
                     banner = ong.shuffled().take(8),
+                    ongoing = ong,
                     popular = popularItems,
                     topRated = rankedItems,
                     isLoading = false,

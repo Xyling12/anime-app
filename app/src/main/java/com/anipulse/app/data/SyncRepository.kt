@@ -1,5 +1,7 @@
 package com.anipulse.app.data
 
+import androidx.room.withTransaction
+import com.anipulse.app.data.db.AppDatabase
 import com.anipulse.app.data.db.ContinueHidden
 import com.anipulse.app.data.db.ContinueHiddenDao
 import com.anipulse.app.data.db.EpisodeProgress
@@ -13,6 +15,7 @@ import javax.inject.Singleton
 
 @Singleton
 class SyncRepository @Inject constructor(
+    private val db: AppDatabase,
     private val gateway: GatewayApi,
     private val settings: SettingsStore,
     private val progressDao: ProgressDao,
@@ -57,24 +60,49 @@ class SyncRepository @Inject constructor(
     }
 
     private suspend fun apply(payload: SyncPayload) {
-        payload.progress.forEach {
-            if (it.deleted) progressDao.delete(it.animeId, it.episode) else progressDao.upsert(it.toEntity())
-        }
-        payload.favorites.forEach {
-            if (it.deleted) favoriteDao.delete(it.animeId) else favoriteDao.upsert(it.toEntity())
-        }
-        if (payload.hiddenContinue.isNotEmpty()) {
-            val existing = continueHiddenDao.allOnce().associate { it.animeId to it.hiddenAt }
-            payload.hiddenContinue.forEach { (idStr, hiddenAt) ->
-                val animeId = idStr.toLongOrNull() ?: return@forEach
-                val prev = existing[animeId]
-                if (prev == null || hiddenAt > prev) {
-                    continueHiddenDao.hide(ContinueHidden(animeId, hiddenAt))
+        db.withTransaction {
+            if (payload.progress.isNotEmpty()) {
+                val existingProgress = progressDao.allOnce().associateBy { it.animeId to it.episode }
+                payload.progress.forEach { remote ->
+                    val local = existingProgress[remote.animeId to remote.episode]
+                    if (shouldApplyRemote(remote.updatedAt, local?.updatedAt)) {
+                        if (remote.deleted) {
+                            progressDao.delete(remote.animeId, remote.episode)
+                        } else {
+                            progressDao.upsert(remote.toEntity())
+                        }
+                    }
+                }
+            }
+            if (payload.favorites.isNotEmpty()) {
+                val existingFavorites = favoriteDao.allOnce().associateBy { it.animeId }
+                payload.favorites.forEach { remote ->
+                    val local = existingFavorites[remote.animeId]
+                    if (shouldApplyRemote(remote.updatedAt, local?.addedAt)) {
+                        if (remote.deleted || remote.status == "none") {
+                            favoriteDao.delete(remote.animeId)
+                        } else {
+                            favoriteDao.upsert(remote.toEntity())
+                        }
+                    }
+                }
+            }
+            if (payload.hiddenContinue.isNotEmpty()) {
+                val existing = continueHiddenDao.allOnce().associate { it.animeId to it.hiddenAt }
+                payload.hiddenContinue.forEach { (idStr, hiddenAt) ->
+                    val animeId = idStr.toLongOrNull() ?: return@forEach
+                    val prev = existing[animeId]
+                    if (prev == null || hiddenAt > prev) {
+                        continueHiddenDao.hide(ContinueHidden(animeId, hiddenAt))
+                    }
                 }
             }
         }
     }
 }
+
+internal fun shouldApplyRemote(remoteUpdatedAt: Long, localUpdatedAt: Long?): Boolean =
+    localUpdatedAt == null || remoteUpdatedAt >= localUpdatedAt
 
 private fun EpisodeProgress.toSynced() = SyncedProgress(
     animeId, episode, positionMs, durationMs, watched, dubId, title, posterId, totalEpisodes, updatedAt,

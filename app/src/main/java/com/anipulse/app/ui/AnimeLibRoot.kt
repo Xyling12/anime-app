@@ -1,6 +1,7 @@
 package com.anipulse.app.ui
 
 import com.anipulse.app.ui.common.topSafePadding
+import com.anipulse.app.ui.common.tvFocusHighlight
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -100,7 +101,11 @@ private val tabs = listOf(
 )
 
 @Composable
-fun AnimeLibRoot(menuViewModel: RootMenuViewModel = androidx.hilt.navigation.compose.hiltViewModel()) {
+fun AnimeLibRoot(
+    pendingAnimeId: Long? = null,
+    onConsumePendingAnimeId: () -> Unit = {},
+    menuViewModel: RootMenuViewModel = androidx.hilt.navigation.compose.hiltViewModel(),
+) {
     val isDarkTheme by menuViewModel.isDarkTheme.collectAsState()
     AnimeLibTheme(darkTheme = isDarkTheme) {
         val view = androidx.compose.ui.platform.LocalView.current
@@ -113,6 +118,13 @@ fun AnimeLibRoot(menuViewModel: RootMenuViewModel = androidx.hilt.navigation.com
         }
 
         val navController = rememberNavController()
+        androidx.compose.runtime.LaunchedEffect(pendingAnimeId) {
+            val id = pendingAnimeId ?: return@LaunchedEffect
+            onConsumePendingAnimeId()
+            navController.navigate("title/$id") {
+                launchSingleTop = true
+            }
+        }
         val backStack by navController.currentBackStackEntryAsState()
         val currentDestination = backStack?.destination
         // Нижняя навигация + общая шапка видны только на 5 основных вкладках;
@@ -170,6 +182,7 @@ fun AnimeLibRoot(menuViewModel: RootMenuViewModel = androidx.hilt.navigation.com
                         androidx.compose.material3.NavigationRailItem(
                             selected = selected,
                             onClick = { navController.switchTab(tab.route) },
+                            modifier = Modifier.tvFocusHighlight(androidx.compose.foundation.shape.RoundedCornerShape(12.dp)),
                             icon = {
                                 Icon(
                                     if (selected) tab.activeIcon else tab.inactiveIcon,
@@ -293,9 +306,15 @@ fun AnimeLibRoot(menuViewModel: RootMenuViewModel = androidx.hilt.navigation.com
                                 )
                             }
                         }
-                composable("catalog") {
+                composable("catalog") { entry ->
+                    val initialGenreId = remember(entry) {
+                        entry.savedStateHandle.remove<Long>("initialGenreId")
+                    }
                     CompositionLocalProvider(LocalAnimatedVisibilityScope provides this@composable) {
-                        CatalogScreen(onTitleClick = { id -> navController.navigate("title/$id") })
+                        CatalogScreen(
+                            onTitleClick = { id -> navController.navigate("title/$id") },
+                            initialGenreId = initialGenreId,
+                        )
                     }
                 }
                 composable("schedule") {
@@ -304,9 +323,13 @@ fun AnimeLibRoot(menuViewModel: RootMenuViewModel = androidx.hilt.navigation.com
                     }
                 }
                 composable("library") { entry ->
+                    val initialFilter = remember(entry) {
+                        entry.savedStateHandle.remove<String>("initialFilter")
+                    }
                     com.anipulse.app.ui.library.LibraryScreen(
                         onTitleClick = { id -> navController.navigate("title/$id") },
-                        initialFilter = entry.savedStateHandle.get<String>("initialFilter"),
+                        onPlayDownloaded = { navController.navigate("player") },
+                        initialFilter = initialFilter,
                     )
                 }
                 composable("profile") { 
@@ -327,6 +350,11 @@ fun AnimeLibRoot(menuViewModel: RootMenuViewModel = androidx.hilt.navigation.com
                             onBack = { navController.popBackStack() },
                             onPlay = { navController.navigate("player") },
                             onOpenTitle = { id -> navController.navigate("title/$id") },
+                            onGenreClick = { genreId ->
+                                navController.switchTab("catalog")
+                                navController.getBackStackEntry("catalog")
+                                    .savedStateHandle["initialGenreId"] = genreId
+                            },
                         )
                     }
                 }
@@ -339,7 +367,14 @@ fun AnimeLibRoot(menuViewModel: RootMenuViewModel = androidx.hilt.navigation.com
                     popEnterTransition = { androidx.compose.animation.EnterTransition.None },
                     popExitTransition = { androidx.compose.animation.ExitTransition.None },
                 ) {
-                    PlayerScreen(onBack = { navController.popBackStack() })
+                    PlayerScreen(
+                        onBack = { navController.popBackStack() },
+                        onOpenTitle = { id ->
+                            navController.navigate("title/$id") {
+                                popUpTo("player") { inclusive = true }
+                            }
+                        },
+                    )
                 }
             }
         }

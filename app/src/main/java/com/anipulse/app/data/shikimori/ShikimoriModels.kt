@@ -41,6 +41,13 @@ data class ShikiCalendarEntry(
 )
 
 @Serializable
+data class ShikiStudio(
+    val id: Long = 0,
+    val name: String = "",
+    @SerialName("filtered_name") val filteredName: String? = null,
+)
+
+@Serializable
 data class ShikiAnimeDetails(
     val id: Long,
     val name: String,
@@ -54,6 +61,7 @@ data class ShikiAnimeDetails(
     @SerialName("aired_on") val airedOn: String? = null,
     val description: String? = null,
     val genres: List<ShikiGenre> = emptyList(),
+    val studios: List<ShikiStudio> = emptyList(),
     val duration: Int = 0,
     val rating: String? = null,
 )

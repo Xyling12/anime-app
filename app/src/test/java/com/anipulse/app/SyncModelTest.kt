@@ -3,9 +3,11 @@
 import com.anipulse.app.data.SyncPayload
 import com.anipulse.app.data.SyncedFavorite
 import com.anipulse.app.data.SyncedProgress
+import com.anipulse.app.data.shouldApplyRemote
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -60,10 +62,9 @@ class SyncModelTest {
 
     @Test
     fun testLwwConflictResolution() {
-        val oldProgress = SyncedProgress(animeId = 1L, episode = 1, positionMs = 5000L, updatedAt = 100L)
-        val newProgress = SyncedProgress(animeId = 1L, episode = 1, positionMs = 15000L, updatedAt = 200L)
-
-        val winningProgress = if (newProgress.updatedAt >= oldProgress.updatedAt) newProgress else oldProgress
-        assertEquals(15000L, winningProgress.positionMs)
+        assertTrue(shouldApplyRemote(remoteUpdatedAt = 100L, localUpdatedAt = null))
+        assertTrue(shouldApplyRemote(remoteUpdatedAt = 200L, localUpdatedAt = 100L))
+        assertTrue(shouldApplyRemote(remoteUpdatedAt = 200L, localUpdatedAt = 200L))
+        assertFalse(shouldApplyRemote(remoteUpdatedAt = 99L, localUpdatedAt = 100L))
     }
 }

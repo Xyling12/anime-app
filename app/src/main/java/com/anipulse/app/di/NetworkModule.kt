@@ -64,5 +64,8 @@ object NetworkModule {
     @Provides
     @Singleton
     fun gateway(client: OkHttpClient): com.anipulse.app.data.GatewayApi =
-        retrofit(client, Api.GATEWAY).create(com.anipulse.app.data.GatewayApi::class.java)
+        // Авторизованные запросы (/auth/me, /sync, /notifications, /dm) не должны
+        // оседать в общем незашифрованном дисковом кэше http_cache.
+        retrofit(client.newBuilder().cache(null).build(), Api.GATEWAY)
+            .create(com.anipulse.app.data.GatewayApi::class.java)
 }

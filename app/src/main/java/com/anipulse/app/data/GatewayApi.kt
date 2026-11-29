@@ -145,7 +145,7 @@ data class TextRequest(val text: String, val replyTo: Long? = null)
 
 /** animeId: "16498" — комментарии тайтла, "16498:ep2" — комментарии серии. */
 @Serializable
-data class CommentRequest(val animeId: String, val text: String)
+data class CommentRequest(val animeId: String, val text: String, val spoiler: Boolean = false)
 
 @Serializable
 data class RatingRequest(val animeId: Long, val score: Int)

@@ -29,27 +29,10 @@ class KodikSource @Inject constructor(
     private val json = Json { ignoreUnknownKeys = true }
 
     override suspend fun findDubs(malId: Long, names: List<String>): List<Dub> = withContext(Dispatchers.IO) {
-        // Все озвучки Kodik по shikimori_id (шлюз парсит список переводов).
+        // Все озвучки и субтитры Kodik по shikimori_id (шлюз парсит список переводов).
         val body = httpGet(Api.GATEWAY + "kodik-dubs?shikimoriId=$malId") ?: return@withContext emptyList()
-        val arr = runCatching { json.parseToJsonElement(body).jsonArray }.getOrNull() ?: return@withContext emptyList()
-        arr.mapIndexedNotNull { i, el ->
-            val o = el.jsonObject
-            val link = o["link"]?.jsonPrimitive?.content ?: return@mapIndexedNotNull null
-            val title = o["title"]?.jsonPrimitive?.content?.decodeEntities()?.ifBlank { "Kodik" } ?: "Kodik"
-            val isSub = o["type"]?.jsonPrimitive?.content == "sub"
-            Dub(
-                id = "kodik:$malId:$i",
-                source = VideoSourceType.KODIK,
-                title = if (isSub) "$title (суб)" else title,
-                type = if (isSub) DubType.SUB else DubType.VOICE,
-                episodesCount = 0,
-                ref = link,
-            )
-        }
+        parseKodikDubs(malId, body, json)
     }
-
-    private fun String.decodeEntities() =
-        replace("&amp;", "&").replace("&quot;", "\"").replace("&#039;", "'").replace("&lt;", "<").replace("&gt;", ">")
 
     override suspend fun episodeStream(dub: Dub, episode: Int): EpisodeStream? = withContext(Dispatchers.IO) {
         val url = Api.GATEWAY + "kodik?link=" + URLEncoder.encode(dub.ref, "UTF-8") + "&episode=$episode"
@@ -64,7 +47,7 @@ class KodikSource @Inject constructor(
 
     private suspend fun httpGet(url: String): String? = withContext(Dispatchers.IO) {
         var lastResult: String? = null
-        for (attempt in 0..2) {
+        for (attempt in 0..1) {
             val res = runCatching {
                 client.newCall(Request.Builder().url(url).build()).execute().use { resp ->
                     if (resp.isSuccessful) resp.body?.string() else null
@@ -74,8 +57,57 @@ class KodikSource @Inject constructor(
                 lastResult = res
                 break
             }
-            if (attempt < 2) kotlinx.coroutines.delay(400L * (attempt + 1))
+            if (attempt < 1) kotlinx.coroutines.delay(400L)
         }
         lastResult
+    }
+}
+
+private val SUBTITLE_TITLE_RE = Regex("""(?i)(\.subtitles\b|\bsubtitles?\b|\bсубтитр|\(суб\))""")
+private val SUBTITLE_SUFFIX_RE = Regex("""(?i)(\.subtitles\b|\s*\(суб(?:титры)?\)\s*$)""")
+
+internal fun parseKodikDubs(
+    malId: Long,
+    body: String,
+    json: Json = Json { ignoreUnknownKeys = true },
+): List<Dub> {
+    val arr = runCatching { json.parseToJsonElement(body).jsonArray }.getOrNull() ?: return emptyList()
+    val seenIds = mutableMapOf<String, Int>()
+    return arr.mapNotNull { el ->
+        val o = el.jsonObject
+        val link = o["link"]?.jsonPrimitive?.content ?: return@mapNotNull null
+        val rawTitle = o["title"]?.jsonPrimitive?.content
+            ?.replace("&amp;", "&")
+            ?.replace("&quot;", "\"")
+            ?.replace("&#039;", "'")
+            ?.replace("&#39;", "'")
+            ?.replace("&lt;", "<")
+            ?.replace("&gt;", ">")
+            ?.trim()
+            ?.ifBlank { "Kodik" } ?: "Kodik"
+        val rawType = o["type"]?.jsonPrimitive?.content?.trim()?.lowercase().orEmpty()
+        val isSub = rawType == "sub" || rawType == "subtitles" || SUBTITLE_TITLE_RE.containsMatchIn(rawTitle)
+        val cleanTitle = if (isSub) {
+            val base = rawTitle.replace(SUBTITLE_SUFFIX_RE, "").trim().ifBlank { rawTitle }
+            "$base (суб)"
+        } else {
+            rawTitle
+        }
+        val slug = cleanTitle.lowercase()
+            .replace(Regex("[^a-zа-яё0-9]+"), "_")
+            .trim('_')
+            .ifBlank { "dub" }
+        val baseId = "kodik:$malId:${if (isSub) "sub" else "voice"}:$slug"
+        val count = (seenIds[baseId] ?: 0) + 1
+        seenIds[baseId] = count
+        val stableId = if (count == 1) baseId else "$baseId:$count"
+        Dub(
+            id = stableId,
+            source = VideoSourceType.KODIK,
+            title = cleanTitle,
+            type = if (isSub) DubType.SUB else DubType.VOICE,
+            episodesCount = 0,
+            ref = link,
+        )
     }
 }

@@ -36,6 +36,17 @@ data class EpisodeStream(
     /** Качество по умолчанию: лучшее до 720p включительно (1080p часто лагает на моб.сети). */
     fun defaultQuality(): Int? =
         byQuality.keys.filter { it <= 720 }.maxOrNull() ?: byQuality.keys.minOrNull()
+
+    /**
+     * Подбор качества с учётом настройки пользователя:
+     * 0 — авто (лучшее до 720p); иначе точное совпадение, ближайшее ниже или минимальное выше.
+     */
+    fun pickQuality(preferred: Int): Int? {
+        if (byQuality.isEmpty()) return null
+        if (preferred <= 0) return defaultQuality()
+        if (preferred in byQuality) return preferred
+        return byQuality.keys.filter { it <= preferred }.maxOrNull() ?: byQuality.keys.minOrNull()
+    }
 }
 
 /** Таймкоды для пропуска (в секундах). */

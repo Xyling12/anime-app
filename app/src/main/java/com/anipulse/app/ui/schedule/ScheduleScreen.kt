@@ -1,6 +1,8 @@
 @file:OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class)
 package com.anipulse.app.ui.schedule
 
+import com.anipulse.app.ui.common.tvFocusHighlight
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -68,12 +70,22 @@ fun ScheduleScreen(
         }
 
         if (state.tab == 0) {
-            Text(
-                "Время указано по МСК",
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Время указано по МСК",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                com.anipulse.app.ui.common.PillChip(
+                    selected = state.onlyMine,
+                    onClick = viewModel::toggleOnlyMine,
+                    label = "Только мои",
+                )
+            }
         }
 
         when {
@@ -110,7 +122,14 @@ private fun ScheduleList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> U
                 }
                 val isSelected = state.selectedDayDate == day.date
                 Surface(
-                    modifier = Modifier.weight(1f).height(58.dp).clickable { viewModel.selectDay(day.date) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(58.dp)
+                        .tvFocusHighlight(
+                            shape = RoundedCornerShape(12.dp),
+                            borderColor = if (isSelected) Color.White else Color(0xFFFF4D8D),
+                        )
+                        .clickable { viewModel.selectDay(day.date) },
                     color = if (isSelected) Color(0xFFFF3F83) else MaterialTheme.colorScheme.surfaceVariant,
                     shape = RoundedCornerShape(12.dp),
                 ) {
@@ -124,6 +143,11 @@ private fun ScheduleList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> U
 
         val selectedDay = state.days.find { it.date == state.selectedDayDate }
         if (selectedDay != null) {
+            val entries = if (state.onlyMine) {
+                selectedDay.entries.filter { it.anime.id in state.myAnimeIds }
+            } else {
+                selectedDay.entries
+            }
             LazyColumn(Modifier.fillMaxSize()) {
                 item(key = "day-${selectedDay.date}") {
                     Text(
@@ -134,7 +158,23 @@ private fun ScheduleList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> U
                         color = MaterialTheme.colorScheme.onBackground
                     )
                 }
-                items(selectedDay.entries, key = { "e-${selectedDay.date}-${it.anime.id}" }) { e ->
+                if (entries.isEmpty()) {
+                    item(key = "empty-${selectedDay.date}") {
+                        Box(
+                            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 48.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                if (state.onlyMine) "В этот день нет серий из «Моего» и подписок"
+                                else "Нет запланированных серий",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                }
+                items(entries, key = { "e-${selectedDay.date}-${it.anime.id}" }) { e ->
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -152,6 +192,7 @@ private fun ScheduleList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> U
                         Surface(
                             modifier = Modifier
                                 .weight(1f)
+                                .tvFocusHighlight(RoundedCornerShape(16.dp), scaleFocused = 1.02f)
                                 .clip(RoundedCornerShape(16.dp))
                                 .clickable { onTitleClick(e.anime.id) },
                             color = MaterialTheme.colorScheme.surface,
@@ -210,6 +251,10 @@ private fun ScheduleSegment(label: String, selected: Boolean, modifier: Modifier
     Box(
         modifier = modifier
             .height(44.dp)
+            .tvFocusHighlight(
+                shape = RoundedCornerShape(10.dp),
+                borderColor = if (selected) Color.White else Color(0xFFFF4D8D),
+            )
             .clip(RoundedCornerShape(10.dp))
             .background(if (selected) Color(0xFFFF3F83) else Color.Transparent)
             .clickable(onClick = onClick),
@@ -233,6 +278,7 @@ private fun UpdatesList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> Un
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .tvFocusHighlight(RoundedCornerShape(16.dp), scaleFocused = 1.02f)
                         .clip(RoundedCornerShape(16.dp))
                         .clickable { viewModel.openUpdate(u, onTitleClick) },
                     color = MaterialTheme.colorScheme.surface,

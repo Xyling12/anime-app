@@ -26,7 +26,13 @@ fun PillChip(
     val border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     
     Surface(
-        modifier = modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick),
+        modifier = modifier
+            .tvFocusHighlight(
+                shape = RoundedCornerShape(10.dp),
+                borderColor = if (selected) Color.White else Color(0xFFFF4D8D),
+            )
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
         color = bgColor,
         shape = RoundedCornerShape(10.dp),
         border = border

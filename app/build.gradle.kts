@@ -28,8 +28,8 @@ android {
         applicationId = "com.anipulse.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 32
-        versionName = "1.0.0"
+        versionCode = 33
+        versionName = "1.1.0"
 
         ndk {
             // Нативные библиотеки SQLCipher весят ~5 МБ на каждую архитектуру. x86 и x86_64
@@ -120,7 +120,7 @@ dependencies {
     implementation(libs.compose.material.icons)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+    implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.navigation.compose)
 
     implementation(libs.retrofit)
@@ -152,6 +152,6 @@ dependencies {
     implementation(libs.androidx.core.splashscreen)
     "rustoreImplementation"(libs.rustore.review)
 
-    testImplementation("junit:junit:4.13.2")
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+    testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
 }

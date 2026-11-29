@@ -23,15 +23,22 @@ interface ProgressDao {
     @Query("SELECT * FROM episode_progress")
     suspend fun allOnce(): List<EpisodeProgress>
 
+    @Query("SELECT * FROM episode_progress")
+    fun allFlow(): Flow<List<EpisodeProgress>>
+
     @Query("SELECT * FROM episode_progress WHERE animeId = :animeId")
     fun forAnimeFlow(animeId: Long): Flow<List<EpisodeProgress>>
 
-    /** Последнее по каждому тайтлу — для «Продолжить просмотр». */
+    /** Последнее по каждому тайтлу — для «Продолжить просмотр». Гарантированно 1 строка на animeId. */
     @Query(
         """
-        SELECT * FROM episode_progress
-        WHERE updatedAt IN (SELECT MAX(updatedAt) FROM episode_progress GROUP BY animeId)
-        ORDER BY updatedAt DESC LIMIT 30
+        SELECT p.* FROM episode_progress p
+        WHERE NOT EXISTS (
+            SELECT 1 FROM episode_progress p2
+            WHERE p2.animeId = p.animeId
+              AND (p2.updatedAt > p.updatedAt OR (p2.updatedAt = p.updatedAt AND p2.episode > p.episode))
+        )
+        ORDER BY p.updatedAt DESC LIMIT 30
         """
     )
     fun continueWatching(): Flow<List<EpisodeProgress>>

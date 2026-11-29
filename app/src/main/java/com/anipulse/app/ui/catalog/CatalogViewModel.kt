@@ -23,7 +23,9 @@ data class CatalogState(
     val endReached: Boolean = false,
     val order: String = "popularity",
     val status: String? = null,
+    val kind: String? = null,
     val searchQuery: String = "",
+    val recentSearches: List<String> = emptyList(),
     val allGenres: List<ShikiGenre> = emptyList(),
     val selectedGenres: Set<Long> = emptySet(),
     val genresSheetOpen: Boolean = false,
@@ -35,9 +37,10 @@ data class CatalogState(
 class CatalogViewModel @Inject constructor(
     private val repo: AnimeRepository,
     private val gateway: com.anipulse.app.data.GatewayApi,
+    private val settings: com.anipulse.app.data.SettingsStore,
 ) : ViewModel() {
 
-    private val _state = MutableStateFlow(CatalogState())
+    private val _state = MutableStateFlow(CatalogState(recentSearches = settings.recentSearches))
     val state: StateFlow<CatalogState> = _state.asStateFlow()
 
     private var searchJob: Job? = null
@@ -75,6 +78,7 @@ class CatalogViewModel @Inject constructor(
                         page = s.page,
                         order = s.order,
                         status = s.status,
+                        kind = s.kind,
                         genre = s.selectedGenres.takeIf { it.isNotEmpty() }?.joinToString(","),
                     )
                 } else {
@@ -84,7 +88,7 @@ class CatalogViewModel @Inject constructor(
                 if (gen != generation) return@onSuccess // фильтр сменился, пока летел запрос
                 _state.update {
                     it.copy(
-                        items = it.items + list,
+                        items = (it.items + list).distinctBy { a -> a.id },
                         page = it.page + 1,
                         isLoading = false,
                         endReached = list.isEmpty() || it.searchQuery.isNotBlank(),
@@ -118,16 +122,54 @@ class CatalogViewModel @Inject constructor(
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
             delay(400) // debounce
+            if (query.trim().length >= 2) {
+                settings.addRecentSearch(query)
+                _state.update { it.copy(recentSearches = settings.recentSearches) }
+            }
             generation++
             _state.update { it.copy(items = emptyList(), page = 1, endReached = false, isLoading = false) }
             loadNextPage()
         }
     }
 
-    fun setFilter(order: String = _state.value.order, status: String? = _state.value.status) {
+    fun clearRecentSearches() {
+        settings.clearRecentSearches()
+        _state.update { it.copy(recentSearches = emptyList()) }
+    }
+
+    fun setFilter(
+        order: String = _state.value.order,
+        status: String? = _state.value.status,
+        kind: String? = _state.value.kind,
+    ) {
         generation++
         _state.update {
-            it.copy(order = order, status = status, items = emptyList(), page = 1, endReached = false, isLoading = false)
+            it.copy(
+                order = order,
+                status = status,
+                kind = kind,
+                items = emptyList(),
+                page = 1,
+                endReached = false,
+                isLoading = false,
+            )
+        }
+        loadNextPage()
+    }
+
+    fun selectSingleGenre(id: Long) {
+        generation++
+        _state.update {
+            it.copy(
+                searchQuery = "",
+                status = null,
+                kind = null,
+                selectedGenres = setOf(id),
+                items = emptyList(),
+                page = 1,
+                endReached = false,
+                isLoading = false,
+            )
         }
         loadNextPage()
     }

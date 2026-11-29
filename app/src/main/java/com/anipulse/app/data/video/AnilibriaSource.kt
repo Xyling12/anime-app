@@ -75,19 +75,23 @@ class AnilibriaSource @Inject constructor(
         return null // уверенного совпадения нет → без AniLibria-озвучки
     }
 
-    /** Совпадение имён: равенство или уверенное вхождение (для длинных названий). */
-    private fun namesMatch(a: String, b: String): Boolean {
-        if (a.isEmpty() || b.isEmpty()) return false
-        if (a == b) return true
-        val (long, short) = if (a.length >= b.length) a to b else b to a
-        return short.length >= 6 && long.contains(short)
-    }
+    /** Совпадение имён: точное равенство или строгое вхождение с совпадением цифр сезона. */
+    private fun namesMatch(a: String, b: String): Boolean = anilibriaNamesMatch(a, b)
 
-    private fun String.normalize() = lowercase().replace(Regex("[^a-zа-я0-9]"), "")
+    private fun String.normalize() = lowercase().replace(Regex("[^a-zа-яё0-9]"), "")
 
     private fun com.anipulse.app.data.anilibria.AlSkip.toSkip(): Skip? {
         val s = start ?: return null
         val e = stop ?: return null
         return Skip(s, e).takeIf { it.isValidInterval() }
     }
+}
+
+internal fun anilibriaNamesMatch(a: String, b: String): Boolean {
+    if (a.isEmpty() || b.isEmpty()) return false
+    if (a == b) return true
+    // Разные номера сезонов/частей (например «...2» vs «...») никогда не считаем совпадением.
+    if (a.filter(Char::isDigit) != b.filter(Char::isDigit)) return false
+    val (long, short) = if (a.length >= b.length) a to b else b to a
+    return short.length >= 8 && long.contains(short) && short.length * 10 >= long.length * 8
 }

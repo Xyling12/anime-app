@@ -1,6 +1,14 @@
 @file:OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class)
 package com.anipulse.app.ui.catalog
 
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import com.anipulse.app.ui.common.tvFocusHighlight
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -68,11 +76,17 @@ import kotlinx.coroutines.flow.collectLatest
 @Composable
 fun CatalogScreen(
     onTitleClick: (Long) -> Unit,
+    initialGenreId: Long? = null,
     viewModel: CatalogViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
     var showSearchSuggestions by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
+    LaunchedEffect(initialGenreId) {
+        if (initialGenreId != null && initialGenreId > 0L) {
+            viewModel.selectSingleGenre(initialGenreId)
+        }
+    }
     LaunchedEffect(state.searchQuery) {
         showSearchSuggestions = state.searchQuery.isNotBlank()
     }
@@ -100,10 +114,19 @@ fun CatalogScreen(
                     modifier = Modifier.padding(start = 12.dp, end = 8.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
                 BasicTextField(
                     value = state.searchQuery,
                     onValueChange = viewModel::setSearch,
-                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 12.dp)
+                        .onPreviewKeyEvent { ev ->
+                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
+                                focusManager.moveFocus(FocusDirection.Down)
+                                true
+                            } else false
+                        },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                     decorationBox = { innerTextField ->
@@ -157,6 +180,34 @@ fun CatalogScreen(
             }
         }
 
+        // Недавние поисковые запросы (как в SearchAutocomplete на сайте)
+        if (state.searchQuery.isBlank() && state.recentSearches.isNotEmpty()) {
+            Row(
+                Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Недавние:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                state.recentSearches.forEach { q ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { viewModel.setSearch(q) },
+                    ) {
+                        Text(q, Modifier.padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                Text(
+                    "Очистить",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 4.dp).clickable { viewModel.clearRecentSearches() },
+                )
+            }
+        }
+
         Row(
             Modifier
                 .horizontalScroll(rememberScrollState())
@@ -164,19 +215,60 @@ fun CatalogScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             PillChip(
-                selected = state.status == null,
-                onClick = { showSearchSuggestions = false; viewModel.setFilter(status = null) },
-                label = "Все",
-            )
-            PillChip(
-                selected = state.status == "ongoing",
-                onClick = { showSearchSuggestions = false; viewModel.setFilter(status = "ongoing") },
-                label = "Онгоинги",
+                selected = state.order == "popularity",
+                onClick = {
+                    showSearchSuggestions = false
+                    viewModel.setFilter(order = "popularity")
+                },
+                label = "Популярное у пользователей",
             )
             PillChip(
                 selected = state.order == "ranked",
-                onClick = { showSearchSuggestions = false; viewModel.setFilter(order = if (state.order == "ranked") "popularity" else "ranked") },
+                onClick = {
+                    showSearchSuggestions = false
+                    viewModel.setFilter(order = "ranked")
+                },
                 label = "По рейтингу",
+            )
+            PillChip(
+                selected = state.status == "ongoing",
+                onClick = {
+                    showSearchSuggestions = false
+                    viewModel.setFilter(status = if (state.status == "ongoing") null else "ongoing")
+                },
+                label = "Онгоинги",
+            )
+            PillChip(
+                selected = state.status == "anons",
+                onClick = {
+                    showSearchSuggestions = false
+                    viewModel.setFilter(status = if (state.status == "anons") null else "anons")
+                },
+                label = "Анонсы",
+            )
+            PillChip(
+                selected = state.status == "released",
+                onClick = {
+                    showSearchSuggestions = false
+                    viewModel.setFilter(status = if (state.status == "released") null else "released")
+                },
+                label = "Завершённые",
+            )
+            PillChip(
+                selected = state.kind == "tv",
+                onClick = {
+                    showSearchSuggestions = false
+                    viewModel.setFilter(kind = if (state.kind == "tv") null else "tv")
+                },
+                label = "Сериалы",
+            )
+            PillChip(
+                selected = state.kind == "movie",
+                onClick = {
+                    showSearchSuggestions = false
+                    viewModel.setFilter(kind = if (state.kind == "movie") null else "movie")
+                },
+                label = "Фильмы",
             )
             PillChip(
                 selected = state.selectedGenres.isNotEmpty(),
@@ -239,6 +331,16 @@ fun CatalogScreen(
                 }
             }
             else -> {
+                androidx.compose.runtime.LaunchedEffect(gridState, state.items.size, state.isLoading, state.endReached) {
+                    if (state.isLoading || state.endReached || state.items.isEmpty()) return@LaunchedEffect
+                    androidx.compose.runtime.snapshotFlow {
+                        gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                    }.collect { lastVisible ->
+                        if (lastVisible >= state.items.size - 6) {
+                            viewModel.loadNextPage()
+                        }
+                    }
+                }
                 LazyVerticalGrid(
                     state = gridState,
                     columns = GridCells.Adaptive(155.dp),
@@ -246,8 +348,7 @@ fun CatalogScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    itemsIndexed(state.items, key = { _, a -> a.id }) { index, anime ->
-                        if (index >= state.items.size - 6) viewModel.loadNextPage()
+                    itemsIndexed(state.items, key = { _, a -> a.id }) { _, anime ->
                         PosterCard(
                             anime = anime,
                             pulseRating = state.pulseRatings[anime.id],
@@ -271,7 +372,10 @@ fun CatalogScreen(
 @Composable
 fun PosterCard(anime: ShikiAnime, onClick: () -> Unit, pulseRating: Double? = null) {
     Surface(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        modifier = Modifier
+            .fillMaxWidth()
+            .tvFocusHighlight(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),

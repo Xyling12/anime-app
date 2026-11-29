@@ -49,10 +49,10 @@ class EpisodeDownloadWorker(
             .downloadManager()
 
         var lastNotifiedPercent = -1
-        runCatching { setForeground(createForegroundInfo(animeId, episode, title, 0)) }
+        trySetForeground(createForegroundInfo(animeId, episode, title, 0))
 
         return try {
-            manager.runWorkerDownload(
+            val ok = manager.runWorkerDownload(
                 animeId = animeId,
                 episode = episode,
                 title = title,
@@ -63,10 +63,10 @@ class EpisodeDownloadWorker(
             ) { percent ->
                 if (percent != lastNotifiedPercent && (percent % 5 == 0 || percent == 100)) {
                     lastNotifiedPercent = percent
-                    runCatching { setForeground(createForegroundInfo(animeId, episode, title, percent)) }
+                    trySetForeground(createForegroundInfo(animeId, episode, title, percent))
                 }
             }
-            Result.success()
+            if (ok) Result.success() else Result.failure()
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -74,11 +74,21 @@ class EpisodeDownloadWorker(
         }
     }
 
+    private suspend fun trySetForeground(info: ForegroundInfo) {
+        try {
+            setForeground(info)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // На части устройств старт foreground из фона может быть отклонён системой — продолжаем загрузку.
+        }
+    }
+
     private fun createForegroundInfo(animeId: Long, episode: Int, title: String, percent: Int): ForegroundInfo {
         val cancelIntent = WorkManager.getInstance(applicationContext).createCancelPendingIntent(id)
         val label = if (title.isNotBlank()) "$title · Серия $episode" else "Серия $episode"
         val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_anipulse)
             .setContentTitle("Скачивание: $label")
             .setContentText("Загружено $percent%")
             .setOngoing(true)

@@ -27,6 +27,9 @@ data class ProfileState(
     val autoSkipOpening: Boolean = false,
     val autoSkipRecap: Boolean = false,
     val autoNextEpisode: Boolean = true,
+    val preferredDubType: String = "voice",
+    val preferredQuality: Int = 0,
+    val downloadWifiOnly: Boolean = false,
     // Аккаунт
     val userId: Long = 0,
     val nick: String? = null,
@@ -44,7 +47,13 @@ data class ProfileState(
     val avatarUploadError: String? = null,
     /** false — почта не подтверждена, показываем плашку с кодом. */
     val emailVerified: Boolean = true,
+    val verifyBusy: Boolean = false,
     val verifyMessage: String? = null,
+    val resendCooldownSec: Int = 0,
+    val bio: String = "",
+    val favoriteGenre: String = "",
+    val profileSaveBusy: Boolean = false,
+    val profileSaveMessage: String? = null,
     val admin: Boolean = false,
     val analytics: com.anipulse.app.data.AdminAnalytics? = null,
     val analyticsBusy: Boolean = false,
@@ -62,6 +71,7 @@ data class ProfileState(
 
 @HiltViewModel
 class ProfileViewModel @Inject constructor(
+    private val db: com.anipulse.app.data.db.AppDatabase,
     private val progressDao: ProgressDao,
     private val favoriteDao: FavoriteDao,
     private val settings: SettingsStore,
@@ -74,6 +84,9 @@ class ProfileViewModel @Inject constructor(
             autoSkipOpening = settings.autoSkipOpening,
             autoSkipRecap = settings.autoSkipRecap,
             autoNextEpisode = settings.autoNextEpisode,
+            preferredDubType = settings.preferredDubType,
+            preferredQuality = settings.preferredQuality,
+            downloadWifiOnly = settings.downloadWifiOnly,
             nick = settings.authNick,
             email = settings.authEmail,
             avatarId = settings.avatarId,
@@ -102,9 +115,10 @@ class ProfileViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching { gateway.me("Bearer $token") }.onSuccess { me ->
                 if (me.nick != null) {
+                    settings.authNick = me.nick
+                    settings.authEmail = me.email
                     settings.avatarId = me.avatar
                     settings.authAdmin = me.admin
-                    _state.update { it.copy(emailVerified = me.emailVerified) }
                     _state.update {
                         it.copy(
                             userId = me.userId,
@@ -113,12 +127,18 @@ class ProfileViewModel @Inject constructor(
                             linked = me.linked,
                             avatarId = me.avatar,
                             avatarRev = me.avatarRev,
+                            emailVerified = me.emailVerified,
                             admin = me.admin,
                         )
                     }
+                    loadProfileMeta(token, me.nick)
                     if (me.admin) refreshAnalytics()
                 } else {
                     logout() // токен протух
+                }
+            }.onFailure { e ->
+                if ((e as? retrofit2.HttpException)?.code() == 401) {
+                    logout()
                 }
             }
         }
@@ -196,8 +216,47 @@ class ProfileViewModel @Inject constructor(
     }
 
     fun logout() {
-        settings.authToken = null; settings.authNick = null; settings.authEmail = null; settings.authAdmin = false
-        _state.update { it.copy(userId = 0, nick = null, email = null, linked = emptyList(), avatarRev = 0, admin = false, analytics = null) }
+        settings.clearAuth()
+        settings.avatarId = 0
+        settings.episodeNotifyIds = emptySet()
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { db.clearAllTables() }
+        }
+        _state.update {
+            it.copy(
+                watchedEpisodes = 0,
+                watchTimeMs = 0,
+                startedTitles = 0,
+                favoritesCount = 0,
+                watchingTitles = 0,
+                plannedTitles = 0,
+                completedTitles = 0,
+                userId = 0,
+                nick = null,
+                email = null,
+                linked = emptyList(),
+                authBusy = false,
+                authError = null,
+                avatarId = 0,
+                avatarRev = 0,
+                avatarUploadError = null,
+                emailVerified = true,
+                verifyBusy = false,
+                verifyMessage = null,
+                resendCooldownSec = 0,
+                bio = "",
+                favoriteGenre = "",
+                profileSaveBusy = false,
+                profileSaveMessage = null,
+                admin = false,
+                analytics = null,
+                rank = 0,
+                level = 1,
+                levelTitle = "Новичок",
+                badge = "🥉",
+                nextTarget = 10,
+            )
+        }
     }
 
     fun refreshAnalytics() {
@@ -284,6 +343,97 @@ class ProfileViewModel @Inject constructor(
     fun clearBugReport() = _state.update { it.copy(bugReportError = null, bugReportSent = false) }
 
     fun currentToken(): String? = settings.authToken
+    val gatewayApi: GatewayApi get() = gateway
+
+    private fun loadProfileMeta(token: String, nick: String) {
+        viewModelScope.launch {
+            runCatching { gateway.userCard("Bearer $token", nick) }.onSuccess { card ->
+                _state.update {
+                    it.copy(
+                        bio = card.bio,
+                        favoriteGenre = card.favoriteGenre.orEmpty(),
+                    )
+                }
+            }
+        }
+    }
+
+    fun verifyEmail(code: String) {
+        val token = settings.authToken ?: return
+        val clean = code.trim()
+        if (clean.length < 4) {
+            _state.update { it.copy(verifyMessage = "Введите код из письма") }
+            return
+        }
+        _state.update { it.copy(verifyBusy = true, verifyMessage = null) }
+        viewModelScope.launch {
+            runCatching { gateway.verifyEmail("Bearer $token", com.anipulse.app.data.VerifyRequest(clean)) }
+                .onSuccess {
+                    _state.update {
+                        it.copy(
+                            emailVerified = true,
+                            verifyBusy = false,
+                            verifyMessage = "Почта подтверждена!",
+                        )
+                    }
+                }
+                .onFailure { e ->
+                    val msg = (e as? retrofit2.HttpException)?.response()?.errorBody()?.string()
+                        ?.let { body -> Regex("\"error\":\"([^\"]+)\"").find(body)?.groupValues?.get(1) }
+                    _state.update { it.copy(verifyBusy = false, verifyMessage = msg ?: "Неверный или устаревший код") }
+                }
+        }
+    }
+
+    fun resendVerificationCode() {
+        val token = settings.authToken ?: return
+        if (_state.value.resendCooldownSec > 0) return
+        _state.update { it.copy(verifyBusy = true, verifyMessage = null) }
+        viewModelScope.launch {
+            runCatching { gateway.resendCode("Bearer $token") }
+                .onSuccess {
+                    _state.update { it.copy(verifyBusy = false, verifyMessage = "Новый код отправлен на почту", resendCooldownSec = 60) }
+                    for (sec in 59 downTo 0) {
+                        kotlinx.coroutines.delay(1000)
+                        _state.update { it.copy(resendCooldownSec = sec) }
+                    }
+                }
+                .onFailure { e ->
+                    val msg = (e as? retrofit2.HttpException)?.response()?.errorBody()?.string()
+                        ?.let { body -> Regex("\"error\":\"([^\"]+)\"").find(body)?.groupValues?.get(1) }
+                    _state.update { it.copy(verifyBusy = false, verifyMessage = msg ?: "Не удалось отправить код") }
+                }
+        }
+    }
+
+    fun saveProfileInfo(bio: String, favoriteGenre: String) {
+        val token = settings.authToken ?: return
+        val cleanBio = bio.trim().take(160)
+        val cleanGenre = favoriteGenre.trim().take(40)
+        _state.update { it.copy(profileSaveBusy = true, profileSaveMessage = null) }
+        viewModelScope.launch {
+            runCatching {
+                gateway.updateProfile(
+                    "Bearer $token",
+                    com.anipulse.app.data.ProfileUpdateRequest(
+                        bio = cleanBio,
+                        favoriteGenre = cleanGenre,
+                    ),
+                )
+            }.onSuccess {
+                _state.update {
+                    it.copy(
+                        bio = cleanBio,
+                        favoriteGenre = cleanGenre,
+                        profileSaveBusy = false,
+                        profileSaveMessage = "Сохранено",
+                    )
+                }
+            }.onFailure {
+                _state.update { it.copy(profileSaveBusy = false, profileSaveMessage = "Не удалось сохранить профиль") }
+            }
+        }
+    }
 
     /** Получает короткоживущий одноразовый код привязки. Bearer-токен не попадает в URL браузера. */
     fun createOAuthLinkCode(onReady: (String) -> Unit) {
@@ -298,13 +448,18 @@ class ProfileViewModel @Inject constructor(
     /** Подтянуть аккаунт после возврата из OAuth-браузера (токен кладёт MainActivity). */
     fun syncFromSettings() {
         val nick = settings.authNick
-        if (nick != _state.value.nick) {
-            _state.update { it.copy(nick = nick, email = settings.authEmail) }
-            settings.authToken?.let { token ->
+        val token = settings.authToken
+        val authChanged = nick != _state.value.nick || (token != null && _state.value.userId == 0L)
+        if (authChanged) {
+            _state.update { it.copy(nick = nick, email = settings.authEmail, avatarId = settings.avatarId, admin = settings.authAdmin) }
+            token?.let { t ->
                 viewModelScope.launch {
-                    runCatching { gateway.me("Bearer $token") }.onSuccess { me ->
+                    runCatching { gateway.me("Bearer $t") }.onSuccess { me ->
                         if (me.nick != null) {
+                            settings.authNick = me.nick
+                            settings.authEmail = me.email
                             settings.avatarId = me.avatar
+                            settings.authAdmin = me.admin
                             _state.update {
                                 it.copy(
                                     userId = me.userId,
@@ -313,8 +468,11 @@ class ProfileViewModel @Inject constructor(
                                     linked = me.linked,
                                     avatarId = me.avatar,
                                     avatarRev = me.avatarRev,
+                                    emailVerified = me.emailVerified,
+                                    admin = me.admin,
                                 )
                             }
+                            if (me.admin) refreshAnalytics()
                             runCatching { syncRepository.syncAll() }
                             refresh()
                             syncStatsToServer()
@@ -387,15 +545,22 @@ class ProfileViewModel @Inject constructor(
 
     fun refresh() {
         viewModelScope.launch {
+            val watchedEpisodes = runCatching { progressDao.watchedEpisodes() }.getOrDefault(0)
+            val watchTimeMs = runCatching { progressDao.totalWatchTimeMs() }.getOrDefault(0L)
+            val startedTitles = runCatching { progressDao.startedTitles() }.getOrDefault(0)
+            val favoritesCount = runCatching { favoriteDao.count() }.getOrDefault(0)
+            val watchingTitles = runCatching { favoriteDao.countByStatus("watching") }.getOrDefault(0)
+            val plannedTitles = runCatching { favoriteDao.countByStatus("planned") }.getOrDefault(0)
+            val completedTitles = runCatching { favoriteDao.countByStatus("completed") }.getOrDefault(0)
             _state.update {
                 it.copy(
-                    watchedEpisodes = runCatching { progressDao.watchedEpisodes() }.getOrDefault(0),
-                    watchTimeMs = runCatching { progressDao.totalWatchTimeMs() }.getOrDefault(0),
-                    startedTitles = runCatching { progressDao.startedTitles() }.getOrDefault(0),
-                    favoritesCount = runCatching { favoriteDao.count() }.getOrDefault(0),
-                    watchingTitles = runCatching { favoriteDao.countByStatus("watching") }.getOrDefault(0),
-                    plannedTitles = runCatching { favoriteDao.countByStatus("planned") }.getOrDefault(0),
-                    completedTitles = runCatching { favoriteDao.countByStatus("completed") }.getOrDefault(0),
+                    watchedEpisodes = watchedEpisodes,
+                    watchTimeMs = watchTimeMs,
+                    startedTitles = startedTitles,
+                    favoritesCount = favoritesCount,
+                    watchingTitles = watchingTitles,
+                    plannedTitles = plannedTitles,
+                    completedTitles = completedTitles,
                 )
             }
         }
@@ -461,4 +626,18 @@ class ProfileViewModel @Inject constructor(
     fun setAutoSkipOpening(v: Boolean) { settings.autoSkipOpening = v; _state.update { it.copy(autoSkipOpening = v) } }
     fun setAutoSkipRecap(v: Boolean) { settings.autoSkipRecap = v; _state.update { it.copy(autoSkipRecap = v) } }
     fun setAutoNextEpisode(v: Boolean) { settings.autoNextEpisode = v; _state.update { it.copy(autoNextEpisode = v) } }
+    fun setPreferredDubType(type: String) {
+        val safe = if (type == "sub") "sub" else "voice"
+        settings.preferredDubType = safe
+        _state.update { it.copy(preferredDubType = safe) }
+    }
+    fun setPreferredQuality(quality: Int) {
+        val safe = if (quality in listOf(0, 480, 720, 1080)) quality else 0
+        settings.preferredQuality = safe
+        _state.update { it.copy(preferredQuality = safe) }
+    }
+    fun setDownloadWifiOnly(wifiOnly: Boolean) {
+        settings.downloadWifiOnly = wifiOnly
+        _state.update { it.copy(downloadWifiOnly = wifiOnly) }
+    }
 }

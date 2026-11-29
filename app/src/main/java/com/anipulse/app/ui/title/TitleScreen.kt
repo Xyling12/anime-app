@@ -1,6 +1,10 @@
 @file:OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 package com.anipulse.app.ui.title
 
+import com.anipulse.app.ui.common.tvFocusHighlight
+
+import com.anipulse.app.data.video.DubType
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -131,6 +135,7 @@ fun TitleScreen(
     onBack: () -> Unit,
     onPlay: () -> Unit,
     onOpenTitle: (Long) -> Unit = {},
+    onGenreClick: (Long) -> Unit = {},
     viewModel: TitleViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
@@ -143,6 +148,7 @@ fun TitleScreen(
         }
     }
     var commentInput by remember { mutableStateOf("") }
+    var commentSpoiler by remember { mutableStateOf(false) }
     var commentProfileNick by remember { mutableStateOf<String?>(null) }
     // Поиск/фильтр серий. Запрос («12», «12-15», «12..24», «12, 20») и фильтр по статусу суммируются.
     var episodeQuery by remember { mutableStateOf("") }
@@ -225,7 +231,9 @@ fun TitleScreen(
                 listOfNotNull(
                     it.score?.takeIf { s -> s != "0.0" }?.let { s -> "Shikimori ★ $s" },
                     it.airedOn?.take(4),
-                    it.episodes?.let { ep -> "Эп: $ep" },
+                    it.episodes.takeIf { ep -> ep > 0 }?.let { ep -> "Эп: $ep" },
+                    it.duration.takeIf { dur -> dur > 0 }?.let { dur -> "$dur мин." },
+                    it.studios.map { st -> st.name }.filter { n -> n.isNotBlank() }.take(2).takeIf { l -> l.isNotEmpty() }?.joinToString(", "),
                     it.kind?.uppercase(),
                 ).joinToString(" • ")
             }.orEmpty()
@@ -345,6 +353,7 @@ fun TitleScreen(
                             modifier = Modifier
                                 .align(Alignment.TopStart)
                                 .padding(top = 36.dp, start = 8.dp)
+                                .tvFocusHighlight(CircleShape)
                                 .clip(CircleShape)
                                 .background(Color(0x66000000)),
                         ) {
@@ -354,7 +363,12 @@ fun TitleScreen(
                             if (d.status == "ongoing") {
                                 IconButton(
                                     onClick = viewModel::toggleEpisodeNotification,
-                                    modifier = Modifier.align(Alignment.TopEnd).padding(top = 36.dp, end = 60.dp).clip(CircleShape).background(Color(0x66000000)),
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = 36.dp, end = 60.dp)
+                                        .tvFocusHighlight(CircleShape)
+                                        .clip(CircleShape)
+                                        .background(Color(0x66000000)),
                                 ) {
                                     Icon(
                                         if (state.episodeNotifyEnabled) Icons.Filled.Notifications else Icons.Filled.NotificationsNone,
@@ -368,6 +382,7 @@ fun TitleScreen(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
                                     .padding(top = 36.dp, end = 8.dp)
+                                    .tvFocusHighlight(CircleShape)
                                     .clip(CircleShape)
                                     .background(Color(0x66000000)),
                             ) {
@@ -396,7 +411,24 @@ fun TitleScreen(
                             contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            items(d.genres, key = { it.id }) { g -> AssistChip(onClick = {}, label = { Text(g.russian ?: g.name) }) }
+                            items(d.genres, key = { it.id }) { g ->
+                                Surface(
+                                    modifier = Modifier
+                                        .tvFocusHighlight(RoundedCornerShape(8.dp))
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onGenreClick(g.id) },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = Color.Transparent,
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                ) {
+                                    Text(
+                                        text = g.russian ?: g.name,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -415,8 +447,11 @@ fun TitleScreen(
                                 Text(
                                     if (expanded) "Свернуть" else "Развернуть",
                                     Modifier
+                                        .padding(top = 4.dp, bottom = 2.dp)
+                                        .tvFocusHighlight(RoundedCornerShape(6.dp))
+                                        .clip(RoundedCornerShape(6.dp))
                                         .clickable { expanded = !expanded }
-                                        .padding(top = 4.dp, bottom = 2.dp),
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.SemiBold,
@@ -433,6 +468,7 @@ fun TitleScreen(
                             Row(
                                 contentWidth
                                     .padding(horizontal = 16.dp, vertical = 8.dp)
+                                    .tvFocusHighlight(RoundedCornerShape(50), borderColor = Color.White)
                                     .clip(RoundedCornerShape(50))
                                     .background(Brush.linearGradient(listOf(Color(0xFF7C4DFF), Color(0xFFFF4D8D))))
                                     .clickable { viewModel.prepareSession(ep, startOver = false); onPlay() }
@@ -462,6 +498,7 @@ fun TitleScreen(
                             FilterChip(
                                 selected = state.status == key,
                                 onClick = { viewModel.setStatus(key) },
+                                modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
                                 label = { Text(label, maxLines = 1, softWrap = false) },
                             )
                         }
@@ -552,11 +589,14 @@ fun TitleScreen(
                   }
                 }
 
-                // Озвучки
+                // Озвучки и субтитры
                 item {
+                  val voiceDubs = state.dubs.filter { it.type != DubType.SUB }
+                  val subDubs = state.dubs.filter { it.type == DubType.SUB }
+                  val hasBoth = voiceDubs.isNotEmpty() && subDubs.isNotEmpty()
                   Column(contentWidth) {
                     Text(
-                        "Озвучка",
+                        if (subDubs.isNotEmpty()) "Озвучка и субтитры" else "Озвучка",
                         Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
@@ -571,6 +611,47 @@ fun TitleScreen(
                             Modifier.padding(horizontal = 16.dp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        hasBoth -> {
+                            Text(
+                                "Русская озвучка",
+                                Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(voiceDubs, key = { it.id }) { dub ->
+                                    FilterChip(
+                                        selected = state.selectedDub?.id == dub.id,
+                                        onClick = { viewModel.selectDub(dub) },
+                                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                                        label = { Text(dub.title) },
+                                    )
+                                }
+                            }
+                            Text(
+                                "Оригинал + субтитры",
+                                Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 2.dp),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(subDubs, key = { it.id }) { dub ->
+                                    FilterChip(
+                                        selected = state.selectedDub?.id == dub.id,
+                                        onClick = { viewModel.selectDub(dub) },
+                                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                                        label = { Text(dub.title.removeSuffix(" (суб)")) },
+                                    )
+                                }
+                            }
+                        }
                         else -> LazyRow(
                             contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -579,6 +660,7 @@ fun TitleScreen(
                                 FilterChip(
                                     selected = state.selectedDub?.id == dub.id,
                                     onClick = { viewModel.selectDub(dub) },
+                                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
                                     label = { Text(dub.title) },
                                 )
                             }
@@ -599,17 +681,21 @@ fun TitleScreen(
                     }
                     item {
                         val currentId = viewModel.animeId
+                        val uniqueRelated = remember(state.related) {
+                            state.related.filter { it.anime != null }.distinctBy { it.anime!!.id }
+                        }
                         LazyRow(
                             modifier = contentWidth,
                             contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            itemsIndexed(state.related, key = { _, n -> n.anime?.id ?: 0 }) { idx, node ->
+                            itemsIndexed(uniqueRelated, key = { _, n -> n.anime!!.id }) { idx, node ->
                                 val a = node.anime ?: return@itemsIndexed
                                 val isCurrent = a.id == currentId
                                 Column(
                                     Modifier
                                         .width(118.dp)
+                                        .tvFocusHighlight(RoundedCornerShape(12.dp))
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(
                                             if (isCurrent) Color(0x33FF4D8D)
@@ -684,38 +770,61 @@ fun TitleScreen(
 
                 if (state.dubs.isNotEmpty()) {
                     item {
+                      val totalEps = viewModel.episodeCount()
+                      val isTv = com.anipulse.app.ui.common.rememberIsTv()
                       Column(contentWidth) {
-                        Text(
-                            "Серии",
-                            Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        // Поиск по сериям. Примеры: «12», «12-15», «12, 20», «1..24».
-                        // Пусто — показываем все. Запрос и фильтр по статусу суммируются.
-                        OutlinedTextField(
-                            value = episodeQuery,
-                            onValueChange = { episodeQuery = it },
-                            modifier = Modifier
+                        Row(
+                            Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 4.dp),
-                            placeholder = { Text("Поиск серии: 12, 12-15, 1..24") },
-                            singleLine = true,
-                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                            trailingIcon = {
-                                if (episodeQuery.isNotEmpty()) {
-                                    IconButton(onClick = { episodeQuery = "" }) {
-                                        Icon(Icons.Filled.Close, contentDescription = "Очистить")
-                                    }
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Серии",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            if (totalEps > 0 && !isTv) {
+                                val batchCount = minOf(5, totalEps)
+                                TextButton(onClick = { viewModel.downloadNextEpisodes(batchCount) }) {
+                                    Icon(
+                                        Icons.Filled.Download,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (totalEps <= 5) "Скачать все" else "Скачать $batchCount сер.")
                                 }
-                            },
-                            textStyle = MaterialTheme.typography.bodyMedium,
-                            shape = RoundedCornerShape(20.dp),
-                            colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                unfocusedBorderColor = Color(0xFF343442),
-                            ),
-                        )
+                            }
+                        }
+                        // На Android TV не показываем текстовое поле над сеткой серий, чтобы
+                        // экранная клавиатура не перехватывала D-pad при спуске к сериям.
+                        if (!isTv) {
+                            OutlinedTextField(
+                                value = episodeQuery,
+                                onValueChange = { episodeQuery = it },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                                placeholder = { Text("Поиск серии: 12, 12-15, 1..24") },
+                                singleLine = true,
+                                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                                trailingIcon = {
+                                    if (episodeQuery.isNotEmpty()) {
+                                        IconButton(onClick = { episodeQuery = "" }) {
+                                            Icon(Icons.Filled.Close, contentDescription = "Очистить")
+                                        }
+                                    }
+                                },
+                                textStyle = MaterialTheme.typography.bodyMedium,
+                                shape = RoundedCornerShape(20.dp),
+                                colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                    unfocusedBorderColor = Color(0xFF343442),
+                                ),
+                            )
+                        }
                         // Чипы фильтра по статусу
                         Row(
                             Modifier
@@ -727,6 +836,7 @@ fun TitleScreen(
                                 FilterChip(
                                     selected = episodeFilter == f,
                                     onClick = { episodeFilter = if (episodeFilter == f) EpisodeFilter.ALL else f },
+                                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
                                     label = { Text(f.label, maxLines = 1, softWrap = false) },
                                 )
                             }
@@ -782,6 +892,7 @@ fun TitleScreen(
                                         Modifier
                                             .weight(1f)
                                             .height(46.dp)
+                                            .tvFocusHighlight(RoundedCornerShape(10.dp), scaleFocused = 1.08f)
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(
                                                 when {
@@ -877,16 +988,33 @@ fun TitleScreen(
                                 .padding(horizontal = 12.dp, vertical = 8.dp)
                                 .widthIn(max = if (adaptive.widthClass == com.anipulse.app.ui.common.WidthClass.COMPACT) 290.dp else 540.dp),
                         ) {
-                            Text(
-                                cm.nick,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.clickable {
-                                    val tag = "@${cm.nick} "
-                                    if (!commentInput.contains(tag)) commentInput = tag + commentInput
-                                },
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    cm.nick,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.clickable {
+                                        val tag = "@${cm.nick} "
+                                        if (!commentInput.contains(tag)) commentInput = tag + commentInput
+                                    },
+                                )
+                                if (cm.at > 0L) {
+                                    val timeLabel = remember(cm.at) {
+                                        val ms = if (cm.at < 10_000_000_000L) cm.at * 1000L else cm.at
+                                        java.text.SimpleDateFormat("dd.MM HH:mm", java.util.Locale.forLanguageTag("ru"))
+                                            .format(java.util.Date(ms))
+                                    }
+                                    Text(
+                                        timeLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                    )
+                                }
+                            }
                             if (cm.spoiler && !revealed) {
                                 Text(
                                     "⚠ Спойлер — нажми, чтобы открыть",
@@ -919,42 +1047,51 @@ fun TitleScreen(
                 }
                 item {
                     if (state.isLoggedIn) {
-                        Row(
-                            contentWidth.padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            androidx.compose.material3.OutlinedTextField(
-                                value = commentInput,
-                                onValueChange = { commentInput = it },
-                                modifier = Modifier.weight(1f),
-                                placeholder = { Text("Написать комментарий…") },
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                                colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-                                    cursorColor = Color(0xFFFF4D8D),
-                                    focusedContainerColor = MaterialTheme.colorScheme.surface,
-                                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                                    focusedBorderColor = Color(0xFFFF4D8D),
-                                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                                ),
-                                shape = RoundedCornerShape(20.dp),
-                                maxLines = 3,
-                            )
-                            IconButton(
-                                onClick = { viewModel.postComment(commentInput); commentInput = "" },
-                                enabled = !state.commentSending && commentInput.isNotBlank(),
-                                modifier = Modifier
-                                    .padding(start = 8.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary),
-                            ) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = "Отправить",
-                                    tint = MaterialTheme.colorScheme.onPrimary,
+                        Column(contentWidth.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                androidx.compose.material3.OutlinedTextField(
+                                    value = commentInput,
+                                    onValueChange = { commentInput = it },
+                                    modifier = Modifier.weight(1f),
+                                    placeholder = { Text("Написать комментарий…") },
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                                        focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                                        cursorColor = Color(0xFFFF4D8D),
+                                        focusedContainerColor = MaterialTheme.colorScheme.surface,
+                                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                                        focusedBorderColor = Color(0xFFFF4D8D),
+                                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                                    ),
+                                    shape = RoundedCornerShape(20.dp),
+                                    maxLines = 3,
                                 )
+                                IconButton(
+                                    onClick = {
+                                        viewModel.postComment(commentInput, spoiler = commentSpoiler) {
+                                            commentInput = ""
+                                            commentSpoiler = false
+                                        }
+                                    },
+                                    enabled = !state.commentSending && commentInput.isNotBlank(),
+                                    modifier = Modifier
+                                        .padding(start = 8.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary),
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.Send,
+                                        contentDescription = "Отправить",
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                    )
+                                }
                             }
+                            FilterChip(
+                                selected = commentSpoiler,
+                                onClick = { commentSpoiler = !commentSpoiler },
+                                label = { Text("⚠ Спойлер") },
+                            )
                         }
                     } else {
                         Text(

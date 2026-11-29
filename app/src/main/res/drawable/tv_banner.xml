@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+
+    <!-- Фон плитки монограммы AniPulse -->
+    <path android:pathData="M0,0 L320,0 L320,180 L0,180 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="94.4"
+                android:centerY="54.0"
+                android:gradientRadius="239.0">
+                <item android:offset="0" android:color="#FF402552" />
+                <item android:offset="1" android:color="#FF171020" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Буква «A» -->
+    <path
+        android:fillType="evenOdd"
+        android:pathData="M92.97,127.82 L128.3,53.02 L146.15,53.02 L159.27,127.82 L143.12,127.82 L139.51,108.28 L118.27,108.28 L109.97,127.82 Z M125.1,93.83 L137.0,93.83 L133.5,73.42 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="117.93"
+                android:startY="40.27"
+                android:endX="197.79"
+                android:endY="139.72">
+                <item android:offset="0" android:color="#FFF2DCFF" />
+                <item android:offset="1" android:color="#FF9168F8" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Буква «P» -->
+    <path
+        android:fillType="evenOdd"
+        android:pathData="M161.82,127.82 L170.8,53.02 L199.69,53.02 C215.84,53.02 225.67,63.23 223.84,78.53 C221.9,94.67 209.72,104.03 191.88,104.03 L180.82,104.03 L177.97,127.82 Z M185.11,68.33 L182.66,88.72 L193.71,88.72 C200.51,88.72 206.12,84.47 206.84,78.53 C207.55,72.58 202.96,68.33 196.16,68.33 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="172.05"
+                android:startY="49.62"
+                android:endX="211.36"
+                android:endY="132.93">
+                <item android:offset="0" android:color="#FFFFD5E9" />
+                <item android:offset="1" android:color="#FFFF4D8D" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Тёмная обводка линии пульса -->
+    <path
+        android:pathData="M108.13,100.62 L122.58,100.62 L130.81,88.72 L135.71,111.67 L148.12,86.17 L154.03,100.62 L169.33,100.62"
+        android:strokeColor="#FF1C1028"
+        android:strokeWidth="6.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <!-- Розовая линия пульса -->
+    <path
+        android:pathData="M108.13,100.62 L122.58,100.62 L130.81,88.72 L135.71,111.67 L148.12,86.17 L154.03,100.62 L169.33,100.62"
+        android:strokeColor="#FFFFBCE1"
+        android:strokeWidth="3.15"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

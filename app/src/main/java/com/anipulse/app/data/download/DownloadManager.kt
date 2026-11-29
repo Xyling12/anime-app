@@ -63,11 +63,18 @@ sealed class DownloadState {
 class DownloadManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val client: OkHttpClient,
+    private val settings: com.anipulse.app.data.SettingsStore,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+    /** Отдельный клиент без HTTP-кэша, чтобы HLS-сегменты (сотни МБ) не вытесняли кэш API и постеров. */
+    private val downloadClient = client.newBuilder().cache(null).build()
     private val prefs = context.getSharedPreferences("anipulse_downloads", Context.MODE_PRIVATE)
     private val _downloadState = MutableStateFlow<DownloadState>(DownloadState.Idle)
     val downloadState: StateFlow<DownloadState> = _downloadState.asStateFlow()
+
+    /** Активные загрузки (animeId to episode -> процент), чтобы отмена одной не сбрасывала прогресс второй. */
+    private val _activeDownloads = MutableStateFlow<Map<Pair<Long, Int>, Int>>(emptyMap())
+    val activeDownloads: StateFlow<Map<Pair<Long, Int>, Int>> = _activeDownloads.asStateFlow()
 
     /**
      * Итог каждой загрузки — разовым событием. Из [downloadState] его брать нельзя:
@@ -129,9 +136,14 @@ class DownloadManager @Inject constructor(
     private fun pruneBroken() = synchronized(listLock) {
         val current = loadFromPrefs()
         val valid = current.filter { isPlayable(File(downloadsDir, it.fileName)) }
-        if (valid.size == current.size) return@synchronized
-        (current - valid.toSet()).forEach { File(downloadsDir, it.fileName).delete() }
-        saveList(valid)
+        if (valid.size != current.size) {
+            (current - valid.toSet()).forEach { File(downloadsDir, it.fileName).delete() }
+            saveList(valid)
+        }
+        // Удаляем осиротевшие *.part файлы после краша или принудительного закрытия процесса.
+        if (inProgress.isEmpty()) {
+            downloadsDir.listFiles { f -> f.isFile && f.name.endsWith(".part") }?.forEach { it.delete() }
+        }
     }
 
     /** Поставить серию в очередь WorkManager на скачивание. Повторное нажатие игнорируется. */
@@ -155,10 +167,11 @@ class DownloadManager @Inject constructor(
         if (!inProgress.add(key)) return
         _downloadState.value = DownloadState.Downloading(animeId, episode, 0)
 
+        val networkType = if (settings.downloadWifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
         val request = OneTimeWorkRequestBuilder<EpisodeDownloadWorker>()
             .setConstraints(
                 Constraints.Builder()
-                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .setRequiredNetworkType(networkType)
                     .build()
             )
             .setInputData(
@@ -192,11 +205,31 @@ class DownloadManager @Inject constructor(
 
     /** Отменить активную или поставленную в очередь загрузку серии. */
     fun cancelDownload(animeId: Long, episode: Int) {
+        val key = animeId to episode
         runCatching { WorkManager.getInstance(context).cancelUniqueWork(workName(animeId, episode)) }
-        inProgress.remove(animeId to episode)
-        val current = _downloadState.value
-        if (current is DownloadState.Downloading && current.animeId == animeId && current.episode == episode) {
-            _downloadState.value = DownloadState.Idle
+        inProgress.remove(key)
+        removeActiveAndSyncState(key)
+    }
+
+    private fun updateActiveProgress(key: Pair<Long, Int>, percent: Int) {
+        _activeDownloads.value = _activeDownloads.value + (key to percent)
+        _downloadState.value = DownloadState.Downloading(key.first, key.second, percent)
+    }
+
+    private fun removeActiveAndSyncState(key: Pair<Long, Int>, terminalState: DownloadState? = null) {
+        val remaining = _activeDownloads.value - key
+        _activeDownloads.value = remaining
+        if (terminalState != null) {
+            publish(terminalState)
+        }
+        val next = remaining.entries.firstOrNull()
+        if (next != null) {
+            _downloadState.value = DownloadState.Downloading(next.key.first, next.key.second, next.value)
+        } else if (terminalState == null) {
+            val current = _downloadState.value
+            if (current is DownloadState.Downloading && current.animeId == key.first && current.episode == key.second) {
+                _downloadState.value = DownloadState.Idle
+            }
         }
     }
 
@@ -209,10 +242,10 @@ class DownloadManager @Inject constructor(
         posterId: String?,
         image: String?,
         onProgressPercent: suspend (Int) -> Unit,
-    ) {
+    ): Boolean {
         val key = animeId to episode
         inProgress.add(key)
-        try {
+        return try {
             concurrencySemaphore.withPermit {
                 download(animeId, episode, title, dubTitle, streamUrl, posterId, image, onProgressPercent)
             }
@@ -230,8 +263,9 @@ class DownloadManager @Inject constructor(
         posterId: String?,
         image: String?,
         onProgressPercent: suspend (Int) -> Unit,
-    ) {
-        _downloadState.value = DownloadState.Downloading(animeId, episode, 0)
+    ): Boolean {
+        val key = animeId to episode
+        updateActiveProgress(key, 0)
         val baseName = "${animeId}_ep${episode}_${System.currentTimeMillis()}"
         val partFile = File(downloadsDir, "$baseName.part")
         var lastPercent = 0
@@ -239,12 +273,12 @@ class DownloadManager @Inject constructor(
             val clamped = percent.coerceIn(0, 100)
             if (clamped != lastPercent) {
                 lastPercent = clamped
-                _downloadState.value = DownloadState.Downloading(animeId, episode, clamped)
+                updateActiveProgress(key, clamped)
                 onProgressPercent(clamped)
             }
         }
 
-        try {
+        return try {
             val extension = FileOutputStream(partFile).use { out -> writeEpisode(streamUrl, out, onProgress) }
             val target = File(downloadsDir, "$baseName.$extension")
             if (!partFile.renameTo(target)) throw IOException("Не удалось сохранить файл")
@@ -267,14 +301,16 @@ class DownloadManager @Inject constructor(
                     )
                 )
             }
-            publish(DownloadState.Completed(animeId, episode))
+            removeActiveAndSyncState(key, DownloadState.Completed(animeId, episode))
+            true
         } catch (e: CancellationException) {
             partFile.delete()
-            _downloadState.value = DownloadState.Idle
+            removeActiveAndSyncState(key)
             throw e
         } catch (e: Exception) {
             partFile.delete()
-            publish(DownloadState.Error(animeId, episode, userMessage(e)))
+            removeActiveAndSyncState(key, DownloadState.Error(animeId, episode, userMessage(e)))
+            false
         }
     }
 
@@ -293,7 +329,7 @@ class DownloadManager @Inject constructor(
      */
     private suspend fun writeEpisode(url: String, out: OutputStream, onProgress: suspend (Int) -> Unit): String {
         val safeUrl = HlsPlaylist.requireHttpsUrl(url)
-        val playlist = client.newCall(Request.Builder().url(safeUrl).build()).execute().use { response ->
+        val playlist = downloadClient.newCall(Request.Builder().url(safeUrl).build()).execute().use { response ->
             if (!response.isSuccessful) throw HttpStatusException(response.code)
             val body = response.body ?: throw IOException("Пустой ответ сервера")
             if (!HlsPlaylist.looksLikePlaylist(response.peekBody(64).string())) {
@@ -347,7 +383,7 @@ class DownloadManager @Inject constructor(
         repeat(FETCH_ATTEMPTS) { attempt ->
             coroutineContext.ensureActive()
             try {
-                client.newCall(Request.Builder().url(safeUrl).build()).execute().use { response ->
+                downloadClient.newCall(Request.Builder().url(safeUrl).build()).execute().use { response ->
                     if (!response.isSuccessful) throw HttpStatusException(response.code)
                     return response.body?.bytes() ?: throw IOException("Пустой ответ сервера")
                 }
@@ -381,6 +417,33 @@ class DownloadManager @Inject constructor(
             val item = current.find { it.animeId == animeId && it.episode == episode } ?: return@synchronized
             File(downloadsDir, item.fileName).delete()
             saveList(current.filterNot { it.animeId == animeId && it.episode == episode })
+        }
+    }
+
+    /** Массовое удаление выбранных загрузок за одну запись метаданных. */
+    fun deleteDownloads(keys: Set<Pair<Long, Int>>): Int {
+        if (keys.isEmpty()) return 0
+        keys.forEach { (animeId, episode) -> cancelDownload(animeId, episode) }
+        return synchronized(listLock) {
+            val current = loadFromPrefs()
+            val (toRemove, toKeep) = current.partition { (it.animeId to it.episode) in keys }
+            toRemove.forEach { File(downloadsDir, it.fileName).delete() }
+            if (toRemove.isNotEmpty()) saveList(toKeep)
+            toRemove.size
+        }
+    }
+
+    /** Полная очистка офлайн-хранилища. */
+    fun deleteAllDownloads(): Int {
+        val currentKeys = _downloadedList.value.map { it.animeId to it.episode }.toSet()
+        val activeKeys = _activeDownloads.value.keys.toSet()
+        (currentKeys + activeKeys).forEach { (animeId, episode) -> cancelDownload(animeId, episode) }
+        return synchronized(listLock) {
+            val current = loadFromPrefs()
+            current.forEach { File(downloadsDir, it.fileName).delete() }
+            downloadsDir.listFiles { f -> f.isFile && f.name.endsWith(".part") }?.forEach { it.delete() }
+            if (current.isNotEmpty()) saveList(emptyList())
+            current.size
         }
     }
 

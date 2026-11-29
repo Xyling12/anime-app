@@ -67,15 +67,17 @@ fun HomeAllScreen(
     val continueItems by viewModel.continueWatching.collectAsState()
     LaunchedEffect(section) {
         when (section) {
-            HomeSection.POPULAR -> catalogViewModel.setFilter(order = "popularity")
-            HomeSection.TOP_RATED -> catalogViewModel.setFilter(order = "ranked")
+            HomeSection.ONGOING -> catalogViewModel.setFilter(order = "popularity", status = "ongoing")
+            HomeSection.POPULAR -> catalogViewModel.setFilter(order = "popularity", status = null)
+            HomeSection.TOP_RATED -> catalogViewModel.setFilter(order = "ranked", status = null)
             else -> Unit
         }
     }
     val title = when (section) {
         HomeSection.CONTINUE -> "Продолжить просмотр"
+        HomeSection.ONGOING -> "Сейчас выходит"
         HomeSection.FOR_YOU -> "Для вас"
-        HomeSection.POPULAR -> "Популярное"
+        HomeSection.POPULAR -> "Популярное у пользователей"
         HomeSection.TOP_RATED -> "Высший рейтинг"
         null -> "Подборка"
     }
@@ -89,12 +91,13 @@ fun HomeAllScreen(
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
             Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         }
+        val isCatalogSection = section == HomeSection.ONGOING || section == HomeSection.POPULAR || section == HomeSection.TOP_RATED
         PullToRefreshBox(
-            isRefreshing = if (section == HomeSection.POPULAR || section == HomeSection.TOP_RATED) {
+            isRefreshing = if (isCatalogSection) {
                 catalogState.isLoading && catalogState.items.isNotEmpty()
             } else state.isRefreshing,
             onRefresh = {
-                if (section == HomeSection.POPULAR || section == HomeSection.TOP_RATED) catalogViewModel.refresh()
+                if (isCatalogSection) catalogViewModel.refresh()
                 else viewModel.refresh()
             },
             modifier = Modifier.fillMaxSize(),
@@ -137,7 +140,7 @@ fun HomeAllScreen(
           } else {
             val anime = when (section) {
                 HomeSection.FOR_YOU -> state.forYou
-                HomeSection.POPULAR, HomeSection.TOP_RATED -> catalogState.items
+                HomeSection.ONGOING, HomeSection.POPULAR, HomeSection.TOP_RATED -> catalogState.items
                 else -> emptyList()
             }
             if ((state.isLoading || catalogState.isLoading) && anime.isEmpty()) {
@@ -150,7 +153,7 @@ fun HomeAllScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     itemsIndexed(anime, key = { _, item -> item.id }) { index, item ->
-                        if ((section == HomeSection.POPULAR || section == HomeSection.TOP_RATED) && index >= anime.lastIndex - 5) {
+                        if (isCatalogSection && index >= anime.lastIndex - 5) {
                             LaunchedEffect(anime.size) { catalogViewModel.loadNextPage() }
                         }
                         val rating = if (section == HomeSection.FOR_YOU) state.pulseRatings[item.id] else catalogState.pulseRatings[item.id]

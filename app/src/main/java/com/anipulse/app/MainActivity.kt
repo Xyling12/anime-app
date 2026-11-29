@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import kotlinx.coroutines.delay
@@ -49,7 +50,8 @@ class MainActivity : ComponentActivity() {
     private var analyticsJob: Job? = null
     /** После обмена одноразового App Link-кода токен дополнительно проверяется через /auth/me
      * и сохраняется только после явного подтверждения пользователя. */
-    private var pendingLogin by mutableStateOf<Pair<String, String>?>(null) // token to nick
+    private var pendingLogin by mutableStateOf<Pair<String, com.anipulse.app.data.MeResponse>?>(null)
+    private var pendingWidgetAnimeId by mutableStateOf<Long?>(null)
 
     override fun onStart() {
         super.onStart()
@@ -121,12 +123,24 @@ class MainActivity : ComponentActivity() {
         ) {
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1001)
         }
-        handleAuthDeepLink(intent)
+        if (savedInstanceState == null) {
+            handleAuthDeepLink(intent)
+            handleWidgetIntent(intent)
+        }
         settings.firstSeenAtMs
         lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { syncRepository.syncAll() } }
         setContent {
+            var showLaunchSplash by rememberSaveable { mutableStateOf(savedInstanceState == null) }
             Box {
-                AnimeLibRoot()
+                AnimeLibRoot(
+                    pendingAnimeId = pendingWidgetAnimeId,
+                    onConsumePendingAnimeId = { pendingWidgetAnimeId = null },
+                )
+                if (showLaunchSplash) {
+                    com.anipulse.app.ui.common.LaunchPulseOverlay(
+                        onFinished = { showLaunchSplash = false },
+                    )
+                }
 
                 // Объяснение для тех, кого обновление разлогинило. Без него выход из аккаунта
                 // без всякого действия пользователя читается как поломка приложения.
@@ -155,7 +169,8 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
-                pendingLogin?.let { (token, nick) ->
+                pendingLogin?.let { (token, me) ->
+                    val nick = me.nick.orEmpty()
                     AlertDialog(
                         onDismissRequest = { pendingLogin = null },
                         title = { Text("Подтвердите вход") },
@@ -164,7 +179,9 @@ class MainActivity : ComponentActivity() {
                             TextButton(onClick = {
                                 settings.authToken = token
                                 settings.authNick = nick
-                                settings.authEmail = null
+                                settings.authEmail = me.email
+                                settings.avatarId = me.avatar
+                                settings.authAdmin = me.admin
                                 lifecycleScope.launch { runCatching { syncRepository.syncAll() } }
                                 sendBroadcast(Intent(ACTION_AUTH_CHANGED).setPackage(packageName))
                                 pendingLogin = null
@@ -276,7 +293,18 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleAuthDeepLink(intent)
+        handleWidgetIntent(intent)
+    }
+
+    private fun handleWidgetIntent(intent: Intent?) {
+        val animeId = intent?.getLongExtra("extra_anime_id", -1L) ?: -1L
+        if (animeId > 0L) {
+            intent?.removeExtra("extra_anime_id")
+            intent?.removeExtra("extra_episode")
+            pendingWidgetAnimeId = animeId
+        }
     }
 
     override fun onDestroy() {
@@ -284,15 +312,25 @@ class MainActivity : ComponentActivity() {
         analyticsJob?.cancel()
     }
 
-    /** Возврат только по проверенной Android App Link. В URL находится одноразовый код, не bearer-токен. */
+    /** Возврат OAuth и переходы по ссылкам anipulsetv.ru/anime/... и /watch/... */
     private fun handleAuthDeepLink(intent: Intent?) {
         val uri = intent?.data ?: return
-        if (uri.scheme != "https" || uri.host != "anipulsetv.ru" || uri.path != "/auth/android-callback") return
-        val code = uri.getQueryParameter("code")
-        val linked = uri.getQueryParameter("linked")
-        when {
-            !code.isNullOrBlank() -> exchangeAndPromptLogin(code)
-            linked != null -> Toast.makeText(this, "Сервис привязан: $linked", Toast.LENGTH_LONG).show()
+        if (uri.scheme != "https" || uri.host != "anipulsetv.ru") return
+        if (uri.path == "/auth/android-callback") {
+            // Сбрасываем data, чтобы при пересоздании Activity одноразовый код не отправился повторно.
+            intent.data = null
+            val code = uri.getQueryParameter("code")
+            val linked = uri.getQueryParameter("linked")
+            when {
+                !code.isNullOrBlank() -> exchangeAndPromptLogin(code)
+                linked != null -> Toast.makeText(this, "Сервис привязан: $linked", Toast.LENGTH_LONG).show()
+            }
+            return
+        }
+        val animeId = parseAnimeDeepLinkId(uri.path)
+        if (animeId != null && animeId > 0L) {
+            intent.data = null
+            pendingWidgetAnimeId = animeId
         }
     }
 
@@ -311,9 +349,9 @@ class MainActivity : ComponentActivity() {
     /** Токен подтверждается сервером (не доверяем query-параметру nick) до показа диалога входа. */
     private fun validateAndPromptLogin(token: String) {
         lifecycleScope.launch {
-            val nick = runCatching { gateway.me("Bearer $token") }.getOrNull()?.nick
-            if (nick != null) {
-                pendingLogin = token to nick
+            val me = runCatching { gateway.me("Bearer $token") }.getOrNull()
+            if (me?.nick != null) {
+                pendingLogin = token to me
             } else {
                 Toast.makeText(this@MainActivity, "Не удалось войти — ссылка недействительна", Toast.LENGTH_LONG).show()
             }
@@ -323,4 +361,12 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val ACTION_AUTH_CHANGED = "com.anipulse.app.AUTH_CHANGED"
     }
+}
+
+private val ANIME_DEEP_LINK_RE = Regex("^/(?:anime|watch)/(\\d+)(?:[-/].*)?$")
+
+internal fun parseAnimeDeepLinkId(path: String?): Long? {
+    val clean = path?.trim()?.trimEnd('/') ?: return null
+    val match = ANIME_DEEP_LINK_RE.matchEntire(clean) ?: return null
+    return match.groupValues[1].toLongOrNull()?.takeIf { it > 0L }
 }

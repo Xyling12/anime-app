@@ -1,6 +1,8 @@
 @file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 package com.anipulse.app.ui.home
 
+import com.anipulse.app.ui.common.tvFocusHighlight
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -19,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -47,6 +50,7 @@ private val Pulse = Color(0xFFFF4D8D)
 
 enum class HomeSection(val route: String) {
     CONTINUE("continue"),
+    ONGOING("ongoing"),
     FOR_YOU("for_you"),
     POPULAR("popular"),
     TOP_RATED("top_rated");
@@ -64,6 +68,7 @@ fun HomeScreen(
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val continueItems by viewModel.continueWatching.collectAsState()
+    val favoriteIds by viewModel.favoriteIds.collectAsState()
     val state by viewModel.state.collectAsState()
     // Свой SnackbarHost: скрытие должно быть отменяемым, иначе случайный долгий тап не откатить —
     // карточка вернётся только после повторного открытия серии.
@@ -150,8 +155,18 @@ fun HomeScreen(
                                 ) {
                                     Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp)); Spacer(Modifier.width(5.dp)); Text("Смотреть")
                                 }
-                                FilledTonalIconButton(onClick = { onTitleClick(anime.id) }, shape = RoundedCornerShape(10.dp)) {
-                                    Icon(Icons.Filled.Add, "В Моё")
+                                val isFav = anime.id in favoriteIds
+                                FilledTonalIconButton(
+                                    onClick = {
+                                        viewModel.toggleFavorite(anime) { added ->
+                                            scope.launch {
+                                                snackbar.showSnackbar(if (added) "Добавлено в «Моё»" else "Убрано из «Моё»")
+                                            }
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                ) {
+                                    Icon(if (isFav) Icons.Filled.Check else Icons.Filled.Add, if (isFav) "В «Моё»" else "Добавить в «Моё»")
                                 }
                             }
                         }
@@ -199,13 +214,25 @@ fun HomeScreen(
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Button(
                                         onClick = { onTitleClick(anime.id) }, shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp), borderColor = Color.White),
                                         colors = ButtonDefaults.buttonColors(containerColor = Pulse),
                                         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
                                     ) {
                                         Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp)); Spacer(Modifier.width(5.dp)); Text("Смотреть")
                                     }
-                                    FilledTonalIconButton(onClick = { onTitleClick(anime.id) }, shape = RoundedCornerShape(10.dp)) {
-                                        Icon(Icons.Filled.Add, "В Моё")
+                                    val isFav = anime.id in favoriteIds
+                                    FilledTonalIconButton(
+                                        onClick = {
+                                            viewModel.toggleFavorite(anime) { added ->
+                                                scope.launch {
+                                                    snackbar.showSnackbar(if (added) "Добавлено в «Моё»" else "Убрано из «Моё»")
+                                                }
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp)),
+                                    ) {
+                                        Icon(if (isFav) Icons.Filled.Check else Icons.Filled.Add, if (isFav) "В «Моё»" else "Добавить в «Моё»")
                                     }
                                 }
                             }
@@ -244,10 +271,13 @@ fun HomeScreen(
                     // плашкой, а лишняя иконка на превью съедает и без того мелкий постер.
                     var menuOpen by remember(item.animeId) { mutableStateOf(false) }
                     Column(
-                        Modifier.width(210.dp).combinedClickable(
-                            onClick = { onTitleClick(item.animeId) },
-                            onLongClick = { menuOpen = true },
-                        )
+                        Modifier
+                            .width(210.dp)
+                            .tvFocusHighlight(RoundedCornerShape(14.dp))
+                            .combinedClickable(
+                                onClick = { onTitleClick(item.animeId) },
+                                onLongClick = { menuOpen = true },
+                            )
                     ) {
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                             DropdownMenuItem(
@@ -270,7 +300,6 @@ fun HomeScreen(
                         }
                         Box(Modifier.fillMaxWidth().height(118.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
                             AsyncImage(Api.GATEWAY + "poster/${item.posterId}", null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                            com.anipulse.app.ui.common.AgeRatingBadge(Modifier.align(Alignment.TopEnd).padding(8.dp))
                             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xD909090F)))))
                             Surface(Modifier.align(Alignment.BottomStart).padding(8.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f), shape = RoundedCornerShape(7.dp)) {
                                 Text("Серия ${item.episode}", Modifier.padding(horizontal = 7.dp, vertical = 3.dp), style = MaterialTheme.typography.labelSmall)
@@ -286,11 +315,14 @@ fun HomeScreen(
                 }
             }
         }
+        if (state.ongoing.isNotEmpty()) item(key = "ongoing") {
+            AnimeRail("Сейчас выходит", state.ongoing, state.pulseRatings, onTitleClick) { onShowAll(HomeSection.ONGOING) }
+        }
         if (state.forYou.isNotEmpty()) item(key = "forYou") {
             AnimeRail("Для вас", state.forYou, state.pulseRatings, onTitleClick) { onShowAll(HomeSection.FOR_YOU) }
         }
         if (state.popular.isNotEmpty()) item(key = "popular") {
-            AnimeRail("Популярное", state.popular, state.pulseRatings, onTitleClick) { onShowAll(HomeSection.POPULAR) }
+            AnimeRail("Популярное у пользователей", state.popular, state.pulseRatings, onTitleClick) { onShowAll(HomeSection.POPULAR) }
         }
         if (state.topRated.isNotEmpty()) item(key = "topRated") {
             AnimeRail("Высший рейтинг", state.topRated, state.pulseRatings, onTitleClick) { onShowAll(HomeSection.TOP_RATED) }
@@ -308,7 +340,11 @@ fun HomeScreen(
         Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text(
             "Все ›",
-            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onAll).padding(8.dp),
+            modifier = Modifier
+                .tvFocusHighlight(RoundedCornerShape(8.dp), scaleFocused = 1.06f)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onAll)
+                .padding(8.dp),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -320,7 +356,14 @@ fun HomeScreen(
     SectionTitle(title, onAll)
     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(11.dp)) {
         items(items, key = { it.id }) { anime ->
-            Column(Modifier.width(132.dp).clickable { onClick(anime.id) }) {
+            Column(
+                Modifier
+                    .width(140.dp)
+                    .tvFocusHighlight(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { onClick(anime.id) }
+                    .padding(4.dp),
+            ) {
                 Box(Modifier.fillMaxWidth().height(184.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
                     AsyncImage(posterFor(anime.id, anime.image, isTablet), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                     com.anipulse.app.ui.common.AgeRatingBadge(

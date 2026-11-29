@@ -19,10 +19,23 @@ import androidx.activity.ComponentActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import com.anipulse.app.ui.common.rememberIsTv
+import com.anipulse.app.ui.common.tvFocusHighlight
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -55,8 +68,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PictureInPictureAlt
@@ -65,6 +82,8 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -73,6 +92,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -107,12 +127,16 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.anipulse.app.data.video.Dub
+import com.anipulse.app.data.video.DubType
 import com.anipulse.app.data.video.VideoCache
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
@@ -142,6 +166,7 @@ private fun Activity.hidePlayerSystemBars() {
 @Composable
 fun PlayerScreen(
     onBack: () -> Unit,
+    onOpenTitle: (Long) -> Unit = {},
     viewModel: PlayerViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
@@ -163,9 +188,10 @@ fun PlayerScreen(
     }
 
     val isTablet = androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp >= 600
+    val isTv = rememberIsTv()
 
-    // Полноэкранный ландшафт на время плеера только на смартфонах; на планшетах сохраняем свободную ориентацию и multi-window.
-    DisposableEffect(lifecycleOwner, activity, isTablet) {
+    // Полноэкранный ландшафт на время плеера только на смартфонах; на планшетах и ТВ сохраняем свободную ориентацию.
+    DisposableEffect(lifecycleOwner, activity, isTablet, isTv) {
         val window = activity?.window
         val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         val observer = LifecycleEventObserver { _, event ->
@@ -179,14 +205,14 @@ fun PlayerScreen(
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        if (!isTablet) {
+        if (!isTablet && !isTv) {
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         }
         window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         activity?.hidePlayerSystemBars()
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            if (!isTablet) {
+            if (!isTablet && !isTv) {
                 activity?.requestedOrientation = prevOrientation
             }
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -201,24 +227,117 @@ fun PlayerScreen(
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         val stream = state.stream
-        when {
-            state.loading -> CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
-            state.error != null -> Column(
-                Modifier.align(Alignment.Center),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(state.error ?: "", color = Color.White)
-                TextButton(onClick = viewModel::retry) { Text("Повторить", color = Color.White) }
-                TextButton(onClick = onBack) { Text("Назад", color = Color.White) }
+        val isWebFallback = stream != null && !stream.isNative && stream.embedUrl != null
+        if (isWebFallback) {
+            WebPlayer(stream!!.embedUrl!!)
+            // Для fallback-плеера оставляем только кнопку «Назад»
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.padding(8.dp).background(Color(0x66000000), RoundedCornerShape(24.dp)),
+            ) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад", tint = Color.White) }
+        } else {
+            // Держим NativePlayer (и ExoPlayer) смонтированным при state.loading, чтобы смена серии/озвучки
+            // не уничтожала плеер и не сохраняла прогресс старой серии под номером новой.
+            NativePlayer(state, viewModel, isInPipMode, onBack)
+        }
+        if (state.loading) {
+            Box(Modifier.fillMaxSize().background(Color(0x88000000))) {
+                CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
             }
-            stream != null && stream.isNative -> NativePlayer(state, viewModel, isInPipMode, onBack)
-            stream != null && stream.embedUrl != null -> {
-                WebPlayer(stream.embedUrl!!)
-                // Для fallback-плеера оставляем только кнопку «Назад»
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier.padding(8.dp).background(Color(0x66000000), RoundedCornerShape(24.dp)),
-                ) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад", tint = Color.White) }
+        } else if (state.error != null) {
+            Box(Modifier.fillMaxSize().background(Color(0xDD09090F))) {
+                Column(
+                    Modifier
+                        .align(Alignment.Center)
+                        .widthIn(max = 460.dp)
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        state.error ?: "",
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    val altDubs = state.dubs.filter { it.id != state.selectedDub?.id }.take(6)
+                    if (altDubs.isNotEmpty()) {
+                        Text(
+                            "Попробуйте другую озвучку:",
+                            color = Color.White.copy(alpha = 0.72f),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Row(
+                            Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            altDubs.forEach { dub ->
+                                Surface(
+                                    color = Color(0xFF1F1C2E),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, Color(0xFFFF4D8D).copy(alpha = 0.5f)),
+                                    modifier = Modifier
+                                        .tvFocusHighlight(RoundedCornerShape(10.dp), borderColor = Color.White)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { viewModel.selectDub(dub) },
+                                ) {
+                                    Text(
+                                        dub.title,
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Button(
+                            onClick = viewModel::retry,
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF4D8D)),
+                            shape = RoundedCornerShape(10.dp),
+                        ) { Text("Повторить", color = Color.White) }
+                        TextButton(onClick = onBack) { Text("Назад", color = Color.White) }
+                    }
+                }
+            }
+        } else if (state.finishedSeason) {
+            Box(Modifier.fillMaxSize().background(Color(0xDD09090F))) {
+                Column(
+                    Modifier
+                        .align(Alignment.Center)
+                        .widthIn(max = 460.dp)
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        "Сезон завершён",
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    state.nextSequel?.let { sequel ->
+                        val sequelTitle = sequel.russian?.ifBlank { null } ?: sequel.name
+                        Text(
+                            "Дальше по порядку: $sequelTitle",
+                            color = Color(0xFFFFB1C8),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Button(
+                            onClick = { onOpenTitle(sequel.id) },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF4D8D)),
+                            shape = RoundedCornerShape(12.dp),
+                        ) { Text("Открыть продолжение →", color = Color.White, fontWeight = FontWeight.Bold) }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        TextButton(onClick = {
+                            viewModel.dismissFinished()
+                            viewModel.setEpisode(state.episode)
+                        }) { Text("Пересмотреть серию", color = Color.White) }
+                        TextButton(onClick = onBack) { Text("К тайтлу", color = Color.White.copy(alpha = 0.8f)) }
+                    }
+                }
             }
         }
         if (!isInPipMode && (stream == null || !stream.isNative)) {
@@ -287,26 +406,41 @@ private fun NativePlayer(
                 /* bufferForPlaybackAfterRebufferMs = */ 4_000,
             )
             .build()
+        val audioAttrs = AudioAttributes.Builder()
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .setUsage(C.USAGE_MEDIA)
+            .build()
         ExoPlayer.Builder(context)
             .setLoadControl(loadControl)
+            .setAudioAttributes(audioAttrs, /* handleAudioFocus = */ true)
             .build()
             .apply {
                 playWhenReady = false
                 setHandleAudioBecomingNoisy(true)
             }
     }
+
+    val currentState by rememberUpdatedState(state)
+    var loadedEpisode by remember { mutableIntStateOf(state.episode) }
+    var loadedStreamKey by remember { mutableStateOf<String?>(null) }
+    var isScrubbing by remember { mutableStateOf(false) }
+
     DisposableEffect(exo, lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP && activity?.isInPictureInPictureMode != true) {
+            // В активном PiP окно остаётся STARTED; ON_STOP приходит только при скрытии PiP
+            // или блокировке экрана — поэтому паузу ставим всегда.
+            if (event == Lifecycle.Event.ON_STOP) {
                 exo.pause()
-                viewModel.saveProgress(exo.currentPosition, exo.duration.coerceAtLeast(0))
+                if (loadedStreamKey != null) {
+                    viewModel.saveProgress(exo.currentPosition, exo.duration.coerceAtLeast(0), loadedEpisode)
+                    runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(context) }
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val currentState by rememberUpdatedState(state)
     var isPlaying by remember { mutableStateOf(true) }
     var buffering by remember { mutableStateOf(true) }
     var positionMs by remember { mutableLongStateOf(0L) }
@@ -317,8 +451,19 @@ private fun NativePlayer(
     var speedMenu by remember { mutableStateOf(false) }
     var settingsMenu by remember { mutableStateOf(false) }
     var commentsMenu by remember { mutableStateOf(false) }
-    // Выбранное качество; по умолчанию — до 720p (плавно; 1080p грузит сеть и лагает на старте).
-    var selectedQuality by remember(state.stream) { mutableStateOf(state.stream?.defaultQuality()) }
+    var screenLocked by remember { mutableStateOf(false) }
+    var unlockHintVisible by remember { mutableStateOf(false) }
+    // Масштаб кадра: 0 = Вписать, 1 = Заполнить (без чёрных полос), 2 = Растянуть
+    var resizeModeIndex by remember { mutableIntStateOf(0) }
+    var resizeFeedback by remember { mutableStateOf<String?>(null) }
+    // Таймер сна: > 0L — timestamp срабатывания, либо sleepAtEpisodeEnd = true («в конце серии»)
+    var sleepTimerEndMs by remember { mutableLongStateOf(0L) }
+    var sleepTimerMinutes by remember { mutableIntStateOf(0) }
+    var sleepAtEpisodeEnd by remember { mutableStateOf(false) }
+    // Выбранное качество: запоминаем выбор пользователя между сериями (0 = авто до 720p).
+    var selectedQuality by remember(state.stream, state.preferredQuality) {
+        mutableStateOf(state.stream?.pickQuality(state.preferredQuality))
+    }
     // Флаги авто-пропуска (сброс на каждой новой серии)
     var recapSkipped by remember(state.episode) { mutableStateOf(false) }
     var openingSkipped by remember(state.episode) { mutableStateOf(false) }
@@ -357,11 +502,18 @@ private fun NativePlayer(
 
     // Загрузка/смена потока (качество/источник) без пересоздания плеера.
     LaunchedEffect(state.stream, selectedQuality) {
-        val s = state.stream ?: return@LaunchedEffect
+        val s = state.stream
+        if (s == null) {
+            exo.pause()
+            return@LaunchedEffect
+        }
         val q = selectedQuality ?: s.bestQuality()
         val url = s.byQuality[q] ?: s.byQuality.values.firstOrNull() ?: return@LaunchedEffect
-        // При первом запуске серии — сохранённая позиция из БД; при смене качества — текущая позиция плеера.
-        val resumeAt = if (exo.currentMediaItem == null) state.resumePositionMs else exo.currentPosition
+        // При первом запуске серии — сохранённая позиция из БД; при смене качества/озвучки той же серии — текущая позиция.
+        val sameEpisode = loadedStreamKey != null && loadedEpisode == state.episode
+        val resumeAt = if (sameEpisode && exo.currentMediaItem != null) exo.currentPosition else state.resumePositionMs
+        loadedEpisode = state.episode
+        loadedStreamKey = url
         val isLocal = url.startsWith("file://") || url.startsWith("/")
         exo.setMediaSource(videoCache.mediaSourceFactory(isLocal).createMediaSource(MediaItem.fromUri(url)))
         exo.prepare()
@@ -376,7 +528,10 @@ private fun NativePlayer(
     }
     DisposableEffect(Unit) {
         onDispose {
-            viewModel.saveProgress(exo.currentPosition, exo.duration.coerceAtLeast(0))
+            if (loadedStreamKey != null) {
+                viewModel.saveProgress(exo.currentPosition, exo.duration.coerceAtLeast(0), loadedEpisode)
+                runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(context) }
+            }
             exo.release()
         }
     }
@@ -390,11 +545,32 @@ private fun NativePlayer(
     DisposableEffect(exo) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
+            override fun onPlayerError(error: PlaybackException) {
+                buffering = false
+                isPlaying = false
+                if (viewModel.tryLowerQuality()) {
+                    loadedStreamKey = null
+                    Toast.makeText(context, "Снижаем качество из-за ошибки потока…", Toast.LENGTH_SHORT).show()
+                } else {
+                    viewModel.reportPlaybackError("Ошибка воспроизведения видео")
+                }
+            }
             override fun onPlaybackStateChanged(playbackState: Int) {
                 buffering = playbackState == Player.STATE_BUFFERING
-                if (playbackState == Player.STATE_ENDED && currentState.autoNextEpisode && viewModel.hasNext()) {
-                    viewModel.markWatched(exo.currentPosition, exo.duration.coerceAtLeast(0))
-                    viewModel.nextEpisode()
+                if (playbackState == Player.STATE_ENDED) {
+                    val finishedEp = loadedEpisode
+                    viewModel.markWatched(exo.currentPosition, exo.duration.coerceAtLeast(0), finishedEp)
+                    runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(context) }
+                    if (sleepAtEpisodeEnd) {
+                        sleepAtEpisodeEnd = false
+                        exo.pause()
+                        Toast.makeText(context, "Таймер сна: серия завершена", Toast.LENGTH_SHORT).show()
+                    } else if (currentState.autoNextEpisode && viewModel.hasNext()) {
+                        loadedStreamKey = null
+                        viewModel.nextEpisode()
+                    } else if (!viewModel.hasNext()) {
+                        viewModel.markSeasonFinished()
+                    }
                 }
             }
         }
@@ -409,10 +585,14 @@ private fun NativePlayer(
             if (!active) return@collectLatest
             while (true) {
                 val latestState = currentState
-                positionMs = exo.currentPosition
+                if (!isScrubbing) {
+                    positionMs = exo.currentPosition
+                }
                 durationMs = exo.duration.coerceAtLeast(0)
                 isPlaying = exo.isPlaying
-                if (++ticks % 10 == 0 && exo.isPlaying) viewModel.saveProgress(positionMs, durationMs)
+                if (++ticks % 10 == 0 && exo.isPlaying && loadedStreamKey != null) {
+                    viewModel.saveProgress(exo.currentPosition, durationMs, loadedEpisode)
+                }
                 val sec = positionMs / 1000
                 // Авто-пропуск повтора (в самом начале серии). Прыгаем на начало опенинга
                 // (если есть таймкоды) или на 80с — иначе при «текущая + 80_000» улетим за опенинг.
@@ -434,24 +614,175 @@ private fun NativePlayer(
             }
         }
     }
-    // Автоскрытие панелей
-    LaunchedEffect(controlsVisible, isPlaying) {
-        if (controlsVisible && isPlaying) { delay(3500); controlsVisible = false }
+    val isTv = rememberIsTv()
+    val playerFocusRequester = remember { FocusRequester() }
+    val playButtonFocusRequester = remember { FocusRequester() }
+    val anyMenuOpen = dubMenu || qualityMenu || speedMenu || settingsMenu || commentsMenu
+    var controlsInteractionTick by remember { mutableIntStateOf(0) }
+
+    // Автоскрытие панелей (на ТВ не скрываем, пока открыто боковое меню или идёт навигация с пульта)
+    LaunchedEffect(controlsVisible, isPlaying, anyMenuOpen, controlsInteractionTick) {
+        if (controlsVisible && isPlaying && !anyMenuOpen) {
+            delay(if (isTv) 5500L else 3500L)
+            controlsVisible = false
+        }
     }
     // Кратковременные индикаторы
     LaunchedEffect(seekFeedback) { if (seekFeedback != 0) { delay(600); seekFeedback = 0 } }
     LaunchedEffect(brightnessOverlay) { if (brightnessOverlay >= 0) { delay(800); brightnessOverlay = -1f } }
     LaunchedEffect(volumeOverlay) { if (volumeOverlay >= 0) { delay(800); volumeOverlay = -1f } }
+    LaunchedEffect(resizeFeedback) { if (resizeFeedback != null) { delay(1000); resizeFeedback = null } }
+    LaunchedEffect(unlockHintVisible, screenLocked) {
+        if (unlockHintVisible && screenLocked) {
+            delay(2500)
+            unlockHintVisible = false
+        }
+    }
+    LaunchedEffect(sleepTimerEndMs) {
+        if (sleepTimerEndMs <= 0L) return@LaunchedEffect
+        val waitMs = (sleepTimerEndMs - System.currentTimeMillis()).coerceAtLeast(0L)
+        delay(waitMs)
+        exo.pause()
+        if (loadedStreamKey != null) {
+            viewModel.saveProgress(exo.currentPosition, exo.duration.coerceAtLeast(0), loadedEpisode)
+            runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(context) }
+        }
+        sleepTimerEndMs = 0L
+        sleepTimerMinutes = 0
+        Toast.makeText(context, "Таймер сна: воспроизведение на паузе", Toast.LENGTH_SHORT).show()
+    }
+
+    val activeResizeMode = when (resizeModeIndex) {
+        1 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        2 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+    }
+
+    LaunchedEffect(isTv, controlsVisible, anyMenuOpen) {
+        if (!isTv) return@LaunchedEffect
+        if (!controlsVisible && !anyMenuOpen) {
+            runCatching { playerFocusRequester.requestFocus() }
+        } else if (controlsVisible && !anyMenuOpen) {
+            runCatching { playButtonFocusRequester.requestFocus() }
+        }
+    }
 
     Box(
         Modifier
             .fillMaxSize()
-            // Тапы: одиночный — показать/скрыть панели; двойной — перемотка ±10с
-            .pointerInput(Unit) {
+            .focusRequester(playerFocusRequester)
+            .focusable()
+            .onPreviewKeyEvent { ev ->
+                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (controlsVisible) controlsInteractionTick++
+                when (ev.key) {
+                    Key.MediaPlayPause -> {
+                        if (exo.isPlaying) exo.pause() else exo.play()
+                        isPlaying = exo.isPlaying
+                        controlsVisible = true
+                        true
+                    }
+                    Key.MediaPlay -> {
+                        exo.play()
+                        isPlaying = true
+                        true
+                    }
+                    Key.MediaPause -> {
+                        exo.pause()
+                        isPlaying = false
+                        controlsVisible = true
+                        true
+                    }
+                    Key.MediaRewind -> {
+                        exo.seekTo((exo.currentPosition - 10_000).coerceAtLeast(0))
+                        seekFeedback = -1
+                        true
+                    }
+                    Key.MediaFastForward -> {
+                        exo.seekTo(exo.currentPosition + 10_000)
+                        seekFeedback = 1
+                        true
+                    }
+                    Key.MediaNext -> {
+                        if (viewModel.hasNext()) {
+                            if (loadedStreamKey != null) {
+                                viewModel.saveProgress(exo.currentPosition, exo.duration.coerceAtLeast(0), loadedEpisode)
+                                loadedStreamKey = null
+                            }
+                            viewModel.nextEpisode()
+                            controlsVisible = true
+                        }
+                        true
+                    }
+                    Key.MediaPrevious -> {
+                        if (viewModel.hasPrev()) {
+                            if (loadedStreamKey != null) {
+                                viewModel.saveProgress(exo.currentPosition, exo.duration.coerceAtLeast(0), loadedEpisode)
+                                loadedStreamKey = null
+                            }
+                            viewModel.prevEpisode()
+                            controlsVisible = true
+                        }
+                        true
+                    }
+                    Key.Back, Key.Escape -> {
+                        when {
+                            anyMenuOpen -> {
+                                dubMenu = false; qualityMenu = false; speedMenu = false; settingsMenu = false; commentsMenu = false
+                                true
+                            }
+                            isTv && controlsVisible -> {
+                                controlsVisible = false
+                                true
+                            }
+                            else -> false
+                        }
+                    }
+                    Key.DirectionLeft -> {
+                        if (!controlsVisible && !anyMenuOpen) {
+                            exo.seekTo((exo.currentPosition - 10_000).coerceAtLeast(0))
+                            seekFeedback = -1
+                            true
+                        } else false
+                    }
+                    Key.DirectionRight -> {
+                        if (!controlsVisible && !anyMenuOpen) {
+                            exo.seekTo(exo.currentPosition + 10_000)
+                            seekFeedback = 1
+                            true
+                        } else false
+                    }
+                    Key.DirectionCenter, Key.Enter, Key.Spacebar -> {
+                        if (!controlsVisible && !anyMenuOpen) {
+                            if (exo.isPlaying) exo.pause() else exo.play()
+                            isPlaying = exo.isPlaying
+                            controlsVisible = true
+                            true
+                        } else false
+                    }
+                    Key.DirectionUp, Key.DirectionDown, Key.Menu -> {
+                        if (!controlsVisible && !anyMenuOpen) {
+                            controlsVisible = true
+                            true
+                        } else false
+                    }
+                    else -> false
+                }
+            }
+            // Тапы: одиночный — показать/скрыть панели (или кнопку разблокировки); двойной — перемотка ±10с
+            .pointerInput(screenLocked) {
                 detectTapGestures(
-                    onTap = { controlsVisible = !controlsVisible },
+                    onTap = {
+                        if (screenLocked) {
+                            unlockHintVisible = !unlockHintVisible
+                        } else {
+                            controlsVisible = !controlsVisible
+                        }
+                    },
                     onDoubleTap = { offset ->
-                        if (offset.x < screenW / 2) {
+                        if (screenLocked) return@detectTapGestures
+                        val halfW = size.width / 2f
+                        if (offset.x < halfW) {
                             exo.seekTo((exo.currentPosition - 10_000).coerceAtLeast(0)); seekFeedback = -1
                         } else {
                             exo.seekTo(exo.currentPosition + 10_000); seekFeedback = 1
@@ -460,25 +791,27 @@ private fun NativePlayer(
                 )
             }
             // Свайпы по вертикали: слева — яркость, справа — громкость
-            .pointerInput(audio, screenH) {
+            .pointerInput(audio, screenLocked) {
+                if (screenLocked) return@pointerInput
                 detectVerticalDragGestures(
                     onDragStart = { offset ->
-                        if (offset.x >= screenW / 2) {
+                        if (offset.x >= size.width / 2f) {
                             val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
                             gestureVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max
                         }
                     },
                 ) { change, dy ->
-                    if (change.position.x < screenW / 2) {
+                    val h = size.height.toFloat().coerceAtLeast(1f)
+                    if (change.position.x < size.width / 2f) {
                         val win = activity?.window ?: return@detectVerticalDragGestures
                         val attrs = win.attributes
                         var b = if (attrs.screenBrightness < 0) 0.5f else attrs.screenBrightness
-                        b = (b - dy / screenH).coerceIn(0.01f, 1f)
+                        b = (b - dy / h).coerceIn(0.01f, 1f)
                         attrs.screenBrightness = b; win.attributes = attrs
                         brightnessOverlay = b
                     } else {
                         val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                        gestureVolume = (gestureVolume - dy / screenH * 1.5f).coerceIn(0f, 1f)
+                        gestureVolume = (gestureVolume - dy / h * 1.5f).coerceIn(0f, 1f)
                         val nv = (gestureVolume * max).roundToInt().coerceIn(0, max)
                         audio.setStreamVolume(AudioManager.STREAM_MUSIC, nv, 0)
                         volumeOverlay = gestureVolume
@@ -495,8 +828,11 @@ private fun NativePlayer(
                 ) as PlayerView).apply {
                     player = exo
                     useController = false
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    resizeMode = activeResizeMode
                 }
+            },
+            update = { view ->
+                view.resizeMode = activeResizeMode
             },
             modifier = Modifier
                 .fillMaxSize()
@@ -527,12 +863,47 @@ private fun NativePlayer(
                 )
             }
         }
-        // Индикаторы яркости/громкости
+        // Индикаторы яркости/громкости/масштаба
         if (brightnessOverlay >= 0) GestureBadge(Icons.Filled.Brightness6, brightnessOverlay)
         if (volumeOverlay >= 0) GestureBadge(Icons.AutoMirrored.Filled.VolumeUp, volumeOverlay)
+        resizeFeedback?.let { label ->
+            Box(
+                Modifier
+                    .align(Alignment.Center)
+                    .background(Color(0xAA000000), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+            ) {
+                Text(label, color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        // Кнопка разблокировки экрана при включённом замочке
+        AnimatedVisibility(
+            visible = screenLocked && unlockHintVisible && !isInPipMode,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                .padding(start = 16.dp),
+        ) {
+            TextButton(
+                onClick = {
+                    screenLocked = false
+                    unlockHintVisible = false
+                    controlsVisible = true
+                },
+                modifier = Modifier.background(Color(0xCC000000), RoundedCornerShape(24.dp)),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                Icon(Icons.Filled.Lock, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Разблокировать", color = Color.White, style = MaterialTheme.typography.labelLarge)
+            }
+        }
 
         // Панели управления (с автоскрытием)
-        AnimatedVisibility(visible = controlsVisible && !isInPipMode, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
+        AnimatedVisibility(visible = controlsVisible && !isInPipMode && !screenLocked, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxSize().background(Color(0x66000000))) {
                 // Верхняя строка
                 Row(
@@ -543,7 +914,10 @@ private fun NativePlayer(
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onBack) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.tvFocusHighlight(androidx.compose.foundation.shape.CircleShape),
+                    ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад", tint = Color.White)
                     }
                     // Заголовок ограничен одной строкой с троеточием, чтобы длинное название
@@ -582,6 +956,7 @@ private fun NativePlayer(
                         TextButton(
                             onClick = { qualityMenu = !qualityMenu; dubMenu = false; speedMenu = false; settingsMenu = false; commentsMenu = false },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
                         ) {
                             Text("${selectedQuality ?: qualities.first()}p", color = Color.White, maxLines = 1, softWrap = false)
                         }
@@ -590,7 +965,7 @@ private fun NativePlayer(
                         TextButton(
                             onClick = { dubMenu = !dubMenu; qualityMenu = false; speedMenu = false; settingsMenu = false; commentsMenu = false },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            modifier = Modifier.widthIn(max = 150.dp),
+                            modifier = Modifier.widthIn(max = 150.dp).tvFocusHighlight(RoundedCornerShape(8.dp)),
                         ) {
                             Text(
                                 dub.title,
@@ -600,29 +975,37 @@ private fun NativePlayer(
                             )
                         }
                     }
-                    IconButton(onClick = { commentsMenu = !commentsMenu; speedMenu = false; settingsMenu = false; dubMenu = false; qualityMenu = false }) {
+                    IconButton(
+                        onClick = { commentsMenu = !commentsMenu; speedMenu = false; settingsMenu = false; dubMenu = false; qualityMenu = false },
+                        modifier = Modifier.tvFocusHighlight(androidx.compose.foundation.shape.CircleShape),
+                    ) {
                         Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "Комментарии к серии", tint = Color.White)
                     }
-                    IconButton(
-                        onClick = {
-                            controlsVisible = false
-                            dubMenu = false
-                            qualityMenu = false
-                            speedMenu = false
-                            settingsMenu = false
-                            commentsMenu = false
-                            runCatching {
-                                activity?.enterPictureInPictureMode(
-                                    buildPipParams(videoBounds, autoEnter = true),
-                                )
-                            }.onFailure {
-                                Toast.makeText(context, "Мини-плеер недоступен на этом устройстве", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                    ) {
-                        Icon(Icons.Filled.PictureInPictureAlt, contentDescription = "Плавающее окно", tint = Color.White)
+                    if (!isTv) {
+                        IconButton(
+                            onClick = {
+                                controlsVisible = false
+                                dubMenu = false
+                                qualityMenu = false
+                                speedMenu = false
+                                settingsMenu = false
+                                commentsMenu = false
+                                runCatching {
+                                    activity?.enterPictureInPictureMode(
+                                        buildPipParams(videoBounds, autoEnter = true),
+                                    )
+                                }.onFailure {
+                                    Toast.makeText(context, "Мини-плеер недоступен на этом устройстве", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                        ) {
+                            Icon(Icons.Filled.PictureInPictureAlt, contentDescription = "Плавающее окно", tint = Color.White)
+                        }
                     }
-                    IconButton(onClick = { settingsMenu = !settingsMenu; speedMenu = false; dubMenu = false; qualityMenu = false; commentsMenu = false }) {
+                    IconButton(
+                        onClick = { settingsMenu = !settingsMenu; speedMenu = false; dubMenu = false; qualityMenu = false; commentsMenu = false },
+                        modifier = Modifier.tvFocusHighlight(androidx.compose.foundation.shape.CircleShape),
+                    ) {
                         Icon(Icons.Filled.Settings, contentDescription = "Настройки", tint = Color.White)
                     }
                 }
@@ -634,9 +1017,16 @@ private fun NativePlayer(
                     horizontalArrangement = Arrangement.spacedBy(24.dp),
                 ) {
                     IconButton(
-                        onClick = { viewModel.prevEpisode(); controlsVisible = true },
+                        onClick = {
+                            if (loadedStreamKey != null) {
+                                viewModel.saveProgress(exo.currentPosition, exo.duration.coerceAtLeast(0), loadedEpisode)
+                                loadedStreamKey = null
+                            }
+                            viewModel.prevEpisode()
+                            controlsVisible = true
+                        },
                         enabled = viewModel.hasPrev(),
-                        modifier = Modifier.size(56.dp),
+                        modifier = Modifier.size(56.dp).tvFocusHighlight(androidx.compose.foundation.shape.CircleShape),
                     ) {
                         Icon(
                             Icons.Filled.SkipPrevious, contentDescription = "Предыдущая серия",
@@ -650,7 +1040,10 @@ private fun NativePlayer(
                             isPlaying = exo.isPlaying
                             controlsVisible = true
                         },
-                        modifier = Modifier.size(72.dp),
+                        modifier = Modifier
+                            .size(72.dp)
+                            .focusRequester(playButtonFocusRequester)
+                            .tvFocusHighlight(androidx.compose.foundation.shape.CircleShape),
                     ) {
                         Icon(
                             if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
@@ -658,9 +1051,16 @@ private fun NativePlayer(
                         )
                     }
                     IconButton(
-                        onClick = { viewModel.nextEpisode(); controlsVisible = true },
+                        onClick = {
+                            if (loadedStreamKey != null) {
+                                viewModel.saveProgress(exo.currentPosition, exo.duration.coerceAtLeast(0), loadedEpisode)
+                                loadedStreamKey = null
+                            }
+                            viewModel.nextEpisode()
+                            controlsVisible = true
+                        },
                         enabled = viewModel.hasNext(),
-                        modifier = Modifier.size(56.dp),
+                        modifier = Modifier.size(56.dp).tvFocusHighlight(androidx.compose.foundation.shape.CircleShape),
                     ) {
                         Icon(
                             Icons.Filled.SkipNext, contentDescription = "Следующая серия",
@@ -692,10 +1092,15 @@ private fun NativePlayer(
                         Slider(
                             value = if (durationMs > 0) positionMs.toFloat() / durationMs else 0f,
                             onValueChange = { frac ->
+                                isScrubbing = true
                                 controlsVisible = true
                                 if (durationMs > 0) { positionMs = (frac * durationMs).toLong() }
                             },
-                            onValueChangeFinished = { exo.seekTo(positionMs) },
+                            onValueChangeFinished = {
+                                exo.seekTo(positionMs)
+                                isScrubbing = false
+                            },
+                            modifier = Modifier.tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1.0f),
                             colors = sliderColors,
                             thumb = {
                                 Box(
@@ -726,6 +1131,40 @@ private fun NativePlayer(
                         }
                     }
                     Text(formatTime(durationMs), color = Color.White, style = MaterialTheme.typography.labelSmall)
+                    IconButton(
+                        onClick = {
+                            resizeModeIndex = (resizeModeIndex + 1) % 3
+                            resizeFeedback = when (resizeModeIndex) {
+                                1 -> "Масштаб: Заполнить"
+                                2 -> "Масштаб: Растянуть"
+                                else -> "Масштаб: Вписать"
+                            }
+                            controlsVisible = true
+                        },
+                        modifier = Modifier.tvFocusHighlight(androidx.compose.foundation.shape.CircleShape),
+                    ) {
+                        Icon(
+                            Icons.Filled.AspectRatio,
+                            contentDescription = "Масштаб экрана",
+                            tint = if (resizeModeIndex != 0) MaterialTheme.colorScheme.primary else Color.White,
+                        )
+                    }
+                    if (!isTv) {
+                        IconButton(
+                            onClick = {
+                                screenLocked = true
+                                controlsVisible = false
+                                unlockHintVisible = true
+                                dubMenu = false
+                                qualityMenu = false
+                                speedMenu = false
+                                settingsMenu = false
+                                commentsMenu = false
+                            },
+                        ) {
+                            Icon(Icons.Filled.LockOpen, contentDescription = "Заблокировать экран", tint = Color.White)
+                        }
+                    }
                     TextButton(
                         onClick = {
                             speedMenu = !speedMenu
@@ -736,6 +1175,7 @@ private fun NativePlayer(
                             controlsVisible = true
                         },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
                     ) {
                         Text(
                             formatPlaybackSpeed(state.playbackSpeed),
@@ -750,7 +1190,7 @@ private fun NativePlayer(
             }
         }
 
-        if (!isInPipMode) {
+        if (!isInPipMode && !screenLocked) {
             // Кнопка «Пропустить опенинг»: по таймкодам (AniLibria) либо запасной прыжок ~на 90с для любого источника.
             // Правая граница диапазона — строго (until), иначе кнопка не пропадает после seekTo на op.stop.
             // Прыжок делаем в фиксированную позицию (op.stop*1000 или 90_000), а не «текущая + N»:
@@ -769,6 +1209,7 @@ private fun NativePlayer(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(bottom = 128.dp, end = 16.dp)
+                            .tvFocusHighlight(RoundedCornerShape(8.dp))
                             .background(Color(0xCC000000), RoundedCornerShape(8.dp)),
                     ) { Text("Пропустить опенинг ⏭", color = Color.White) }
                 }
@@ -782,12 +1223,14 @@ private fun NativePlayer(
                 if (sec >= ed.start && viewModel.hasNext()) {
                     TextButton(
                         onClick = {
-                            viewModel.markWatched(positionMs, durationMs)
+                            viewModel.markWatched(positionMs, durationMs, loadedEpisode)
+                            loadedStreamKey = null
                             viewModel.nextEpisode()
                         },
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(bottom = 72.dp, end = 16.dp)
+                            .tvFocusHighlight(RoundedCornerShape(8.dp), borderColor = Color.White)
                             .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp)),
                     ) { Text("Следующая серия ⏭", color = Color.White) }
                 }
@@ -805,7 +1248,7 @@ private fun NativePlayer(
             )
         }
 
-        if (!isInPipMode) {
+        if (!isInPipMode && !screenLocked) {
             // Кнопка «Пропустить повтор» (в начале серии)
             // Прыгаем в начало опенинга (если есть таймкоды) либо на фиксированные 80с.
             // Не прибавляем «текущая + 80_000» — иначе улетим за опенинг при втором тике.
@@ -825,6 +1268,7 @@ private fun NativePlayer(
                             // Вертикальный стек: следующая серия 72dp, опенинг 128dp, повтор 184dp.
                             // Раньше повтор (120dp) физически накладывался на опенинг (128dp).
                             .padding(bottom = 184.dp, end = 16.dp)
+                            .tvFocusHighlight(RoundedCornerShape(8.dp))
                             .background(Color(0xCC000000), RoundedCornerShape(8.dp)),
                     ) { Text("Пропустить повтор ⏭", color = Color.White) }
                 }
@@ -920,7 +1364,10 @@ private fun NativePlayer(
                             maxLines = 2,
                         )
                         IconButton(
-                            onClick = { viewModel.postComment(commentInput); commentInput = "" },
+                            onClick = {
+                                val draft = commentInput
+                                viewModel.postComment(draft) { commentInput = "" }
+                            },
                             enabled = !state.commentSending && commentInput.isNotBlank(),
                         ) {
                             Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить", tint = Color(0xFFFF4D8D))
@@ -950,15 +1397,27 @@ private fun NativePlayer(
                 Text("Настройки плеера", color = Color.White, fontWeight = FontWeight.SemiBold)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Автопропуск опенинга", color = Color.White, modifier = Modifier.width(200.dp))
-                    Switch(checked = state.autoSkipOpening, onCheckedChange = viewModel::setAutoSkipOpening)
+                    Switch(
+                        checked = state.autoSkipOpening,
+                        onCheckedChange = viewModel::setAutoSkipOpening,
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(20.dp)),
+                    )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Автопропуск повтора", color = Color.White, modifier = Modifier.width(200.dp))
-                    Switch(checked = state.autoSkipRecap, onCheckedChange = viewModel::setAutoSkipRecap)
+                    Switch(
+                        checked = state.autoSkipRecap,
+                        onCheckedChange = viewModel::setAutoSkipRecap,
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(20.dp)),
+                    )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Автопереход к след. серии", color = Color.White, modifier = Modifier.width(200.dp))
-                    Switch(checked = state.autoNextEpisode, onCheckedChange = viewModel::setAutoNextEpisode)
+                    Switch(
+                        checked = state.autoNextEpisode,
+                        onCheckedChange = viewModel::setAutoNextEpisode,
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(20.dp)),
+                    )
                 }
                 Text("Скорость воспроизведения", color = Color.White, fontWeight = FontWeight.Medium)
                 FlowRow(
@@ -970,9 +1429,50 @@ private fun NativePlayer(
                         FilterChip(
                             selected = spd == state.playbackSpeed,
                             onClick = { viewModel.setPlaybackSpeed(spd) },
+                            modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
                             label = { Text(formatPlaybackSpeed(spd)) },
                         )
                     }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Filled.Bedtime, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Text("Таймер сна", color = Color.White, fontWeight = FontWeight.Medium)
+                }
+                FlowRow(
+                    modifier = Modifier.width(260.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    FilterChip(
+                        selected = sleepTimerMinutes == 0 && !sleepAtEpisodeEnd,
+                        onClick = { sleepTimerMinutes = 0; sleepTimerEndMs = 0L; sleepAtEpisodeEnd = false },
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                        label = { Text("Выкл") },
+                    )
+                    listOf(15, 30, 60).forEach { mins ->
+                        FilterChip(
+                            selected = sleepTimerMinutes == mins && !sleepAtEpisodeEnd,
+                            onClick = {
+                                sleepAtEpisodeEnd = false
+                                sleepTimerMinutes = mins
+                                sleepTimerEndMs = System.currentTimeMillis() + mins * 60_000L
+                                Toast.makeText(context, "Таймер сна: $mins мин", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                            label = { Text("$mins мин") },
+                        )
+                    }
+                    FilterChip(
+                        selected = sleepAtEpisodeEnd,
+                        onClick = {
+                            sleepTimerMinutes = 0
+                            sleepTimerEndMs = 0L
+                            sleepAtEpisodeEnd = true
+                            Toast.makeText(context, "Таймер сна: в конце серии", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                        label = { Text("Конец серии") },
+                    )
                 }
             }
         }
@@ -990,6 +1490,7 @@ private fun NativePlayer(
                         FilterChip(
                             selected = spd == state.playbackSpeed,
                             onClick = { viewModel.setPlaybackSpeed(spd); speedMenu = false },
+                            modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
                             label = { Text(formatPlaybackSpeed(spd)) },
                         )
                     }
@@ -1014,7 +1515,12 @@ private fun NativePlayer(
                 qualities.forEach { q ->
                     FilterChip(
                         selected = q == (selectedQuality ?: qualities.firstOrNull()),
-                        onClick = { selectedQuality = q; qualityMenu = false },
+                        onClick = {
+                            viewModel.setPreferredQuality(q)
+                            selectedQuality = q
+                            qualityMenu = false
+                        },
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
                         label = { Text("${q}p") },
                     )
                 }
@@ -1056,6 +1562,9 @@ private fun GestureBadge(icon: androidx.compose.ui.graphics.vector.ImageVector, 
 
 @Composable
 private fun DubMenu(dubs: List<Dub>, selected: Dub?, onSelect: (Dub) -> Unit) {
+    val voiceDubs = dubs.filter { it.type != DubType.SUB }
+    val subDubs = dubs.filter { it.type == DubType.SUB }
+    val hasBoth = voiceDubs.isNotEmpty() && subDubs.isNotEmpty()
     Column(
         Modifier
             .fillMaxHeight()
@@ -1064,14 +1573,55 @@ private fun DubMenu(dubs: List<Dub>, selected: Dub?, onSelect: (Dub) -> Unit) {
             .pointerInput(Unit) { detectTapGestures { } },
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("Озвучка", color = Color.White, fontWeight = FontWeight.SemiBold)
+        Text(
+            if (subDubs.isNotEmpty()) "Озвучка и субтитры" else "Озвучка",
+            color = Color.White,
+            fontWeight = FontWeight.SemiBold,
+        )
         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(dubs, key = { it.id }) { dub ->
-                FilterChip(
-                    selected = dub.id == selected?.id,
-                    onClick = { onSelect(dub) },
-                    label = { Text(dub.title) },
-                )
+            if (hasBoth) {
+                item(key = "hdr_voice") {
+                    Text(
+                        "Русская озвучка",
+                        color = Color(0xFFB3B0C4),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                items(voiceDubs, key = { it.id }) { dub ->
+                    FilterChip(
+                        selected = dub.id == selected?.id,
+                        onClick = { onSelect(dub) },
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                        label = { Text(dub.title) },
+                    )
+                }
+                item(key = "hdr_sub") {
+                    Text(
+                        "Оригинал + субтитры",
+                        Modifier.padding(top = 6.dp),
+                        color = Color(0xFFFF4D8D),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                items(subDubs, key = { it.id }) { dub ->
+                    FilterChip(
+                        selected = dub.id == selected?.id,
+                        onClick = { onSelect(dub) },
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                        label = { Text(dub.title.removeSuffix(" (суб)")) },
+                    )
+                }
+            } else {
+                items(dubs, key = { it.id }) { dub ->
+                    FilterChip(
+                        selected = dub.id == selected?.id,
+                        onClick = { onSelect(dub) },
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                        label = { Text(dub.title) },
+                    )
+                }
             }
         }
     }
@@ -1098,6 +1648,19 @@ private fun WebPlayer(url: String) {
         }
         return
     }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    DisposableEffect(lifecycleOwner, webViewRef) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> webViewRef?.onPause()
+                Lifecycle.Event.ON_RESUME -> webViewRef?.onResume()
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     AndroidView(
         factory = { ctx ->
             WebView(ctx).apply {
@@ -1120,15 +1683,19 @@ private fun WebPlayer(url: String) {
                     }
                 }
                 loadUrl(url)
+                webViewRef = this
             }
         },
         update = { view ->
+            webViewRef = view
             if (view.tag != url && WebPlayerPolicy.isAllowedInitialUrl(url)) {
                 view.tag = url
                 view.loadUrl(url)
             }
         },
         onRelease = { view ->
+            if (webViewRef === view) webViewRef = null
+            view.onPause()
             view.stopLoading()
             view.loadUrl("about:blank")
             view.destroy()

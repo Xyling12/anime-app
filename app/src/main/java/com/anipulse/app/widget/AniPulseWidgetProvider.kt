@@ -22,8 +22,17 @@ class AniPulseWidgetProvider : AppWidgetProvider() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val db = AppDatabase.getInstance(context)
-                val items = db.progressDao().continueWatching().firstOrNull()
-                val latest = items?.firstOrNull()
+                val items = db.progressDao().continueWatching().firstOrNull().orEmpty()
+                val hiddenAt = db.continueHiddenDao().allOnce().associate { it.animeId to it.hiddenAt }
+                val latest = items.distinctBy { it.animeId }.mapNotNull { item ->
+                    if (item.updatedAt <= (hiddenAt[item.animeId] ?: Long.MIN_VALUE)) return@mapNotNull null
+                    when {
+                        !item.watched && item.positionMs > 1000 -> item
+                        item.watched && (item.totalEpisodes == 0 || item.episode < item.totalEpisodes) ->
+                            item.copy(episode = item.episode + 1, positionMs = 0, watched = false)
+                        else -> null
+                    }
+                }.firstOrNull()
 
                 for (widgetId in appWidgetIds) {
                     val views = RemoteViews(context.packageName, R.layout.widget_continue_watching)

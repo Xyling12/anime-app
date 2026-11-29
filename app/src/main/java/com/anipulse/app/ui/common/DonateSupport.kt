@@ -59,6 +59,7 @@ fun DonateHeaderPill(
     val context = LocalContext.current
     Surface(
         modifier = modifier
+            .tvFocusHighlight(CircleShape)
             .clip(CircleShape)
             .clickable { openExternalUrl(context, url) },
         shape = CircleShape,
@@ -80,7 +81,7 @@ fun DonateHeaderPill(
                 text = "Поддержать",
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = Color.White,
+                color = MaterialTheme.colorScheme.onSurface,
             )
         }
     }
@@ -141,7 +142,9 @@ fun DonateSupportCard(
             )
             Button(
                 onClick = { openExternalUrl(context, url) },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .tvFocusHighlight(RoundedCornerShape(10.dp), borderColor = Color.White),
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = SupportPink),
                 contentPadding = PaddingValues(vertical = 10.dp),

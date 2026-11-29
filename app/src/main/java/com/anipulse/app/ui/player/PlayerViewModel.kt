@@ -1,5 +1,6 @@
 package com.anipulse.app.ui.player
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.anipulse.app.data.AnimeRepository
@@ -9,7 +10,9 @@ import com.anipulse.app.data.video.Dub
 import com.anipulse.app.data.video.EpisodeStream
 import com.anipulse.app.data.video.PlaybackSession
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -33,6 +36,9 @@ data class PlayerUiState(
     val autoSkipRecap: Boolean = false,
     val autoNextEpisode: Boolean = true,
     val playbackSpeed: Float = 1f,
+    val preferredQuality: Int = 0,
+    val finishedSeason: Boolean = false,
+    val nextSequel: com.anipulse.app.data.shikimori.ShikiAnime? = null,
     // Комментарии к текущей серии
     val comments: List<com.anipulse.app.data.ChatMessage> = emptyList(),
     val isLoggedIn: Boolean = false,
@@ -41,6 +47,7 @@ data class PlayerUiState(
 
 @HiltViewModel
 class PlayerViewModel @Inject constructor(
+    private val savedStateHandle: SavedStateHandle,
     private val repo: AnimeRepository,
     private val session: PlaybackSession,
     private val progressDao: ProgressDao,
@@ -50,26 +57,45 @@ class PlayerViewModel @Inject constructor(
     private val downloadManager: com.anipulse.app.data.download.DownloadManager,
 ) : ViewModel() {
 
-    private val animeId = session.animeId
+    private val animeId: Long = session.animeId.takeIf { it > 0L }
+        ?: savedStateHandle.get<Long>("animeId")
+        ?: 0L
+    private val initialEpisode: Int = (
+        if (session.animeId > 0L) session.episode
+        else savedStateHandle.get<Int>("episode") ?: session.episode
+        ).coerceAtLeast(1)
+
     private var loadStreamJob: Job? = null
     private var loadCommentsJob: Job? = null
+    private var loadGeneration: Long = 0L
 
     private val _state = MutableStateFlow(
         PlayerUiState(
-            title = session.title,
-            episode = session.episode,
-            totalEpisodes = session.totalEpisodes,
-            rating = session.rating,
+            title = session.title.ifBlank { savedStateHandle.get<String>("title").orEmpty() },
+            episode = initialEpisode,
+            totalEpisodes = session.totalEpisodes.takeIf { it > 0 } ?: (savedStateHandle.get<Int>("totalEpisodes") ?: 0),
+            rating = session.rating ?: savedStateHandle.get<String>("rating"),
             dubs = session.dubs,
-            selectedDub = session.dubs.firstOrNull { it.id == session.selectedDubId } ?: session.dubs.firstOrNull(),
+            selectedDub = session.dubs.firstOrNull {
+                it.id == session.selectedDubId || it.title.equals(session.selectedDubId, ignoreCase = true)
+            } ?: session.dubs.firstOrNull(),
             autoSkipOpening = settings.autoSkipOpening,
             autoSkipRecap = settings.autoSkipRecap,
             autoNextEpisode = settings.autoNextEpisode,
             playbackSpeed = settings.playbackSpeed,
+            preferredQuality = settings.preferredQuality,
             isLoggedIn = settings.authToken != null,
         )
     )
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
+
+    private inline fun <T> runSuspendCatching(block: () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
+    }
 
     fun setAutoSkipOpening(v: Boolean) { settings.autoSkipOpening = v; _state.update { it.copy(autoSkipOpening = v) } }
     fun setAutoSkipRecap(v: Boolean) { settings.autoSkipRecap = v; _state.update { it.copy(autoSkipRecap = v) } }
@@ -79,10 +105,58 @@ class PlayerViewModel @Inject constructor(
         settings.playbackSpeed = safe
         _state.update { it.copy(playbackSpeed = safe) }
     }
+    fun setPreferredQuality(quality: Int) {
+        val safe = if (quality in listOf(0, 360, 480, 720, 1080)) quality else 0
+        settings.preferredQuality = safe
+        _state.update { it.copy(preferredQuality = safe) }
+    }
 
     init {
+        if (animeId > 0L) {
+            savedStateHandle["animeId"] = animeId
+            savedStateHandle["episode"] = initialEpisode
+            if (session.title.isNotBlank()) savedStateHandle["title"] = session.title
+            if (session.totalEpisodes > 0) savedStateHandle["totalEpisodes"] = session.totalEpisodes
+            if (session.rating != null) savedStateHandle["rating"] = session.rating
+        }
         loadStream()
         loadComments()
+        loadNextSequel()
+    }
+
+    private fun loadNextSequel() {
+        if (animeId <= 0L) return
+        viewModelScope.launch {
+            runSuspendCatching { repo.related(animeId) }.onSuccess { rels ->
+                val sequel = rels.firstOrNull {
+                    it.relation.equals("sequel", ignoreCase = true) ||
+                        it.relationRussian?.contains("Продолжение", ignoreCase = true) == true
+                }?.anime
+                if (sequel != null) {
+                    _state.update { it.copy(nextSequel = sequel) }
+                }
+            }
+        }
+    }
+
+    fun markSeasonFinished() {
+        _state.update { it.copy(finishedSeason = true) }
+    }
+
+    fun dismissFinished() {
+        _state.update { it.copy(finishedSeason = false) }
+    }
+
+    /** При ошибке потока пробует автоматически снизить качество, если есть вариант ниже. */
+    fun tryLowerQuality(): Boolean {
+        val stream = _state.value.stream ?: return false
+        val qualities = stream.byQuality.keys.sortedDescending()
+        if (qualities.size <= 1) return false
+        val currentQ = _state.value.preferredQuality.takeIf { it > 0 } ?: qualities.first()
+        val lower = qualities.firstOrNull { it < currentQ } ?: return false
+        setPreferredQuality(lower)
+        _state.update { it.copy(error = null) }
+        return true
     }
 
     /** Комментарии к текущей серии: ключ "animeId:epN". */
@@ -90,22 +164,24 @@ class PlayerViewModel @Inject constructor(
 
     private fun loadComments() {
         loadCommentsJob?.cancel()
+        if (animeId <= 0L) return
         loadCommentsJob = viewModelScope.launch {
-            runCatching { gateway.comments(episodeKey(), settings.authToken?.let { "Bearer $it" }) }.onSuccess { list ->
+            runSuspendCatching { gateway.comments(episodeKey(), settings.authToken?.let { "Bearer $it" }) }.onSuccess { list ->
                 _state.update { it.copy(comments = list) }
             }
         }
     }
 
-    fun postComment(text: String) {
+    fun postComment(text: String, onSuccess: () -> Unit = {}) {
         val token = settings.authToken ?: return
         if (text.isBlank()) return
         _state.update { it.copy(commentSending = true) }
         viewModelScope.launch {
-            runCatching {
+            runSuspendCatching {
                 gateway.sendComment("Bearer $token", com.anipulse.app.data.CommentRequest(episodeKey(), text.trim()))
             }.onSuccess { cm ->
                 _state.update { it.copy(comments = it.comments + cm, commentSending = false) }
+                onSuccess()
             }.onFailure {
                 _state.update { it.copy(commentSending = false) }
             }
@@ -115,7 +191,7 @@ class PlayerViewModel @Inject constructor(
     fun reportComment(comment: com.anipulse.app.data.ChatMessage) {
         val token = settings.authToken ?: return
         viewModelScope.launch {
-            runCatching {
+            runSuspendCatching {
                 gateway.report(
                     "Bearer $token",
                     com.anipulse.app.data.ReportRequest(
@@ -127,18 +203,36 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    fun reportPlaybackError(message: String) {
+        _state.update { it.copy(loading = false, error = message) }
+    }
+
     fun retry() = loadStream()
 
     private fun loadStream() {
         loadStreamJob?.cancel()
+        val generation = ++loadGeneration
         _state.update { it.copy(loading = true, error = null, stream = null) }
+        if (animeId <= 0L) {
+            _state.update { it.copy(loading = false, error = "Сессия воспроизведения устарела. Откройте серию заново.") }
+            return
+        }
         loadStreamJob = viewModelScope.launch {
             val s = _state.value
-            val localFile = downloadManager.getLocalFile(animeId, s.episode)
+            val downloadedItem = downloadManager.getAllDownloaded()
+                .firstOrNull { it.animeId == animeId && it.episode == s.episode }
+            val useLocal = downloadedItem != null && (
+                s.selectedDub == null ||
+                    downloadedItem.dubTitle.isBlank() ||
+                    s.selectedDub.title.equals(downloadedItem.dubTitle, ignoreCase = true)
+                )
+            val localFile = if (useLocal) downloadManager.getLocalFile(animeId, s.episode) else null
             if (localFile != null && localFile.exists() && localFile.length() > 0) {
                 val startOver = session.startOver && s.episode == session.episode
                 session.startOver = false
-                val saved = if (startOver) null else runCatching { progressDao.get(animeId, s.episode) }.getOrNull()
+                val saved = if (startOver) null else runSuspendCatching { progressDao.get(animeId, s.episode) }.getOrNull()
+                ensureActive()
+                if (generation != loadGeneration) return@launch
                 val localStream = EpisodeStream(
                     byQuality = mapOf(720 to localFile.absolutePath),
                 )
@@ -152,31 +246,64 @@ class PlayerViewModel @Inject constructor(
                 return@launch
             }
 
+            // После process death восстанавливаем метаданные тайтла, если они пропали из памяти.
+            if (s.title.isBlank()) {
+                val details = runSuspendCatching { repo.details(animeId) }.getOrNull()
+                if (details != null) {
+                    val restoredTitle = details.russian?.ifBlank { null } ?: details.name
+                    val restoredTotal = details.episodes.takeIf { it > 0 } ?: details.episodesAired
+                    session.animeId = animeId
+                    session.title = restoredTitle
+                    session.totalEpisodes = restoredTotal
+                    session.rating = details.rating
+                    savedStateHandle["title"] = restoredTitle
+                    savedStateHandle["totalEpisodes"] = restoredTotal
+                    savedStateHandle["rating"] = details.rating
+                    _state.update {
+                        it.copy(
+                            title = restoredTitle,
+                            totalEpisodes = restoredTotal,
+                            rating = details.rating,
+                        )
+                    }
+                }
+            }
+
             val dub = s.selectedDub ?: run {
-                val loadedDubs = runCatching { repo.dubs(animeId) }.getOrNull() ?: emptyList()
+                val loadedDubs = runSuspendCatching { repo.dubs(animeId) }.getOrNull() ?: emptyList()
+                ensureActive()
+                if (generation != loadGeneration) return@launch
                 if (loadedDubs.isEmpty()) {
                     _state.update { it.copy(loading = false, error = "Нет доступных озвучек") }
                     return@launch
                 }
                 session.dubs = loadedDubs
-                val selected = loadedDubs.first()
+                val preferredDub = savedStateHandle.get<String>("dubId") ?: session.selectedDubId
+                val selected = loadedDubs.firstOrNull {
+                    preferredDub != null && (it.id == preferredDub || it.title.equals(preferredDub, ignoreCase = true))
+                } ?: loadedDubs.first()
                 _state.update { it.copy(dubs = loadedDubs, selectedDub = selected) }
                 selected
             }
 
             val startOver = session.startOver && s.episode == session.episode
-            val saved = if (startOver) null else runCatching { progressDao.get(animeId, s.episode) }.getOrNull()
+            val saved = if (startOver) null else runSuspendCatching { progressDao.get(animeId, s.episode) }.getOrNull()
             session.startOver = false
-            var stream = runCatching { repo.episodeStream(dub, s.episode) }.getOrNull()
+            var stream = runSuspendCatching { repo.episodeStream(dub, s.episode) }.getOrNull()
+            ensureActive()
+            if (generation != loadGeneration) return@launch
             // Точные таймкоды опенинга/эндинга (AniSkip).
             if (stream != null) {
-                val (op, ed) = runCatching { repo.skipTimes(animeId, s.episode) }.getOrNull() ?: (null to null)
+                val (op, ed) = runSuspendCatching { repo.skipTimes(animeId, s.episode) }.getOrNull() ?: (null to null)
+                ensureActive()
+                if (generation != loadGeneration) return@launch
                 stream = stream.copy(
                     opening = stream.opening ?: op,
                     ending = stream.ending ?: ed,
                 )
             }
             val finalStream = stream
+            if (generation != loadGeneration) return@launch
             _state.update {
                 if (finalStream == null) it.copy(loading = false, error = "Не удалось получить видео")
                 else it.copy(
@@ -189,23 +316,24 @@ class PlayerViewModel @Inject constructor(
     }
 
     /** Сохранить место остановки (вызывается периодически и при выходе). */
-    fun saveProgress(positionMs: Long, durationMs: Long) {
-        if (animeId == 0L || durationMs <= 0) return
+    fun saveProgress(positionMs: Long, durationMs: Long, episode: Int = _state.value.episode) {
+        if (animeId == 0L || durationMs <= 0 || episode < 1) return
         val s = _state.value
         val watched = positionMs >= durationMs * 0.95
+        val dubKey = s.selectedDub?.title ?: s.selectedDub?.id
         viewModelScope.launch {
             withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) {
                 runCatching {
                     val value = EpisodeProgress(
                         animeId = animeId,
-                        episode = s.episode,
-                        positionMs = positionMs,
+                        episode = episode,
+                        positionMs = positionMs.coerceAtLeast(0L),
                         durationMs = durationMs,
                         watched = watched,
-                        dubId = s.selectedDub?.id,
-                        title = session.title,
+                        dubId = dubKey,
+                        title = s.title.ifBlank { session.title },
                         posterId = session.posterId,
-                        totalEpisodes = session.totalEpisodes,
+                        totalEpisodes = s.totalEpisodes.takeIf { it > 0 } ?: session.totalEpisodes,
                     )
                     progressDao.upsert(value)
                     syncRepository.pushProgress(value)
@@ -215,29 +343,28 @@ class PlayerViewModel @Inject constructor(
     }
 
     /**
-     * Принудительно отметить текущую серию как просмотренную.
-     * Нужно для кнопки «Следующая серия» на эндинге: пользователь жмёт её
-     * в районе 80–95% видео, и без этого серия остаётся «недосмотренной»
-     * (галка не зелёная, в «Продолжить» снова предлагают её).
+     * Принудительно отметить указанную серию как просмотренную.
+     * Нужно для кнопки «Следующая серия» на эндинге и автоперехода.
      */
-    fun markWatched(positionMs: Long = 0L, durationMs: Long = 0L) {
-        if (animeId == 0L) return
+    fun markWatched(positionMs: Long = 0L, durationMs: Long = 0L, episode: Int = _state.value.episode) {
+        if (animeId == 0L || episode < 1) return
         val s = _state.value
         val safePos = if (durationMs > 0) positionMs.coerceAtLeast(0L) else 0L
         val safeDur = if (durationMs > 0) durationMs else 0L
+        val dubKey = s.selectedDub?.title ?: s.selectedDub?.id
         viewModelScope.launch {
             withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) {
                 runCatching {
                     val value = EpisodeProgress(
                         animeId = animeId,
-                        episode = s.episode,
+                        episode = episode,
                         positionMs = safeDur.takeIf { it > 0 } ?: safePos,
                         durationMs = safeDur,
                         watched = true,
-                        dubId = s.selectedDub?.id,
-                        title = session.title,
+                        dubId = dubKey,
+                        title = s.title.ifBlank { session.title },
                         posterId = session.posterId,
-                        totalEpisodes = session.totalEpisodes,
+                        totalEpisodes = s.totalEpisodes.takeIf { it > 0 } ?: session.totalEpisodes,
                     )
                     progressDao.upsert(value)
                     syncRepository.pushProgress(value)
@@ -247,14 +374,18 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun selectDub(dub: Dub) {
-        if (dub.id == _state.value.selectedDub?.id) return
-        _state.update { it.copy(selectedDub = dub) }
+        if (dub.id == _state.value.selectedDub?.id && _state.value.error == null) return
+        savedStateHandle["dubId"] = dub.title
+        session.selectedDubId = dub.id
+        _state.update { it.copy(selectedDub = dub, error = null, finishedSeason = false) }
         loadStream()
     }
 
     fun setEpisode(episode: Int) {
         if (episode < 1) return
-        _state.update { it.copy(episode = episode, comments = emptyList()) }
+        savedStateHandle["episode"] = episode
+        session.episode = episode
+        _state.update { it.copy(episode = episode, comments = emptyList(), finishedSeason = false) }
         loadStream()
         loadComments()
     }

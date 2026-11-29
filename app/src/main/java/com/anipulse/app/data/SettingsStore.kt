@@ -1,5 +1,6 @@
 package com.anipulse.app.data
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
@@ -27,23 +28,24 @@ private const val KEY_REAUTH_NOTICE = "reauth_notice_pending"
 class SettingsStore @Inject constructor(
     @ApplicationContext context: Context,
 ) {
-    private val prefs: SharedPreferences = openPreferences(context)
+    private val prefs: SharedPreferences
+    private val isEncrypted: Boolean
 
-    /**
-     * Keystore иногда становится нечитаемым: сброс биометрии, восстановление образа прошивки,
-     * баги вендорских реализаций. Падать с крашем на старте из-за настроек нельзя, поэтому
-     * при неудаче шифрованное хранилище пересоздаётся с нуля, а если не помогло и это —
-     * приложение продолжает работать на обычном хранилище.
-     *
-     * Ухудшение молчаливое, и это осознанный компромисс: неработающее приложение хуже,
-     * чем работающее с менее защищённым токеном. Токен при этом сбрасывается (см. ниже),
-     * так что в незашифрованное хранилище он не попадает — потребуется повторный вход.
-     */
-    private fun openPreferences(context: Context): SharedPreferences {
+    // При откате на обычные SharedPreferences токен держим только в памяти.
+    @Volatile
+    private var memoryAuthToken: String? = null
+
+    init {
+        val opened = openPreferences(context)
+        prefs = opened.first
+        isEncrypted = opened.second
+    }
+
+    private fun openPreferences(context: Context): Pair<SharedPreferences, Boolean> {
         runCatching { createEncrypted(context) }
             .onSuccess { encrypted ->
                 migratePlaintextPreferences(context, encrypted)
-                return encrypted
+                return encrypted to true
             }
             .onFailure { Log.w(TAG, "Не удалось открыть шифрованное хранилище, пересоздаю", it) }
 
@@ -51,7 +53,7 @@ class SettingsStore @Inject constructor(
         runCatching {
             context.deleteSharedPreferences(ENCRYPTED_PREFS_FILE_NAME)
             createEncrypted(context)
-        }.onSuccess { return it }
+        }.onSuccess { return it to true }
             .onFailure { Log.e(TAG, "Шифрованное хранилище недоступно, работаю без него", it) }
 
         val fallback = context.getSharedPreferences(PREFS_FILE_NAME, Context.MODE_PRIVATE)
@@ -60,7 +62,7 @@ class SettingsStore @Inject constructor(
         val editor = fallback.edit().remove("auth_token")
         if (hadToken) editor.putBoolean(KEY_REAUTH_NOTICE, true)
         editor.apply()
-        return fallback
+        return fallback to false
     }
 
     @Throws(GeneralSecurityException::class)
@@ -128,10 +130,32 @@ class SettingsStore @Inject constructor(
         get() = prefs.getFloat("playback_speed", 1f).coerceIn(0.5f, 2f)
         set(v) = prefs.edit().putFloat("playback_speed", v.coerceIn(0.5f, 2f)).apply()
 
+    /** Предпочтительное качество видео (0 = авто до 720p, либо 1080/720/480/360). */
+    var preferredQuality: Int
+        get() = prefs.getInt("preferred_quality", 0)
+        set(v) = prefs.edit().putInt("preferred_quality", v).apply()
+
+    /** Предпочтительный тип перевода на новых тайтлах: "voice" (озвучка) или "sub" (субтитры). */
+    var preferredDubType: String
+        get() = prefs.getString("preferred_dub_type", "voice") ?: "voice"
+        set(v) = prefs.edit().putString("preferred_dub_type", if (v == "sub") "sub" else "voice").apply()
+
+    /** Загружать серии для офлайн-просмотра только при подключении по Wi-Fi. */
+    var downloadWifiOnly: Boolean
+        get() = prefs.getBoolean("download_wifi_only", false)
+        set(v) = prefs.edit().putBoolean("download_wifi_only", v).apply()
+
     // Аккаунт AniPulse
     var authToken: String?
-        get() = prefs.getString("auth_token", null)
-        set(v) = prefs.edit().putString("auth_token", v).apply()
+        get() = if (isEncrypted) prefs.getString("auth_token", null) else memoryAuthToken
+        set(v) {
+            if (isEncrypted) {
+                prefs.edit().putString("auth_token", v).apply()
+            } else {
+                memoryAuthToken = v
+                prefs.edit().remove("auth_token").apply()
+            }
+        }
 
     var authNick: String?
         get() = prefs.getString("auth_nick", null)
@@ -141,20 +165,9 @@ class SettingsStore @Inject constructor(
         get() = prefs.getString("auth_email", null)
         set(v) = prefs.edit().putString("auth_email", v).apply()
 
-    /**
-     * Пароль для шифрования локальной базы (SQLCipher). Генерируется один раз при первом
-     * запуске и лежит в этом же шифрованном хранилище, то есть под ключом Android Keystore.
-     *
-     * Хранить его рядом с данными — не порочный круг: Keystore держит свой ключ в аппаратном
-     * хранилище, откуда его нельзя извлечь даже с root. Атакующий, снявший образ раздела,
-     * получает шифротекст базы и шифротекст пароля, но не ключ для их расшифровки.
-     *
-     * Пароль печатный (Base64 от 32 случайных байт), а не сырые байты, и это принципиально:
-     * сырой ключ почти наверняка содержит нулевой байт, а на границе JNI строка обрезается
-     * по первому нулю — ATTACH ... KEY получал огрызок ключа и падал с «unable to open
-     * database». Печатной строке это не грозит, энтропия те же 256 бит.
-     */
     val databasePassphrase: String
+        @Synchronized
+        @SuppressLint("ApplySharedPref")
         get() {
             prefs.getString("db_passphrase", null)?.let { return it }
             val random = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
@@ -247,4 +260,25 @@ class SettingsStore @Inject constructor(
     var reviewPromptCount: Int
         get() = prefs.getInt("review_prompt_count", 0)
         set(v) = prefs.edit().putInt("review_prompt_count", v).apply()
+
+    /** История недавних поисковых запросов (до 8 штук, свежие сверху). */
+    var recentSearches: List<String>
+        get() = prefs.getString("recent_searches", null)
+            ?.split("\n")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.take(8)
+            ?: emptyList()
+        set(v) = prefs.edit().putString("recent_searches", v.take(8).joinToString("\n")).apply()
+
+    fun addRecentSearch(query: String) {
+        val clean = query.trim()
+        if (clean.length < 2) return
+        val updated = (listOf(clean) + recentSearches.filterNot { it.equals(clean, ignoreCase = true) }).take(8)
+        recentSearches = updated
+    }
+
+    fun clearRecentSearches() {
+        recentSearches = emptyList()
+    }
 }

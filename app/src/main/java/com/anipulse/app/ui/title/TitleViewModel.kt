@@ -242,14 +242,15 @@ class TitleViewModel @Inject constructor(
         }
     }
 
-    fun postComment(text: String) {
+    fun postComment(text: String, spoiler: Boolean = false, onSuccess: () -> Unit = {}) {
         val b = bearer() ?: return
         if (text.isBlank()) return
         _state.update { it.copy(commentSending = true) }
         viewModelScope.launch {
-            runCatching { gateway.sendComment(b, com.anipulse.app.data.CommentRequest(animeId.toString(), text.trim())) }
+            runCatching { gateway.sendComment(b, com.anipulse.app.data.CommentRequest(animeId.toString(), text.trim(), spoiler = spoiler)) }
                 .onSuccess { cm ->
                     _state.update { it.copy(comments = it.comments + cm, commentSending = false) }
+                    onSuccess()
                 }
                 .onFailure { _state.update { it.copy(commentSending = false) } }
         }
@@ -262,21 +263,25 @@ class TitleViewModel @Inject constructor(
                 favoriteDao.delete(animeId)
                 runCatching { syncRepository.deleteFavorite(animeId) }
             } else {
-                val favorite = makeFavorite("none")
+                val favorite = makeFavorite("planned")
                 favoriteDao.upsert(favorite)
                 runCatching { syncRepository.pushFavorite(favorite) }
             }
         }
     }
 
-    /** Выбор статуса добавляет тайтл в «Моё»; повторный тап по тому же статусу снимает его. */
+    /** Выбор статуса добавляет тайтл в «Моё»; повторный тап по тому же статусу убирает его из списка. */
     fun setStatus(status: String) {
         val s = _state.value
         viewModelScope.launch {
-            val newStatus = if (s.status == status) "none" else status
-            val favorite = makeFavorite(newStatus)
-            favoriteDao.upsert(favorite)
-            runCatching { syncRepository.pushFavorite(favorite) }
+            if (s.status == status) {
+                favoriteDao.delete(animeId)
+                runCatching { syncRepository.deleteFavorite(animeId) }
+            } else {
+                val favorite = makeFavorite(status)
+                favoriteDao.upsert(favorite)
+                runCatching { syncRepository.pushFavorite(favorite) }
+            }
         }
     }
 
@@ -308,13 +313,12 @@ class TitleViewModel @Inject constructor(
             }
 
             val dubs = runCatching { repo.dubs(details) }.getOrDefault(emptyList())
-            // Озвучка, которой пользователь уже смотрел этот тайтл, — первая (не листать).
+            // Сначала — озвучка/субтитры, которыми пользователь уже смотрел этот тайтл;
+            // иначе — в соответствии с предпочтением в настройках («озвучка» или «субтитры»).
             val lastDubId = runCatching {
                 progressDao.forAnime(animeId).maxByOrNull { it.updatedAt }?.dubId
             }.getOrNull()
-            val ordered = if (lastDubId != null && dubs.any { it.id == lastDubId }) {
-                dubs.sortedByDescending { it.id == lastDubId }
-            } else dubs
+            val ordered = orderDubsForUser(dubs, lastDubId, settings.preferredDubType)
             _state.update {
                 it.copy(dubs = ordered, selectedDub = ordered.firstOrNull(), loadingDubs = false)
             }
@@ -369,7 +373,8 @@ class TitleViewModel @Inject constructor(
             val stream = runCatching { repo.episodeStream(dub, episode) }.getOrNull()
             // Только прямой поток. embedUrl — HTML-страница плеера, а не видео:
             // раньше в этом случае сохранялась она под именем .mp4.
-            val url = stream?.byQuality?.let { q -> q[720] ?: q[480] ?: q.values.firstOrNull() }
+            val picked = stream?.pickQuality(settings.preferredQuality)
+            val url = stream?.byQuality?.let { q -> (picked?.let { q[it] }) ?: q[720] ?: q[480] ?: q.values.firstOrNull() }
             if (url.isNullOrBlank()) {
                 downloadManager.reportError(
                     animeId, episode, "Не удалось получить ссылку на видео. Попробуйте другую озвучку",
@@ -388,6 +393,53 @@ class TitleViewModel @Inject constructor(
         }
     }
 
+    /** Поставить в очередь до [maxCount] следующих непросмотренных и ещё не скачанных серий. */
+    fun downloadNextEpisodes(maxCount: Int = 5) {
+        val dub = _state.value.selectedDub ?: _state.value.dubs.firstOrNull() ?: return
+        val details = _state.value.details ?: return
+        val total = episodeCount()
+        if (total <= 0) return
+        val startEp = resumeTarget().first.coerceIn(1, total)
+        val progress = _state.value.progress
+        val targets = (startEp..total)
+            .filter { ep -> progress[ep]?.watched != true && !downloadManager.isDownloaded(animeId, ep) }
+            .take(maxCount)
+        if (targets.isEmpty()) {
+            _state.update { it.copy(downloadMessage = "Следующие серии уже скачаны") }
+            return
+        }
+        val title = details.russian?.ifBlank { null } ?: details.name
+        val posterId = details.id.toString()
+        val image = details.image?.original ?: details.image?.preview
+        _state.update { it.copy(downloadMessage = "Подготавливаем загрузку (${targets.size} сер.)…") }
+        viewModelScope.launch {
+            var queued = 0
+            for (ep in targets) {
+                val stream = runCatching { repo.episodeStream(dub, ep) }.getOrNull()
+                val picked = stream?.pickQuality(settings.preferredQuality)
+                val url = stream?.byQuality?.let { q -> (picked?.let { q[it] }) ?: q[720] ?: q[480] ?: q.values.firstOrNull() }
+                if (!url.isNullOrBlank()) {
+                    downloadManager.enqueue(
+                        animeId = animeId,
+                        episode = ep,
+                        title = title,
+                        dubTitle = dub.title,
+                        streamUrl = url,
+                        posterId = posterId,
+                        image = image,
+                    )
+                    queued++
+                }
+            }
+            _state.update {
+                it.copy(
+                    downloadMessage = if (queued > 0) "Поставлено в очередь: $queued сер."
+                    else "Не удалось получить ссылки на видео для этой озвучки"
+                )
+            }
+        }
+    }
+
     fun clearDownloadMessage() = _state.update { it.copy(downloadMessage = null) }
 
     fun deleteDownload(episode: Int) {
@@ -397,4 +449,20 @@ class TitleViewModel @Inject constructor(
     fun cancelDownload(episode: Int) {
         downloadManager.cancelDownload(animeId, episode)
     }
+}
+
+internal fun orderDubsForUser(
+    dubs: List<Dub>,
+    lastDubId: String?,
+    preferredDubType: String,
+): List<Dub> {
+    if (dubs.size <= 1) return dubs
+    val matchesLast: (Dub) -> Boolean = { dub ->
+        !lastDubId.isNullOrBlank() && (dub.id == lastDubId || dub.title.equals(lastDubId, ignoreCase = true))
+    }
+    val preferredType = if (preferredDubType == "sub") com.anipulse.app.data.video.DubType.SUB else com.anipulse.app.data.video.DubType.VOICE
+    return dubs.sortedWith(
+        compareByDescending<Dub> { matchesLast(it) }
+            .thenByDescending { it.type == preferredType }
+    )
 }

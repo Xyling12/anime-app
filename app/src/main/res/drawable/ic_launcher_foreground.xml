@@ -6,35 +6,53 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Буква «А» с градиентом бренда -->
+    <!-- Буква «A» монограммы AP -->
     <path
         android:fillType="evenOdd"
-        android:pathData="M54,22 L81,88 L66.5,88 L61,74 L47,74 L41.5,88 L27,88 Z M54,42 L58.7,62 L49.3,62 Z">
+        android:pathData="M25.61,70.02 L40.57,38.34 L48.13,38.34 L53.69,70.02 L46.85,70.02 L45.32,61.74 L36.32,61.74 L32.81,70.02 Z M39.22,55.62 L44.26,55.62 L42.78,46.98 Z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:startX="30" android:startY="30"
-                android:endX="80" android:endY="88"
-                android:type="linear">
-                <item android:offset="0" android:color="#FF7C4DFF" />
+                android:type="linear"
+                android:startX="36.18"
+                android:startY="32.94"
+                android:endX="70.01"
+                android:endY="75.06">
+                <item android:offset="0" android:color="#FFF2DCFF" />
+                <item android:offset="1" android:color="#FF9168F8" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Буква «P» монограммы AP -->
+    <path
+        android:fillType="evenOdd"
+        android:pathData="M54.77,70.02 L58.57,38.34 L70.81,38.34 C77.65,38.34 81.81,42.66 81.04,49.14 C80.22,55.98 75.06,59.94 67.5,59.94 L62.82,59.94 L61.61,70.02 Z M64.63,44.82 L63.6,53.46 L68.28,53.46 C71.16,53.46 73.53,51.66 73.84,49.14 C74.14,46.62 72.19,44.82 69.31,44.82 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="59.1"
+                android:startY="36.9"
+                android:endX="75.75"
+                android:endY="72.18">
+                <item android:offset="0" android:color="#FFFFD5E9" />
                 <item android:offset="1" android:color="#FFFF4D8D" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Линия пульса сквозь букву -->
+    <!-- Тёмная обводка линии пульса -->
     <path
-        android:pathData="M13,68 L36,68 L44,58 L52,78 L58.5,61 L64,68 L95,68"
-        android:strokeWidth="5"
+        android:pathData="M32.03,58.5 L38.15,58.5 L41.64,53.46 L43.71,63.18 L48.97,52.38 L51.47,58.5 L57.95,58.5"
+        android:strokeColor="#FF1C1028"
+        android:strokeWidth="2.88"
         android:strokeLineCap="round"
-        android:strokeLineJoin="round">
-        <aapt:attr name="android:strokeColor">
-            <gradient
-                android:startX="13" android:startY="68"
-                android:endX="95" android:endY="68"
-                android:type="linear">
-                <item android:offset="0" android:color="#FF7C4DFF" />
-                <item android:offset="1" android:color="#FFFF4D8D" />
-            </gradient>
-        </aapt:attr>
-    </path>
+        android:strokeLineJoin="round" />
+
+    <!-- Розовая линия пульса -->
+    <path
+        android:pathData="M32.03,58.5 L38.15,58.5 L41.64,53.46 L43.71,63.18 L48.97,52.38 L51.47,58.5 L57.95,58.5"
+        android:strokeColor="#FFFFBCE1"
+        android:strokeWidth="1.33"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
 </vector>

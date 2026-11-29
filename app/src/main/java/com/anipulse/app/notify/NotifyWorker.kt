@@ -46,6 +46,7 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         val entryPoint = EntryPointAccessors.fromApplication(ctx, NotifyEntryPoint::class.java)
         val settings = entryPoint.settingsStore()
         val http = entryPoint.okHttpClient().newBuilder()
+            .cache(null)
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(4, TimeUnit.SECONDS)
             .build()
@@ -55,7 +56,13 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         if (!canPost) return@withContext Result.success()
 
-        runCatching { checkNewEpisodes(ctx, settings, http, prefs) }
+        try {
+            checkNewEpisodes(ctx, settings, http, prefs)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Повторим на следующем периодическом запуске WorkManager.
+        }
         Result.success()
     }
 
@@ -90,7 +97,7 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             val prev = state.optInt(animeId, -1)
             if (prev in 0 until aired && status == "ongoing") {
                 val title = obj.optString("russian").ifBlank { obj.optString("name") }
-                notify(ctx, "episodes", animeId.toInt(), "Вышла серия $aired", title)
+                notify(ctx, "episodes", animeId.toIntOrNull() ?: animeId.hashCode(), "Вышла серия $aired", title)
             }
             if (prev != aired) {
                 state.put(animeId, aired)
@@ -112,7 +119,7 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         val intent = Intent(ctx, MainActivity::class.java)
         val pi = PendingIntent.getActivity(ctx, 0, intent, PendingIntent.FLAG_IMMUTABLE)
         val n = NotificationCompat.Builder(ctx, channelId)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_anipulse)
             .setContentTitle(title)
             .setContentText(text)
             .setAutoCancel(true)
@@ -120,7 +127,7 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(
                 NotificationCompat.Builder(ctx, channelId)
-                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setSmallIcon(R.drawable.ic_stat_anipulse)
                     .setContentTitle("Новое уведомление AniPulse")
                     .setContentText("Откройте приложение, чтобы прочитать")
                     .build()

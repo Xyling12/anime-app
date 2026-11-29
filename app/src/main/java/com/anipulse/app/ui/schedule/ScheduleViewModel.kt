@@ -29,6 +29,8 @@ data class ScheduleState(
     val days: List<DaySection> = emptyList(),
     val selectedDayDate: LocalDate? = null,
     val updates: List<AnilibriaUpdate> = emptyList(),
+    val myAnimeIds: Set<Long> = emptySet(),
+    val onlyMine: Boolean = false,
     val isLoading: Boolean = true,
     val error: String? = null,
 )
@@ -45,14 +47,27 @@ private val WEEKDAYS = listOf(
 @HiltViewModel
 class ScheduleViewModel @Inject constructor(
     private val repo: AnimeRepository,
+    private val favoriteDao: com.anipulse.app.data.db.FavoriteDao,
+    private val settings: com.anipulse.app.data.SettingsStore,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(ScheduleState())
     val state: StateFlow<ScheduleState> = _state.asStateFlow()
 
-    init { load() }
+    init {
+        load()
+        viewModelScope.launch {
+            favoriteDao.all().collect { favs ->
+                val notifyIds = settings.episodeNotifyIds.mapNotNull(String::toLongOrNull)
+                val ids = favs.mapTo(mutableSetOf()) { it.animeId }.apply { addAll(notifyIds) }
+                _state.update { it.copy(myAnimeIds = ids) }
+            }
+        }
+    }
 
     fun setTab(tab: Int) = _state.update { it.copy(tab = tab) }
+
+    fun toggleOnlyMine() = _state.update { it.copy(onlyMine = !it.onlyMine) }
 
     fun selectDay(date: LocalDate) = _state.update { it.copy(selectedDayDate = date) }
 
