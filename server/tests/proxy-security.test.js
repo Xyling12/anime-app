@@ -146,3 +146,10 @@ test('public proxy denies active pages, unused aliases and abusive queries', () 
   assert.equal(publicProxyPolicy('jikan', 'https://api.jikan.moe/v4/anime/1'), null);
   assert.equal(publicProxyPolicy('malcdn', 'https://cdn.myanimelist.net/evil.svg'), null);
 });
+
+test('public proxy permits genre_v2 theme parameter for Shikimori anime queries', () => {
+  assert.deepEqual(
+    publicProxyPolicy('shikimori', 'https://shikimori.io/api/animes?page=1&limit=24&order=popularity&genre_v2=130'),
+    { kind: 'json', maxBytes: 2 * 1024 * 1024 },
+  );
+});

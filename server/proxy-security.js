@@ -127,7 +127,7 @@ function publicProxyPolicy(alias, target) {
       return { kind: 'image', maxBytes: 4 * 1024 * 1024 };
     }
     if (path === '/api/animes') {
-      const allowed = new Set(['page', 'limit', 'order', 'kind', 'status', 'season', 'genre', 'search', 'censored']);
+      const allowed = new Set(['page', 'limit', 'order', 'kind', 'status', 'season', 'genre', 'genre_v2', 'search', 'censored']);
       const page = Number(url.searchParams.get('page') || 1);
       const limit = Number(url.searchParams.get('limit') || 24);
       const search = url.searchParams.get('search') || '';
