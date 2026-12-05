@@ -87,6 +87,7 @@ check "пароль/секрет в коде"    '(password|passwd|secret|client
 check "строка подключения"      '(postgres|postgresql|mysql|mongodb(\+srv)?|redis|rediss|amqp|amqps)://[^[:space:]:@]+:[^[:space:]@]+@'
 check "учётные данные в URL"    'https?://[A-Za-z0-9._%-]+:[^[:space:]@/]{4,}@'
 check "SSH-пароль в тексте"     '(ssh|root)[^\n]{0,20}(пароль|password)[[:space:]]*[:=][[:space:]]*[^[:space:]]{6,}'
+check "пароль в .properties"    '(storePassword|keyPassword|proxyPassword)[[:space:]]*=[[:space:]]*[^[:space:]]+'
 check "приватный ключ в одну строку" 'BEGIN (RSA|OPENSSH|EC|DSA|PGP) PRIVATE KEY'
 
 # --- Файлы, которых не должно быть в индексе ни при каких условиях ---
@@ -96,7 +97,7 @@ check "приватный ключ в одну строку" 'BEGIN (RSA|OPENSSH
 staged=$(git diff --cached --name-only --diff-filter=ACMR || true)
 forbidden=$(printf '%s\n' "$staged" \
   | grep -Eiv '\.(example|sample|template|dist|tpl)$' \
-  | grep -Ei '(^|/)(\.env(\..*)?|secrets?\.(json|ya?ml|md)|SECRETS\.local\.md|oauth\.json|smtp\.json|legal\.json|auth-secret|id_(rsa|ed25519|ecdsa)|.*\.(jks|keystore|p12|pfx|pem|key|ppk))$' \
+  | grep -Ei '(^|/)(\.env(\..*)?|secrets?\.(json|ya?ml|md)|SECRETS\.local\.md|oauth\.json|smtp\.json|legal\.json|auth-secret|id_(rsa|ed25519|ecdsa)|(keystore|gradle|local)\.properties|kodik-token|kodik-proxy|bugreport\.json|users\.json|hs_err_pid.*\.log|replay_pid.*\.log|.*\.(jks|keystore|p12|pfx|pem|key|ppk))$' \
   || true)
 [ -n "$forbidden" ] && report "запрещённый файл в индексе" "$forbidden"
 

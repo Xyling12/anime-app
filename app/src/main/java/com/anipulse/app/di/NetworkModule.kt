@@ -65,7 +65,23 @@ object NetworkModule {
     @Singleton
     fun gateway(client: OkHttpClient): com.anipulse.app.data.GatewayApi =
         // Авторизованные запросы (/auth/me, /sync, /notifications, /dm) не должны
-        // оседать в общем незашифрованном дисковом кэше http_cache.
-        retrofit(client.newBuilder().cache(null).build(), Api.GATEWAY)
-            .create(com.anipulse.app.data.GatewayApi::class.java)
+        // оседать в общем незашифрованном дисковом кэше http_cache и не должны следовать
+        // по редиректам с токеном авторизации.
+        retrofit(
+            client.newBuilder()
+                .cache(null)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .addInterceptor { chain ->
+                    val req = chain.request()
+                    if (req.header("Authorization") != null &&
+                        (!req.url.isHttps || req.url.host != "anipulsetv.ru")
+                    ) {
+                        throw java.io.IOException("Blocked Authorization header for untrusted host")
+                    }
+                    chain.proceed(req)
+                }
+                .build(),
+            Api.GATEWAY,
+        ).create(com.anipulse.app.data.GatewayApi::class.java)
 }

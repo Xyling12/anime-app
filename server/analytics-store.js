@@ -6,8 +6,9 @@ const path = require('path');
 const DAY_MS = 86400000;
 const DAY_RETENTION_DAYS = 120;
 const INSTALL_RETENTION_DAYS = 180;
-const FLUSH_DELAY_MS = 5000;
-const MAX_DEFER_MS = 30000;
+const MAX_INSTALLS = 100_000;
+const FLUSH_DELAY_MS = 120000;
+const MAX_DEFER_MS = 300000;
 
 const storeCache = new Map();
 
@@ -129,7 +130,7 @@ function ensureDay(store, key) {
   return store.days[key];
 }
 
-function prune(store, now) {
+function prune(store, now, maxInstalls = MAX_INSTALLS) {
   const cutoff = dayKey(now - DAY_RETENTION_DAYS * DAY_MS);
   for (const key of Object.keys(store.days)) {
     if (key < cutoff) delete store.days[key];
@@ -140,6 +141,15 @@ function prune(store, now) {
     const seen = Number(install && install.lastSeen);
     if (Number.isFinite(seen) && seen < installCutoff) {
       delete store.installs[id];
+      archived += 1;
+    }
+  }
+  const remaining = Object.entries(store.installs);
+  if (remaining.length > maxInstalls) {
+    remaining.sort((a, b) => (Number(a[1]?.lastSeen) || 0) - (Number(b[1]?.lastSeen) || 0));
+    const excess = remaining.length - maxInstalls;
+    for (let i = 0; i < excess; i++) {
+      delete store.installs[remaining[i][0]];
       archived += 1;
     }
   }
@@ -171,8 +181,8 @@ function recordHeartbeat(file, body, userId = null, now = Date.now()) {
   day.sessionMs += delta;
   if (firstOpen) day.firstOpens += 1;
   prune(store, now);
-  // Буферизуем обычные 60с heartbeat'ы, но сразу сбрасываем первый запуск.
-  scheduleFlush(file, entry, firstOpen);
+  // Буферизуем все heartbeat'ы (включая первый запуск), чтобы не блокировать event loop синхронной записью.
+  scheduleFlush(file, entry, false);
   return { ok: true, firstOpen };
 }
 
@@ -264,11 +274,13 @@ function claimWeeklyReport(file, now = Date.now()) {
 }
 
 module.exports = {
+  MAX_INSTALLS,
   anonymizeUser,
   claimWeeklyReport,
   dayKey,
   flush,
   flushAll,
+  prune,
   recordDownload,
   recordHeartbeat,
   summary,

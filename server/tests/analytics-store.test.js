@@ -47,6 +47,7 @@ test('stale installs older than 180 days are pruned while totalInstalls is prese
   analytics.recordHeartbeat(file, { installId: '22222222-2222-2222-2222-222222222222', platform: 'android', version: '1.0.0', event: 'start' }, null, day200);
   const s = analytics.summary(file, day200);
   assert.equal(s.totalInstalls, 2);
+  assert.equal(analytics.flush(file), true);
   const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.equal(Object.keys(raw.installs).length, 1);
   assert.equal(raw.archivedInstalls, 1);
@@ -54,7 +55,7 @@ test('stale installs older than 180 days are pruned while totalInstalls is prese
   fs.rmSync(directory, { recursive: true, force: true });
 });
 
-test('steady heartbeats are buffered and persisted cleanly on flush', () => {
+test('steady heartbeats and first opens are buffered and persisted cleanly on flush', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'anipulse-analytics-'));
   const file = path.join(directory, 'analytics.json');
   const t0 = Date.UTC(2026, 7, 4, 10, 0, 0);
@@ -62,10 +63,26 @@ test('steady heartbeats are buffered and persisted cleanly on flush', () => {
   analytics.recordHeartbeat(file, { installId: '33333333-3333-3333-3333-333333333333', platform: 'web', version: 'web', event: 'heartbeat' }, null, t0 + 120000);
   const inMemory = analytics.summary(file, t0 + 120000);
   assert.equal(inMemory.today.sessionMinutes, 2);
-  const onDiskBeforeFlush = JSON.parse(fs.readFileSync(file, 'utf8'));
-  assert.equal(onDiskBeforeFlush.installs['33333333-3333-3333-3333-333333333333'].totalMs, 0);
+  assert.equal(fs.existsSync(file), false);
   assert.equal(analytics.flush(file), true);
   const onDiskAfterFlush = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.equal(onDiskAfterFlush.installs['33333333-3333-3333-3333-333333333333'].totalMs, 120000);
   fs.rmSync(directory, { recursive: true, force: true });
+});
+
+test('installs map is capped and evicts oldest lastSeen while keeping totalInstalls accurate', () => {
+  assert.equal(analytics.MAX_INSTALLS, 100_000);
+  const now = Date.UTC(2026, 7, 4, 10, 0, 0);
+  const store = {
+    installs: {
+      oldest: { firstSeen: now - 5000, lastSeen: now - 3000 },
+      middle: { firstSeen: now - 4000, lastSeen: now - 2000 },
+      newest: { firstSeen: now - 3000, lastSeen: now - 1000 },
+    },
+    archivedInstalls: 5,
+    days: {},
+  };
+  analytics.prune(store, now, 2);
+  assert.deepEqual(Object.keys(store.installs).sort(), ['middle', 'newest']);
+  assert.equal(store.archivedInstalls, 6);
 });

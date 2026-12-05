@@ -63,11 +63,15 @@ object DatabaseModule {
     fun database(
         @ApplicationContext context: Context,
         settings: com.anipulse.app.data.SettingsStore,
-    ): AppDatabase = AppDatabase.build(
-        context = context,
-        passphrase = settings.databasePassphrase,
-        migrations = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4),
-    )
+    ): AppDatabase {
+        val passphrase = settings.databasePassphrase
+        return AppDatabase.build(
+            context = context,
+            passphrase = passphrase,
+            migrations = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4),
+            pendingRekeyFromPassphrase = settings.consumePendingRekeyPassphrase(),
+        )
+    }
 
     @Provides
     fun progressDao(db: AppDatabase): ProgressDao = db.progressDao()

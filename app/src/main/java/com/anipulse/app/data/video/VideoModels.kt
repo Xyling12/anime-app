@@ -29,6 +29,7 @@ data class EpisodeStream(
     val embedUrl: String? = null,
     val opening: Skip? = null,
     val ending: Skip? = null,
+    val isLocal: Boolean = false,
 ) {
     val isNative: Boolean get() = byQuality.isNotEmpty()
     fun bestQuality(): Int? = byQuality.keys.maxOrNull()

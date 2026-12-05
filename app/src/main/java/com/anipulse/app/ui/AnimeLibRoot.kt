@@ -2,6 +2,9 @@ package com.anipulse.app.ui
 
 import com.anipulse.app.ui.common.topSafePadding
 import com.anipulse.app.ui.common.tvFocusHighlight
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -62,6 +65,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavDestination.Companion.hierarchy
@@ -103,6 +107,7 @@ private val tabs = listOf(
 @Composable
 fun AnimeLibRoot(
     pendingAnimeId: Long? = null,
+    pendingEpisode: Int? = null,
     onConsumePendingAnimeId: () -> Unit = {},
     menuViewModel: RootMenuViewModel = androidx.hilt.navigation.compose.hiltViewModel(),
 ) {
@@ -118,11 +123,17 @@ fun AnimeLibRoot(
         }
 
         val navController = rememberNavController()
-        androidx.compose.runtime.LaunchedEffect(pendingAnimeId) {
+        androidx.compose.runtime.LaunchedEffect(pendingAnimeId, pendingEpisode) {
             val id = pendingAnimeId ?: return@LaunchedEffect
+            val ep = pendingEpisode ?: 0
             onConsumePendingAnimeId()
-            navController.navigate("title/$id") {
-                launchSingleTop = true
+            val route = if (ep > 0) "title/$id?resumeEpisode=$ep" else "title/$id"
+            navController.navigate(route) {
+                if (ep > 0) {
+                    popUpTo("title/{animeId}?resumeEpisode={resumeEpisode}") { inclusive = true }
+                } else {
+                    launchSingleTop = true
+                }
             }
         }
         val backStack by navController.currentBackStackEntryAsState()
@@ -135,6 +146,7 @@ fun AnimeLibRoot(
         var updateDismissed by remember { mutableStateOf(false) }
         val updCtx = androidx.compose.ui.platform.LocalContext.current
         if (com.anipulse.app.BuildConfig.ENABLE_OTA) updateInfo?.takeIf { !updateDismissed }?.let { u ->
+            val safeVersionName = u.versionName.trim().take(32)
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = { updateDismissed = true },
                 icon = {
@@ -142,17 +154,33 @@ fun AnimeLibRoot(
                         Modifier.background(Color(0x33FF4D8D), CircleShape).padding(14.dp),
                     ) { Icon(Icons.Filled.Download, null, tint = Color(0xFFFF4D8D)) }
                 },
-                title = { Text("Новая версия ${u.versionName}", fontWeight = FontWeight.Bold) },
+                title = { Text("Новая версия $safeVersionName", fontWeight = FontWeight.Bold) },
                 text = { Text("Мы подготовили обновление AniPulse. APK скачается через браузер — откройте файл после загрузки, чтобы установить новую версию.") },
                 confirmButton = {
                     androidx.compose.material3.Button(
                         onClick = {
-                            runCatching {
+                            val opened = runCatching {
                                 val updateUri = android.net.Uri.parse(u.url)
-                                require(updateUri.scheme == "https" && updateUri.host == "anipulsetv.ru" && updateUri.path == "/alapi/apk")
+                                require(
+                                    u.url == "https://anipulsetv.ru/alapi/apk" &&
+                                        updateUri.scheme == "https" &&
+                                        updateUri.host == "anipulsetv.ru" &&
+                                        updateUri.port == -1 &&
+                                        updateUri.userInfo == null &&
+                                        updateUri.path == "/alapi/apk" &&
+                                        updateUri.query == null &&
+                                        updateUri.fragment == null
+                                )
                                 updCtx.startActivity(
                                     android.content.Intent(android.content.Intent.ACTION_VIEW, updateUri)
                                 )
+                            }.isSuccess
+                            if (!opened) {
+                                android.widget.Toast.makeText(
+                                    updCtx,
+                                    "Не удалось открыть ссылку обновления — скачайте APK на anipulsetv.ru",
+                                    android.widget.Toast.LENGTH_LONG,
+                                ).show()
                             }
                             updateDismissed = true
                         },
@@ -176,7 +204,10 @@ fun AnimeLibRoot(
                     containerColor = MaterialTheme.colorScheme.surface,
                     modifier = Modifier.fillMaxHeight().topSafePadding().navigationBarsPadding(),
                 ) {
-                    Spacer(Modifier.height(12.dp))
+                    Image(
+                        painterResource(com.anipulse.app.R.drawable.anipulse_ap), "AniPulse",
+                        Modifier.padding(top = 12.dp, bottom = 10.dp).size(34.dp)
+                    )
                     tabs.forEach { tab ->
                         val selected = tab.route == currentTab.route
                         androidx.compose.material3.NavigationRailItem(
@@ -194,7 +225,7 @@ fun AnimeLibRoot(
                             colors = androidx.compose.material3.NavigationRailItemDefaults.colors(
                                 selectedIconColor = MaterialTheme.colorScheme.primary,
                                 selectedTextColor = MaterialTheme.colorScheme.primary,
-                                indicatorColor = Color(0x22FF4D8D),
+                                indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
                                 unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             ),
@@ -218,9 +249,10 @@ fun AnimeLibRoot(
                             horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                        Text(
+                        if (currentTab.route == "home") Image(
+                            painterResource(com.anipulse.app.R.drawable.anipulse_ap), "AniPulse", Modifier.size(32.dp)
+                        ) else Text(
                             when (currentTab.route) {
-                                "home" -> "AniPulse"
                                 "profile" -> ""
                                 else -> currentTab.label
                             },
@@ -238,8 +270,7 @@ fun AnimeLibRoot(
                 if (currentTab != null && !adaptive.useNavigationRail) {
                     androidx.compose.material3.Surface(
                         color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 3.dp,
-                        shadowElevation = 8.dp,
+                        tonalElevation = 0.dp,
                     ) {
                     Row(
                         Modifier.fillMaxWidth().navigationBarsPadding().height(64.dp),
@@ -249,12 +280,14 @@ fun AnimeLibRoot(
                         tabs.forEach { tab ->
                             val selected = tab.route == currentTab.route
                             Column(
-                                Modifier.weight(1f).fillMaxSize().clickable { navController.switchTab(tab.route) },
+                                Modifier.weight(1f).fillMaxSize()
+                                    .tvFocusHighlight(androidx.compose.foundation.shape.RoundedCornerShape(8.dp), scaleFocused = 1f)
+                                    .selectable(selected = selected, role = Role.Tab) { navController.switchTab(tab.route) },
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center,
                             ) {
                                 val tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                Icon(if (selected) tab.activeIcon else tab.inactiveIcon, tab.label, Modifier.size(23.dp), tint = tint)
+                                Icon(tab.inactiveIcon, null, Modifier.size(21.dp), tint = tint)
                                 Spacer(Modifier.height(3.dp))
                                 Text(tab.label, style = MaterialTheme.typography.labelSmall, color = tint, maxLines = 1)
                             }
@@ -285,6 +318,15 @@ fun AnimeLibRoot(
                             CompositionLocalProvider(LocalAnimatedVisibilityScope provides this@composable) {
                                 com.anipulse.app.ui.home.HomeScreen(
                                     onTitleClick = { id -> navController.navigate("title/$id") },
+                                    onResume = { id, episode -> navController.navigate("title/$id?resumeEpisode=$episode") },
+                                    onSchedule = { updates ->
+                                        navController.switchTab("schedule")
+                                        navController.getBackStackEntry("schedule").savedStateHandle["homeScheduleTab"] = if (updates) 1 else 0
+                                    },
+                                    onRankings = { achievements ->
+                                        navController.switchTab("profile")
+                                        navController.getBackStackEntry("profile").savedStateHandle["homeRankings"] = achievements
+                                    },
                                     onShowAll = { section ->
                                         if (section == com.anipulse.app.ui.home.HomeSection.CONTINUE) {
                                             navController.switchTab("library")
@@ -317,9 +359,16 @@ fun AnimeLibRoot(
                         )
                     }
                 }
-                composable("schedule") {
+                composable("schedule") { entry ->
+                    val requestedTab by remember(entry) {
+                        entry.savedStateHandle.getStateFlow<Int?>("homeScheduleTab", null)
+                    }.collectAsState()
                     CompositionLocalProvider(LocalAnimatedVisibilityScope provides this@composable) {
-                        com.anipulse.app.ui.schedule.ScheduleScreen(onTitleClick = { id -> navController.navigate("title/$id") })
+                        com.anipulse.app.ui.schedule.ScheduleScreen(
+                            onTitleClick = { id -> navController.navigate("title/$id") },
+                            requestedTab = requestedTab,
+                            onConsumeRequestedTab = { entry.savedStateHandle["homeScheduleTab"] = null as Int? },
+                        )
                     }
                 }
                 composable("library") { entry ->
@@ -332,21 +381,30 @@ fun AnimeLibRoot(
                         initialFilter = initialFilter,
                     )
                 }
-                composable("profile") { 
+                composable("profile") { entry ->
+                    val requestedRankings by remember(entry) {
+                        entry.savedStateHandle.getStateFlow<Boolean?>("homeRankings", null)
+                    }.collectAsState()
                     com.anipulse.app.ui.profile.ProfileScreen(
                         isDarkTheme = isDarkTheme,
-                        onThemeToggle = { menuViewModel.toggleDarkTheme() }
+                        onThemeToggle = { menuViewModel.toggleDarkTheme() },
+                        requestedRankings = requestedRankings,
+                        onConsumeRequestedRankings = { entry.savedStateHandle["homeRankings"] = null as Boolean? },
                     ) 
                 }
 
                 composable(
-                    "title/{animeId}",
-                    arguments = listOf(navArgument("animeId") { type = NavType.LongType }),
+                    "title/{animeId}?resumeEpisode={resumeEpisode}",
+                    arguments = listOf(
+                        navArgument("animeId") { type = NavType.LongType },
+                        navArgument("resumeEpisode") { type = NavType.IntType; defaultValue = 0 },
+                    ),
                     enterTransition = { pushEnter }, exitTransition = { pushExit },
                     popEnterTransition = { pushPopEnter }, popExitTransition = { pushPopExit },
-                ) {
+                ) { entry ->
                     CompositionLocalProvider(LocalAnimatedVisibilityScope provides this@composable) {
                         TitleScreen(
+                            resumeEpisode = entry.arguments?.getInt("resumeEpisode") ?: 0,
                             onBack = { navController.popBackStack() },
                             onPlay = { navController.navigate("player") },
                             onOpenTitle = { id -> navController.navigate("title/$id") },

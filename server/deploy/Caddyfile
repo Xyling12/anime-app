@@ -13,13 +13,21 @@
 # ==============================================================================
 
 # ==============================================================================
+
+{
+	servers {
+		protocols h1 h2
+	}
+}
+
+# ==============================================================================
 # Unified Production Caddyfile - Multi-Site Hardened Configuration
 # ==============================================================================
 
 # --- Snippets ---
 (security_headers) {
 	header {
-		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "strict-origin-when-cross-origin"
 		Permissions-Policy "camera=(), microphone=(), geolocation=()"
@@ -47,17 +55,42 @@ mineage2.ru {
 	import security_headers
 	header {
 		X-Frame-Options "SAMEORIGIN"
-		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://mc.yandex.ru; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self' https://mc.yandex.ru; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
+		# Метрика ходит не только на mc.yandex.ru: хиты уходят и на mc.yandex.com,
+		# Вебвизор — по wss и на mc.webvisor.*. frame-ancestors пускает плеер
+		# Вебвизора и карту кликов из интерфейса Метрики.
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://mc.yandex.ru https://mc.yandex.com https://yastatic.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self' https://mc.yandex.ru https://mc.yandex.com wss://mc.yandex.ru wss://mc.yandex.com https://mc.webvisor.org https://mc.webvisor.com; frame-src blob: https://mc.yandex.ru https://mc.yandex.com https://mc.webvisor.org https://mc.webvisor.com; child-src blob: https://mc.yandex.ru https://mc.yandex.com; frame-ancestors 'self' https://metrika.yandex.ru https://metrica.yandex.com https://webvisor.com https://*.webvisor.com; base-uri 'self'; form-action 'self'; object-src 'none'"
 	}
 
 	import block_sensitive
 
+	# Служебные файлы конвейера в docroot: состояние, бэкапы данных.
+	@mineage2_dotfiles {
+		path_regexp (^|/)\.[^/]
+		not path /.well-known/*
+	}
+	respond @mineage2_dotfiles 404
+	@mineage2_private path /patchnotes/* /data/devlog-bak.json /data/*.bak*
+	respond @mineage2_private 404
+
+	# Один адрес на страницу: /devlog/index.html → /devlog/
+	@mineage2_index path_regexp index ^(.*/)index\.html$
+	redir @mineage2_index {re.index.1} permanent
+
+	import /etc/caddy/mineage2-devlog-redirects.caddy
+
 	@static path *.ico *.png *.jpg *.jpeg *.webp *.svg *.woff *.woff2 *.css *.js
 	header @static Cache-Control "public, max-age=604800, stale-while-revalidate=86400"
+	# Страницы и данные всегда перепроверяются (304 по ETag). Без заголовка браузеры
+	# кэшируют HTML эвристически на дни — вместе со старым CSP и старыми ссылками.
+	@revalidate path / */ *.html *.json *.xml *.txt
+	header @revalidate Cache-Control "no-cache"
 
 	file_server
 
 	handle_errors {
+		# security_headers удаляет Server, поэтому применяется отложенно и в цепочку
+		# ошибок не попадает: без повторного import у 404 нет HSTS и nosniff.
+		import security_headers
 		@404 expression {err.status_code} == 404
 		handle @404 {
 			rewrite * /404.html
@@ -75,22 +108,62 @@ www.anipulsetv.ru {
 
 anipulsetv.ru {
 	import security_headers
+	import block_sensitive
 	encode zstd gzip
 	header {
 		X-Frame-Options "DENY"
-		# connect-src расширен до схемы https: hls.js тянет m3u8 и сегменты через
-		# XHR, а Kodik раздаёт видео с меняющегося пула CDN (sky.solodcdn.com и
-		# другие), перечислить которые заранее нельзя. С прежним списком плеер
-		# висел на бесконечной загрузке. http и data: по-прежнему отсекаются.
-		# 'unsafe-eval' убран 2026-08-29: проверено в браузере, что каталог,
-		# главная и плеер (hls.js, выбор озвучки, aniskip) работают без него.
-		# Тогда же добавлены wss://mc.yandex.ru (вебвизор Метрики открывает
-		# WebSocket, и он молча блокировался), kodikplayer.com (шлюз отдаёт
-		# ссылки на плеер именно туда), worker-src и object-src.
-		# wss: сужен до wss://mc.yandex.ru (поверхностный аудит 2026-11-13).
 		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://mc.yandex.ru https://yastatic.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' https: wss://mc.yandex.ru; frame-src 'self' https://kodik.info https://*.kodik.info https://kodikplayer.com; worker-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 	}
 
+	handle /tiktokjHys8PEDoh6NOFbovJa2QvC3LNTdom6S.txt {
+		header Content-Type "text/plain; charset=utf-8"
+		respond "tiktok-developers-site-verification=jHys8PEDoh6NOFbovJa2QvC3LNTdom6S" 200
+	}
+	handle /privacy/tiktokjHys8PEDoh6NOFbovJa2QvC3LNTdom6S.txt {
+		header Content-Type "text/plain; charset=utf-8"
+		respond "tiktok-developers-site-verification=jHys8PEDoh6NOFbovJa2QvC3LNTdom6S" 200
+	}
+	handle /tiktokErfzBmZFSIhuUiIxxH1J2TaOj2LHBCZv.txt {
+		header Content-Type "text/plain; charset=utf-8"
+		respond "tiktok-developers-site-verification=ErfzBmZFSIhuUiIxxH1J2TaOj2LHBCZv" 200
+	}
+	handle /privacy/tiktokErfzBmZFSIhuUiIxxH1J2TaOj2LHBCZv.txt {
+		header Content-Type "text/plain; charset=utf-8"
+		respond "tiktok-developers-site-verification=ErfzBmZFSIhuUiIxxH1J2TaOj2LHBCZv" 200
+	}
+	handle /tiktokav15qmg0fG622b5e4bAOnPOtBTNwEb8P.txt {
+		header Content-Type "text/plain; charset=utf-8"
+		respond "tiktok-developers-site-verification=av15qmg0fG622b5e4bAOnPOtBTNwEb8P" 200
+	}
+	handle /tiktok-callback {
+		header Content-Type "text/html; charset=utf-8"
+		respond "<!doctype html><meta charset=utf-8><body style='background:#08080d;color:#f4f2f9;font-family:sans-serif;padding:40px'><h2>AniPulse TikTok OAuth</h2><p>Скопируй полную ссылку из адресной строки браузера и вставь в скрипт авторизации.</p></body>" 200
+	}
+	log
+	@skip_anipulse_log not path /go/*
+	log_skip @skip_anipulse_log
+	handle /go/yt-app {
+		redir https://www.rustore.ru/catalog/app/com.anipulse.app 302
+	}
+	handle /go/tt-app {
+		redir https://www.rustore.ru/catalog/app/com.anipulse.app 302
+	}
+	handle /go/yt {
+		redir https://anipulsetv.ru/?utm_source=youtube&utm_medium=shorts&utm_campaign=profile 302
+	}
+	handle /go/tt {
+		redir https://anipulsetv.ru/?utm_source=tiktok&utm_medium=video&utm_campaign=profile 302
+	}
+	handle /vk-callback {
+		header Content-Type "text/html; charset=utf-8"
+		respond "<!doctype html><meta charset=utf-8><body style='background:#08080d;color:#f4f2f9;font-family:sans-serif;padding:40px'><h2>AniPulse VK ID OAuth</h2><p>Скопируй полную ссылку из адресной строки браузера и передай в скрипт авторизации.</p></body>" 200
+	}
+	handle /go/vk-app {
+		redir https://www.rustore.ru/catalog/app/com.anipulse.app 302
+	}
+	handle /go/vk {
+		redir https://anipulsetv.ru/?utm_source=vk&utm_medium=clips&utm_campaign=profile 302
+	}
 	handle /.well-known/assetlinks.json {
 		reverse_proxy 127.0.0.1:8090
 	}
@@ -98,6 +171,8 @@ anipulsetv.ru {
 		reverse_proxy 127.0.0.1:8090
 	}
 	handle /license/* {
+		header X-Robots-Tag "noindex, nofollow"
+		header Content-Security-Policy "default-src 'none'; sandbox"
 		reverse_proxy 127.0.0.1:8080
 	}
 	handle /alapi/* {
@@ -119,7 +194,6 @@ xn--c1acbe2apap.com {
 	import security_headers
 	header {
 		X-Frame-Options "SAMEORIGIN"
-		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://mc.yandex.ru https://yastatic.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self' https://mc.yandex.ru; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
 	}
 	reverse_proxy 127.0.0.1:8101
 }
@@ -134,9 +208,14 @@ www.xn----ftbdbf8asar.online {
 xn----ftbdbf8asar.online {
 	import security_headers
 	header {
-		X-Frame-Options "SAMEORIGIN"
-		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://mc.yandex.ru https://yastatic.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self' https://mc.yandex.ru; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
+		# X-Frame-Options ставит само приложение (next.config.ts), второй заголовок не нужен.
+		# Форма заказа грузит API Яндекс Карт (подсказки адресов, карта маршрута),
+		# Метрика ходит на mc.yandex.com и по wss, Вебвизор на mc.webvisor.*,
+		# город по IP определяют get.geojs.io и ipapi.co, калькулятор считает
+		# маршрут через router.project-osrm.org, вход в админку через виджет Telegram.
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://mc.yandex.ru https://mc.yandex.com https://yastatic.net https://api-maps.yandex.ru https://*.api-maps.yandex.ru https://suggest-maps.yandex.ru https://*.maps.yandex.net https://yandex.ru https://telegram.org; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self' https://mc.yandex.ru https://mc.yandex.com wss://mc.yandex.ru wss://mc.yandex.com https://mc.webvisor.org https://mc.webvisor.com https://api-maps.yandex.ru https://*.api-maps.yandex.ru https://suggest-maps.yandex.ru https://*.maps.yandex.net https://yandex.ru https://get.geojs.io https://ipapi.co https://router.project-osrm.org; frame-src blob: https://mc.yandex.ru https://mc.yandex.com https://mc.webvisor.org https://mc.webvisor.com https://oauth.telegram.org; child-src blob: https://mc.yandex.ru https://mc.yandex.com; worker-src 'self' blob:; frame-ancestors 'self' https://metrika.yandex.ru https://metrica.yandex.com https://webvisor.com https://*.webvisor.com; base-uri 'self'; form-action 'self'; object-src 'none'"
 	}
+	import block_sensitive
 	reverse_proxy 127.0.0.1:8102
 }
 
@@ -151,7 +230,7 @@ maclencat.ru {
 	import security_headers
 	header {
 		X-Frame-Options "SAMEORIGIN"
-		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://mc.yandex.ru https://yastatic.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self' https://mc.yandex.ru; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
+		Content-Security-Policy "default-src 'self'; frame-src 'self' https://vk.com https://*.vk.com https://mc.yandex.ru https://mc.yandex.com https://mc.yandex.by https://mc.yandex.kz blob:; script-src 'self' 'unsafe-inline' https://mc.yandex.ru https://mc.yandex.com https://mc.yandex.by https://mc.yandex.kz https://yastatic.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self' https://mc.yandex.ru https://mc.yandex.com https://mc.yandex.by https://mc.yandex.kz wss://mc.yandex.ru wss://mc.yandex.com; frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'"
 	}
 	reverse_proxy 127.0.0.1:8103
 }
@@ -164,7 +243,9 @@ app.xn--c1acbe2apap.com {
 	header {
 		X-Frame-Options "ALLOWALL"
 	}
-	reverse_proxy 127.0.0.1:8080
+	reverse_proxy 127.0.0.1:8080 {
+		flush_interval -1
+	}
 }
 
 # ------------------------------------------------------------------------------
@@ -176,12 +257,91 @@ app.xn--c1acbe2apap.com {
 		X-Frame-Options "DENY"
 	}
 	handle /license/* {
+		header X-Robots-Tag "noindex, nofollow"
+		header Content-Security-Policy "default-src 'none'; sandbox"
 		reverse_proxy 127.0.0.1:8080
 	}
 	handle /alapi/* {
+		header X-Robots-Tag "noindex, nofollow"
+		header Content-Security-Policy "default-src 'none'; sandbox"
 		reverse_proxy 127.0.0.1:8090
 	}
 	handle {
-		reverse_proxy 127.0.0.1:8091
+		redir https://anipulsetv.ru{uri} permanent
 	}
+}
+
+# ------------------------------------------------------------------------------
+# 8. Орбис, юридическое бюро (орбис18.рф)
+# ------------------------------------------------------------------------------
+www.xn--18-9kc2a2amj.xn--p1ai {
+	redir https://xn--18-9kc2a2amj.xn--p1ai{uri} permanent
+}
+
+xn--18-9kc2a2amj.xn--p1ai {
+	root * /opt/orbis/site
+	encode zstd gzip
+
+	import security_headers
+	header {
+		X-Frame-Options "DENY"
+		Cross-Origin-Opener-Policy "same-origin"
+		Content-Security-Policy "default-src 'self'; script-src 'self' https://mc.yandex.ru https://mc.yandex.com https://mc.yandex.by https://mc.yandex.kz https://yastatic.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://mc.yandex.ru https://mc.yandex.com https://mc.yandex.by https://mc.yandex.kz; connect-src 'self' https://mc.yandex.ru https://mc.yandex.com https://mc.yandex.by https://mc.yandex.kz wss://mc.yandex.ru wss://mc.yandex.com; frame-src blob: https://mc.yandex.ru https://mc.yandex.com https://mc.yandex.by https://mc.yandex.kz; child-src blob: https://mc.yandex.ru https://mc.yandex.com https://mc.yandex.by https://mc.yandex.kz; font-src 'self'; form-action 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'"
+	}
+
+	import block_sensitive
+
+	@orbis_hidden {
+		path_regexp (^|/)\.[^/]
+		not path /.well-known/*
+	}
+	respond @orbis_hidden 404
+
+	# Убранные направления: 301 на главную (заглушка из build.py остаётся запасным вариантом)
+	@orbis_removed path /uslugi/trudovye-spory /uslugi/trudovye-spory/*
+	redir @orbis_removed / permanent
+
+	# Один адрес на страницу: /uslugi/x/index.html → /uslugi/x/
+	@orbis_index path_regexp index ^(.*/)index\.html$
+	redir @orbis_index {re.index.1} permanent
+
+	@orbis_static path *.css *.js *.webp *.png *.jpg *.svg *.woff2
+	header @orbis_static Cache-Control "public, max-age=31536000, immutable"
+
+	# Заявки с формы: единственный PHP-файл, остальной PHP не исполняется
+	@orbis_lead path /api/lead.php
+	handle @orbis_lead {
+		php_fastcgi 127.0.0.1:9101
+	}
+	@orbis_php path *.php
+	respond @orbis_php 404
+
+	file_server
+
+	handle_errors {
+		@404 expression {err.status_code} == 404
+		handle @404 {
+			rewrite * /404.html
+			file_server
+		}
+	}
+}
+
+# Devstudio: isolated static site
+import /etc/caddy/devstudioim.caddy
+
+# ------------------------------------------------------------------------------
+# 9. Такси Мост (mosttaxi.ru)
+# ------------------------------------------------------------------------------
+www.mosttaxi.ru {
+	redir https://mosttaxi.ru{uri} permanent
+}
+
+mosttaxi.ru {
+	import block_sensitive
+	header {
+		-Server
+		-X-Powered-By
+	}
+	reverse_proxy 127.0.0.1:8104
 }

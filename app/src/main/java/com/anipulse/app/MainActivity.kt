@@ -8,6 +8,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
@@ -30,6 +32,7 @@ import androidx.compose.runtime.remember
 import kotlinx.coroutines.delay
 import com.anipulse.app.data.GatewayApi
 import com.anipulse.app.data.SettingsStore
+import com.anipulse.app.store.retryStoreUpdateCheck
 import com.anipulse.app.ui.AnimeLibRoot
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.MainScope
@@ -48,10 +51,13 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var progressDao: com.anipulse.app.data.db.ProgressDao
 
     private var analyticsJob: Job? = null
+    private var storeUpdateHelper: com.anipulse.app.store.StoreUpdateHelper? = null
     /** После обмена одноразового App Link-кода токен дополнительно проверяется через /auth/me
      * и сохраняется только после явного подтверждения пользователя. */
     private var pendingLogin by mutableStateOf<Pair<String, com.anipulse.app.data.MeResponse>?>(null)
     private var pendingWidgetAnimeId by mutableStateOf<Long?>(null)
+    private var pendingWidgetEpisode by mutableStateOf<Int?>(null)
+    private var rustoreUpdateDownloaded by mutableStateOf(false)
 
     override fun onStart() {
         super.onStart()
@@ -116,6 +122,11 @@ class MainActivity : ComponentActivity() {
         }
 
         enableEdgeToEdge()
+        window.decorView.filterTouchesWhenObscured = true
+        storeUpdateHelper = com.anipulse.app.store.StoreUpdateHelper(
+            activity = this,
+            onUpdateDownloaded = { rustoreUpdateDownloaded = true },
+        )
         // Android 13+: разрешение на пуши (каналы: ЛС, @упоминания, друзья, новые серии)
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
@@ -134,7 +145,11 @@ class MainActivity : ComponentActivity() {
             Box {
                 AnimeLibRoot(
                     pendingAnimeId = pendingWidgetAnimeId,
-                    onConsumePendingAnimeId = { pendingWidgetAnimeId = null },
+                    pendingEpisode = pendingWidgetEpisode,
+                    onConsumePendingAnimeId = {
+                        pendingWidgetAnimeId = null
+                        pendingWidgetEpisode = null
+                    },
                 )
                 if (showLaunchSplash) {
                     com.anipulse.app.ui.common.LaunchPulseOverlay(
@@ -174,7 +189,21 @@ class MainActivity : ComponentActivity() {
                     AlertDialog(
                         onDismissRequest = { pendingLogin = null },
                         title = { Text("Подтвердите вход") },
-                        text = { Text("Войти как $nick?") },
+                        text = {
+                            val dialogView = androidx.compose.ui.platform.LocalView.current
+                            androidx.compose.runtime.SideEffect {
+                                dialogView.filterTouchesWhenObscured = true
+                                val dialogWindow = (dialogView.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+                                if (dialogWindow != null) {
+                                    dialogWindow.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                                    dialogWindow.decorView.filterTouchesWhenObscured = true
+                                    if (android.os.Build.VERSION.SDK_INT >= 31) {
+                                        runCatching { dialogWindow.setHideOverlayWindows(true) }
+                                    }
+                                }
+                            }
+                            Text("Войти как $nick?")
+                        },
                         confirmButton = {
                             TextButton(onClick = {
                                 settings.authToken = token
@@ -261,6 +290,41 @@ class MainActivity : ComponentActivity() {
                             )
                         }
 
+                        if (rustoreUpdateDownloaded) {
+                            AlertDialog(
+                                onDismissRequest = { rustoreUpdateDownloaded = false },
+                                title = { Text("Обновление загружено") },
+                                text = {
+                                    Text(
+                                        "Новая версия AniPulse готова к установке. " +
+                                            "Перезапустить приложение, чтобы применить обновление?"
+                                    )
+                                },
+                                confirmButton = {
+                                    Button(
+                                        onClick = {
+                                            rustoreUpdateDownloaded = false
+                                            storeUpdateHelper?.completeUpdate()
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = androidx.compose.ui.graphics.Color(0xFFFF4D8D),
+                                        ),
+                                    ) { Text("Установить") }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { rustoreUpdateDownloaded = false }) { Text("Позже") }
+                                },
+                            )
+                        }
+
+                        LaunchedEffect(reauthNotice, pendingLogin, pendingCrash) {
+                            if (reauthNotice || pendingLogin != null || pendingCrash != null) return@LaunchedEffect
+                            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                                delay(2_000)
+                                retryStoreUpdateCheck { storeUpdateHelper?.checkForUpdate() ?: true }
+                            }
+                        }
+
                         LaunchedEffect(reauthNotice, pendingLogin, pendingCrash) {
                             if (reauthNotice || pendingLogin != null || pendingCrash != null) return@LaunchedEffect
                             delay(4_000)
@@ -300,14 +364,18 @@ class MainActivity : ComponentActivity() {
 
     private fun handleWidgetIntent(intent: Intent?) {
         val animeId = intent?.getLongExtra("extra_anime_id", -1L) ?: -1L
+        val episode = intent?.getIntExtra("extra_episode", 0)?.takeIf { it > 0 }
         if (animeId > 0L) {
             intent?.removeExtra("extra_anime_id")
             intent?.removeExtra("extra_episode")
             pendingWidgetAnimeId = animeId
+            pendingWidgetEpisode = episode
         }
     }
 
     override fun onDestroy() {
+        storeUpdateHelper?.release()
+        storeUpdateHelper = null
         super.onDestroy()
         analyticsJob?.cancel()
     }
@@ -320,17 +388,38 @@ class MainActivity : ComponentActivity() {
             // Сбрасываем data, чтобы при пересоздании Activity одноразовый код не отправился повторно.
             intent.data = null
             val code = uri.getQueryParameter("code")
-            val linked = uri.getQueryParameter("linked")
+            val linkedLabel = when (uri.getQueryParameter("linked")?.lowercase()) {
+                "yandex" -> "Яндекс"
+                "vk" -> "VK"
+                else -> null
+            }
             when {
-                !code.isNullOrBlank() -> exchangeAndPromptLogin(code)
-                linked != null -> Toast.makeText(this, "Сервис привязан: $linked", Toast.LENGTH_LONG).show()
+                !code.isNullOrBlank() -> {
+                    val startedAt = settings.pendingOAuthAtMs
+                    settings.pendingOAuthAtMs = 0L
+                    val ageMs = System.currentTimeMillis() - startedAt
+                    if (startedAt <= 0L || ageMs !in 0L..OAUTH_CALLBACK_WINDOW_MS) {
+                        Toast.makeText(
+                            this,
+                            "Запрос входа отклонён — начните вход из приложения",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    } else {
+                        exchangeAndPromptLogin(code)
+                    }
+                }
+                linkedLabel != null -> {
+                    settings.pendingOAuthAtMs = 0L
+                    Toast.makeText(this, "Сервис привязан: $linkedLabel", Toast.LENGTH_LONG).show()
+                }
             }
             return
         }
-        val animeId = parseAnimeDeepLinkId(uri.path)
-        if (animeId != null && animeId > 0L) {
+        val deepLink = parseAnimeDeepLink(uri.path)
+        if (deepLink != null) {
             intent.data = null
-            pendingWidgetAnimeId = animeId
+            pendingWidgetAnimeId = deepLink.animeId
+            pendingWidgetEpisode = deepLink.episode
         }
     }
 
@@ -360,13 +449,21 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val ACTION_AUTH_CHANGED = "com.anipulse.app.AUTH_CHANGED"
+        private const val OAUTH_CALLBACK_WINDOW_MS = 15 * 60 * 1000L
     }
 }
 
-private val ANIME_DEEP_LINK_RE = Regex("^/(?:anime|watch)/(\\d+)(?:[-/].*)?$")
+internal data class AnimeDeepLink(val animeId: Long, val episode: Int? = null)
 
-internal fun parseAnimeDeepLinkId(path: String?): Long? {
+private val ANIME_PATH_RE = Regex("^/anime/(\\d+)(?:-[^/]*)?(?:/seriya/(\\d+))?/?$")
+private val WATCH_PATH_RE = Regex("^/watch/(\\d+)(?:/(\\d+))?/?$")
+
+internal fun parseAnimeDeepLink(path: String?): AnimeDeepLink? {
     val clean = path?.trim()?.trimEnd('/') ?: return null
-    val match = ANIME_DEEP_LINK_RE.matchEntire(clean) ?: return null
-    return match.groupValues[1].toLongOrNull()?.takeIf { it > 0L }
+    val match = ANIME_PATH_RE.matchEntire(clean) ?: WATCH_PATH_RE.matchEntire(clean) ?: return null
+    val animeId = match.groupValues[1].toLongOrNull()?.takeIf { it > 0L } ?: return null
+    val episode = match.groupValues.getOrNull(2)?.takeIf { it.isNotEmpty() }?.toIntOrNull()?.takeIf { it > 0 }
+    return AnimeDeepLink(animeId = animeId, episode = episode)
 }
+
+internal fun parseAnimeDeepLinkId(path: String?): Long? = parseAnimeDeepLink(path)?.animeId

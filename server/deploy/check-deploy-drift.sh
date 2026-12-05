@@ -97,10 +97,17 @@ compare() {
 
 echo ""
 echo "── Файлы"
-compare /opt/anipulse/gateway.js         server/gateway.js         "Шлюз API (gateway.js)"
-compare /opt/anipulse/proxy-security.js  server/proxy-security.js  "Защита прокси (proxy-security.js)"
-compare /opt/anipulse/analytics-store.js server/analytics-store.js "Хранилище аналитики"
-compare /etc/caddy/Caddyfile             server/deploy/Caddyfile   "Конфиг Caddy" skip-header
+compare /opt/anipulse/gateway.js           server/gateway.js                              "Шлюз API (gateway.js)"
+compare /opt/anipulse/proxy-security.js    server/proxy-security.js                       "Защита прокси (proxy-security.js)"
+compare /opt/anipulse/analytics-store.js   server/analytics-store.js                      "Хранилище аналитики (analytics-store.js)"
+compare /opt/anipulse/backup.js            server/backup.js                               "Скрипт резервного копирования (backup.js)"
+compare /opt/anipulse/kodik-check.js       server/kodik-check.js                          "Проверка Kodik (kodik-check.js)"
+compare /opt/anipulse/kodik-decode.js      server/kodik-decode.js                         "Декодер Kodik (kodik-decode.js)"
+compare /opt/anipulse/kodik-redirect.js    server/kodik-redirect.js                       "Редирект Kodik (kodik-redirect.js)"
+compare /opt/anipulse/upstream-throttle.js server/upstream-throttle.js                    "Лимитер апстримов (upstream-throttle.js)"
+compare /etc/systemd/system/anipulse-gateway.service.d/override.conf server/deploy/anipulse-gateway.override.conf "Systemd override (anipulse-gateway.override.conf)"
+compare /etc/caddy/Caddyfile               server/deploy/Caddyfile                        "Конфиг Caddy (Caddyfile)" skip-header
+compare /opt/anipulse/assetlinks.json      server/deploy/assetlinks.json                  "Digital Asset Links (assetlinks.json)"
 
 echo ""
 echo "=============================================="

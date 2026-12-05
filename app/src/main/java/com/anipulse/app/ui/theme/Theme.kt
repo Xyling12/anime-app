@@ -9,26 +9,32 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontVariation
+import androidx.compose.material3.Typography
+import com.anipulse.app.R
 import androidx.compose.ui.platform.LocalContext
 
-// Фирменная палитра AniPulse: «пульс» — розовый акцент + фиолетовый, тёплый тёмный фон.
 private val DarkColors = darkColorScheme(
-    primary = Color(0xFFFF4D8D),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFF47172B),
-    onPrimaryContainer = Color(0xFFFFB1C8),
+    primary = Color(0xFFF59BBB),
+    onPrimary = Color(0xFF281820),
+    primaryContainer = Color(0xFF402A3C),
+    onPrimaryContainer = Color(0xFFFFCDE0),
     secondary = Color(0xFF9B7BFF),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFF47172B),      // выбранные чипы — глубокий розовый
-    onSecondaryContainer = Color(0xFFFFB1C8),
-    background = Color(0xFF09090F),
-    surface = Color(0xFF15151F),
-    surfaceVariant = Color(0xFF1D1D29),
-    onBackground = Color(0xFFF2F0F7),
-    onSurface = Color(0xFFF2F0F7),
-    onSurfaceVariant = Color(0xFF9D9AB0),
-    outline = Color(0xFF343442),
-    outlineVariant = Color(0xFF252530),
+    secondaryContainer = Color(0xFF402A3C),
+    onSecondaryContainer = Color(0xFFFFCDE0),
+    background = Color(0xFF0F1015),
+    surface = Color(0xFF191820),
+    surfaceVariant = Color(0xFF212029),
+    onBackground = Color(0xFFF4F0F7),
+    onSurface = Color(0xFFF4F0F7),
+    onSurfaceVariant = Color(0xFFB7B1C2),
+    outline = Color(0xFF514A5B),
+    outlineVariant = Color(0xFF302C39),
 )
 
 // Светлая тема AniPulse: чистый минимализм, мягкий светлый фон, белые карточки, фирменный розовый пульс
@@ -51,6 +57,25 @@ private val LightColors = lightColorScheme(
     outlineVariant = Color(0xFFECEDF2),
 )
 
+@OptIn(ExperimentalTextApi::class)
+private val Onest = FontFamily(
+    Font(R.font.onest, weight = FontWeight.Normal),
+    Font(R.font.onest, weight = FontWeight.Medium, variationSettings = FontVariation.Settings(FontVariation.weight(500))),
+    Font(R.font.onest, weight = FontWeight.SemiBold, variationSettings = FontVariation.Settings(FontVariation.weight(600))),
+    Font(R.font.onest, weight = FontWeight.Bold, variationSettings = FontVariation.Settings(FontVariation.weight(700))),
+)
+
+private val baseTypography = Typography()
+private val aniPulseTypography = with(baseTypography) {
+    Typography(
+        displayLarge = displayLarge.copy(fontFamily = Onest), displayMedium = displayMedium.copy(fontFamily = Onest), displaySmall = displaySmall.copy(fontFamily = Onest),
+        headlineLarge = headlineLarge.copy(fontFamily = Onest), headlineMedium = headlineMedium.copy(fontFamily = Onest), headlineSmall = headlineSmall.copy(fontFamily = Onest),
+        titleLarge = titleLarge.copy(fontFamily = Onest), titleMedium = titleMedium.copy(fontFamily = Onest), titleSmall = titleSmall.copy(fontFamily = Onest),
+        bodyLarge = bodyLarge.copy(fontFamily = Onest), bodyMedium = bodyMedium.copy(fontFamily = Onest), bodySmall = bodySmall.copy(fontFamily = Onest),
+        labelLarge = labelLarge.copy(fontFamily = Onest), labelMedium = labelMedium.copy(fontFamily = Onest), labelSmall = labelSmall.copy(fontFamily = Onest),
+    )
+}
+
 @Composable
 fun AnimeLibTheme(
     darkTheme: Boolean = true,
@@ -64,5 +89,5 @@ fun AnimeLibTheme(
         darkTheme -> DarkColors
         else -> LightColors
     }
-    MaterialTheme(colorScheme = colorScheme, content = content)
+    MaterialTheme(colorScheme = colorScheme, typography = aniPulseTypography, content = content)
 }

@@ -168,10 +168,21 @@ after(() => {
 });
 
 test('a failed auxiliary cleanup leaves the account authenticated so deletion can be retried', async () => {
+  const wrongPassword = await api('/alapi/auth/delete-account', {
+    method: 'POST',
+    body: { confirm: 'DELETE', password: 'WrongPassword-2026' }, // gitleaks:allow — тестовая фикстура
+  });
+  assert.equal(wrongPassword.status, 403);
+  const missingPassword = await api('/alapi/auth/delete-account', {
+    method: 'POST',
+    body: { confirm: 'DELETE' },
+  });
+  assert.equal(missingPassword.status, 403);
+
   fs.writeFileSync(path.join(dataDir, 'notifications.json'), '{corrupt');
   const failed = await api('/alapi/auth/delete-account', {
     method: 'POST',
-    body: { confirm: 'DELETE' },
+    body: { confirm: 'DELETE', password },
   });
   assert.equal(failed.status, 500);
   assert.equal(readJson('users.json').users.some(user => user.id === 1), true);
@@ -188,7 +199,7 @@ test('a failed auxiliary cleanup leaves the account authenticated so deletion ca
 test('deletion erases account data and anonymizes retained moderation evidence', async () => {
   const deleted = await api('/alapi/auth/delete-account', {
     method: 'POST',
-    body: { confirm: 'DELETE' },
+    body: { confirm: 'DELETE', password },
   });
   assert.equal(deleted.status, 200);
   assert.equal(readJson('users.json').users.some(user => user.id === 1), false);

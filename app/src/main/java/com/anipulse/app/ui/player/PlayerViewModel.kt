@@ -234,7 +234,8 @@ class PlayerViewModel @Inject constructor(
                 ensureActive()
                 if (generation != loadGeneration) return@launch
                 val localStream = EpisodeStream(
-                    byQuality = mapOf(720 to localFile.absolutePath),
+                    byQuality = mapOf(720 to localFile.canonicalPath),
+                    isLocal = true,
                 )
                 _state.update {
                     it.copy(

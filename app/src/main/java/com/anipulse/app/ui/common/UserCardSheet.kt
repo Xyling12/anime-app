@@ -12,8 +12,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Mail
 import androidx.compose.material.icons.filled.PersonAdd
@@ -76,7 +78,10 @@ fun UserCardSheet(
     ModalBottomSheet(onDismissRequest = onDismiss) {
         val c = card
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             when {
@@ -97,6 +102,40 @@ fun UserCardSheet(
                     }
                     Spacer(Modifier.height(8.dp))
                     Text(c.nick, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    if (!c.restricted && c.levelTitle.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = buildString {
+                                    if (c.badge.isNotBlank()) append("${c.badge} ")
+                                    append(c.levelTitle)
+                                    if (c.rank > 0) append(" · #${c.rank}")
+                                },
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Color(0xFFFF4D8D).copy(alpha = 0.14f))
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFFF4D8D),
+                            )
+                            if (c.streakDays > 0) {
+                                Text(
+                                    text = "🔥 ${c.streakDays} ${pluralRu(c.streakDays, "день", "дня", "дней")}",
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(Color(0xFFF59E0B).copy(alpha = 0.16f))
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFFF59E0B),
+                                )
+                            }
+                        }
+                    }
                     Text(
                         if (c.online) "онлайн" else c.lastSeen?.let {
                             "был(а) " + SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date(it))
@@ -135,6 +174,15 @@ fun UserCardSheet(
                                 .background(MaterialTheme.colorScheme.surfaceVariant)
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
                             style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                    if (!c.restricted && c.achievements.isNotEmpty()) {
+                        Spacer(Modifier.height(14.dp))
+                        AchievementsShowcaseCard(
+                            achievements = c.achievements,
+                            unlockedCount = c.achievementsUnlocked,
+                            totalCount = c.achievementsTotal,
+                            compact = true,
                         )
                     }
                     if (token != null && friendState != "self") {

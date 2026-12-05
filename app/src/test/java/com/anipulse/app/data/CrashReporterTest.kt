@@ -18,18 +18,28 @@ class CrashReporterTest {
     @Test
     fun `redactSensitive strips bearer jwt and query secrets`() {
         val fakeJwt = listOf("eyJ" + "hbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxIn0", "signature123").joinToString(".")
-        val raw = "HTTP failed Authorization: Bearer secret_token_12345 " +
+        val fakeAniPulseToken = "42.1712345678901." + "a".repeat(64) // gitleaks:allow — тестовая фикстура
+        val raw = "HTTP failed Authorization: Bearer secret_token_12345+abc/def= " +
             "jwt=$fakeJwt " +
+            "ap=$fakeAniPulseToken " +
+            "{\"token\":\"json_tok_123\",\"password\":\"qwerty12345\"} " +
             "url=https://anipulsetv.ru/auth?code=abcdef987654&episode=1&token=xyz"
 
         val redacted = CrashReporter.redactSensitive(raw)
 
         assertFalse(redacted.contains("secret_token_12345"))
+        assertFalse(redacted.contains("+abc/def="))
         assertFalse(redacted.contains("signature123"))
+        assertFalse(redacted.contains("a".repeat(64)))
+        assertFalse(redacted.contains("json_tok_123"))
+        assertFalse(redacted.contains("qwerty12345"))
         assertFalse(redacted.contains("abcdef987654"))
         assertFalse(redacted.contains("=xyz"))
         assertTrue(redacted.contains("Bearer [REDACTED]"))
         assertTrue(redacted.contains("[JWT]"))
+        assertTrue(redacted.contains("[ANIPULSE_TOKEN]"))
+        assertTrue(redacted.contains("\"token\":\"[REDACTED]\""))
+        assertTrue(redacted.contains("\"password\":\"[REDACTED]\""))
         assertTrue(redacted.contains("code=[REDACTED]"))
         assertTrue(redacted.contains("token=[REDACTED]"))
         assertTrue(redacted.contains("episode=1"))

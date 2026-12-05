@@ -374,18 +374,17 @@ fun PosterCard(anime: ShikiAnime, onClick: () -> Unit, pulseRating: Double? = nu
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .tvFocusHighlight(RoundedCornerShape(16.dp))
+            .tvFocusHighlight(RoundedCornerShape(9.dp))
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = RoundedCornerShape(9.dp),
+        color = MaterialTheme.colorScheme.background,
     ) {
     Column(Modifier.padding(bottom = 10.dp)) {
         Box(
             Modifier
                 .fillMaxWidth()
                 .aspectRatio(0.66f)
-                .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+                .clip(RoundedCornerShape(9.dp))
         ) {
             // Постер с автоподбором из открытых источников (шлюз), под ним — плейсхолдер
             Box(
@@ -439,17 +438,16 @@ fun PosterCard(anime: ShikiAnime, onClick: () -> Unit, pulseRating: Double? = nu
         }
         Text(
             text = anime.russian?.ifBlank { null } ?: anime.name,
-            modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 9.dp),
+            modifier = Modifier.padding(top = 7.dp),
             style = MaterialTheme.typography.bodySmall,
             fontWeight = FontWeight.Medium,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        Row(Modifier.padding(horizontal = 10.dp, vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            anime.score?.takeIf { it != "0.0" }?.let { Text("★ $it", style = MaterialTheme.typography.labelSmall, color = Color(0xFFFFD54F), fontWeight = FontWeight.SemiBold, maxLines = 1) }
-            pulseRating?.let { Text("♥ %.1f".format(it), style = MaterialTheme.typography.labelSmall, color = Color(0xFFFF4D8D), fontWeight = FontWeight.SemiBold, maxLines = 1) }
-        }
+        pulseRating?.let { Text("♥ %.1f AniPulse".format(it), Modifier.padding(top = 3.dp),
+            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.SemiBold, maxLines = 1) }
     }
     }
 }

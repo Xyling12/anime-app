@@ -1,0 +1,447 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const http = require('node:http');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
+const zlib = require('node:zlib');
+const { after, before, test } = require('node:test');
+const { spawn } = require('node:child_process');
+const { createBackup, EXCLUDED_FILES } = require('../backup');
+
+const root = path.resolve(__dirname, '..', '..');
+const data = fs.mkdtempSync(path.join(os.tmpdir(), 'anipulse-sec-audit-'));
+let gateway, baseUrl, portNum, ipSeq = 0;
+
+const PASS = 'Audit-Sec-Pass-2026'; // gitleaks:allow — фикстура теста, не настоящий пароль
+
+function legacyHash(value) {
+  const salt = 'sec-audit-salt';
+  return `${salt}:${crypto.scryptSync(value, salt, 32).toString('hex')}`;
+}
+
+async function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer();
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const selected = server.address().port;
+      server.close(() => resolve(selected));
+    });
+  });
+}
+
+function freshIp() {
+  ipSeq += 1;
+  return `198.51.100.${(ipSeq % 250) + 1}:${ipSeq}`;
+}
+
+async function reqJson(route, { method = 'GET', body, headers = {}, ip } = {}) {
+  const response = await fetch(baseUrl + route, {
+    method,
+    headers: {
+      'x-forwarded-for': ip || freshIp(),
+      ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+      ...headers,
+    },
+    body: body !== undefined ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined,
+    redirect: 'manual',
+  });
+  const text = await response.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch (_) {}
+  return { status: response.status, headers: response.headers, text, json };
+}
+
+function readUsers() {
+  return JSON.parse(fs.readFileSync(path.join(data, 'users.json'), 'utf8'));
+}
+
+before(async () => {
+  fs.writeFileSync(path.join(data, 'users.json'), JSON.stringify({
+    seq: 4,
+    users: [
+      {
+        id: 1,
+        nick: 'Unverified',
+        email: 'unverified@example.test',
+        pass: legacyHash(PASS),
+        linked: { vk: 'pre-ato-vk-id' },
+        emailVerified: false,
+        resetCode: '123456',
+        resetExp: Date.now() + 600_000,
+      },
+      {
+        id: 2,
+        nick: 'Verified',
+        email: 'verified@example.test',
+        pass: legacyHash(PASS),
+        linked: { vk: 'verified-vk-id' },
+        emailVerified: true,
+      },
+      {
+        id: 3,
+        nick: 'SocialOnly',
+        email: 'vk_social3@social.anipulse',
+        pass: legacyHash(PASS),
+        linked: { vk: 'social3' },
+        emailVerified: true,
+      },
+      {
+        id: 4,
+        nick: 'SocialTwo',
+        email: 'vk_social4@social.anipulse',
+        pass: legacyHash(PASS),
+        linked: { vk: 'social4', yandex: 'ya4' },
+        emailVerified: true,
+      },
+    ],
+  }));
+  fs.writeFileSync(path.join(data, 'auth-secret'), 'f'.repeat(64));
+  fs.writeFileSync(path.join(data, 'oauth.json'), JSON.stringify({
+    yandex: { client_id: 'ya-client', client_secret: 'ya-secret' },
+    vk: { client_id: 'vk-client' },
+  }));
+  fs.writeFileSync(path.join(data, 'app-version.json'), JSON.stringify({
+    versionCode: 35,
+    versionName: '1.1.2',
+    url: 'https://anipulsetv.ru/alapi/apk',
+  }));
+  fs.writeFileSync(path.join(data, 'AniPulse-v1.1.2.apk'), Buffer.from('PK\x03\x04dummy-apk-payload'));
+  fs.writeFileSync(path.join(data, 'legal.json'), JSON.stringify({
+    operatorName: '<script>alert(1)</script>',
+    operatorAddress: '<b>addr</b>',
+    operatorInn: '123',
+    serverCountry: 'RF<img src=x>',
+    contact: 'test@example.test',
+  }));
+
+  portNum = await freePort();
+  baseUrl = `http://127.0.0.1:${portNum}`;
+  gateway = spawn(process.execPath, [path.join(root, 'server', 'gateway.js')], {
+    cwd: root,
+    env: { ...process.env, ANIPULSE_DATA_DIR: data, ANIPULSE_PORT: String(portNum), KODIK_TOKEN: 'test' },
+  });
+  await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('start timeout')), 10000);
+    gateway.stdout.on('data', (value) => {
+      if (String(value).includes('AniPulse gateway')) { clearTimeout(timeout); resolve(); }
+    });
+    gateway.once('error', reject);
+  });
+});
+
+after(() => {
+  if (gateway && !gateway.killed) gateway.kill();
+  fs.rmSync(data, { recursive: true, force: true });
+});
+
+test('pre-ATO: unverified user cannot create OAuth link code and reset clears pre-linked socials', async () => {
+  const loginRes = await reqJson('/alapi/auth/login', {
+    method: 'POST',
+    body: { login: 'Unverified', password: PASS },
+  });
+  assert.equal(loginRes.status, 200);
+  // Успешный вход прозрачно обновляет legacy-хеш до scrypt2$
+  assert.match(readUsers().users.find(u => u.id === 1).pass, /^scrypt2\$32768\$8\$1\$/);
+
+  const linkRes = await reqJson('/alapi/auth/link-code', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${loginRes.json.token}` },
+  });
+  assert.equal(linkRes.status, 403);
+
+  const resetRes = await reqJson('/alapi/auth/reset', {
+    method: 'POST',
+    body: { email: 'unverified@example.test', code: '123456', password: 'New-Audit-Pass-2026' }, // gitleaks:allow — тестовая фикстура
+  });
+  assert.equal(resetRes.status, 200);
+  const updated = readUsers().users.find(u => u.id === 1);
+  assert.equal(updated.emailVerified, true);
+  assert.deepEqual(updated.linked, {});
+});
+
+test('OAuth state validation and web Login CSRF binding cookie', async () => {
+  const badState = await reqJson('/alapi/auth/yandex?state=https://evil.example');
+  assert.equal(badState.status, 400);
+
+  const initYa = await reqJson('/alapi/auth/yandex?state=web');
+  assert.equal(initYa.status, 302);
+  const yaLocation = new URL(initYa.headers.get('location'));
+  const nonce = yaLocation.searchParams.get('state');
+  const setCookieYa = initYa.headers.getSetCookie ? initYa.headers.getSetCookie().join('; ') : (initYa.headers.get('set-cookie') || '');
+  assert.match(setCookieYa, /oauth_bind=/);
+  assert.match(setCookieYa, /HttpOnly/);
+
+  // Колбэк без binding-куки должен быть отклонён и сбросить cookie
+  const cbNoCookie = await reqJson(`/alapi/auth/yandex/callback?code=fake&state=${encodeURIComponent(nonce)}`);
+  assert.equal(cbNoCookie.status, 400);
+  const clearYa = cbNoCookie.headers.getSetCookie ? cbNoCookie.headers.getSetCookie().join('; ') : (cbNoCookie.headers.get('set-cookie') || '');
+  assert.match(clearYa, /Max-Age=0/);
+
+  const initVk = await reqJson('/alapi/auth/vk?state=web.consent.2026-07-22');
+  assert.equal(initVk.status, 302);
+  const vkLocation = new URL(initVk.headers.get('location'));
+  const vkState = vkLocation.searchParams.get('state');
+  const cbVkNoCookie = await reqJson(`/alapi/auth/vk/callback?code=fake&state=${encodeURIComponent(vkState)}`);
+  assert.equal(cbVkNoCookie.status, 400);
+});
+
+test('dual-mode HttpOnly cookie auth, CSRF Origin check, and single-session logout revocation', async () => {
+  const webLogin = await reqJson('/alapi/auth/login', {
+    method: 'POST',
+    headers: { 'x-anipulse-client': 'web' },
+    body: { login: 'Verified', password: PASS },
+  });
+  assert.equal(webLogin.status, 200);
+  assert.equal(webLogin.headers.get('x-session-cookie'), '1');
+  const setCookie = webLogin.headers.getSetCookie ? webLogin.headers.getSetCookie().join('; ') : (webLogin.headers.get('set-cookie') || '');
+  const m = setCookie.match(/anipulse_session=([^;]+)/);
+  assert.ok(m, 'session cookie must be set');
+  const sessionCookie = `anipulse_session=${m[1]}`;
+
+  const meViaCookie = await reqJson('/alapi/auth/me', {
+    headers: { cookie: sessionCookie },
+  });
+  assert.equal(meViaCookie.status, 200);
+  assert.equal(meViaCookie.json.nick, 'Verified');
+
+  const csrfNoOrigin = await reqJson('/alapi/profile', {
+    method: 'POST',
+    headers: { cookie: sessionCookie },
+    body: { favoriteGenre: 'Action' },
+  });
+  assert.equal(csrfNoOrigin.status, 403);
+  assert.equal(csrfNoOrigin.json.error, 'csrf');
+
+  const csrfBadOrigin = await reqJson('/alapi/profile', {
+    method: 'POST',
+    headers: { cookie: sessionCookie, origin: 'https://evil.example' },
+    body: { favoriteGenre: 'Action' },
+  });
+  assert.equal(csrfBadOrigin.status, 403);
+
+  const csrfOk = await reqJson('/alapi/profile', {
+    method: 'POST',
+    headers: { cookie: sessionCookie, origin: 'https://anipulsetv.ru' },
+    body: { favoriteGenre: 'Action' },
+  });
+  assert.equal(csrfOk.status, 200);
+
+  // Вторая независимая сессия по Bearer-токену не должна ломаться при logout первой
+  const secondLogin = await reqJson('/alapi/auth/login', {
+    method: 'POST',
+    body: { login: 'Verified', password: PASS },
+  });
+  assert.equal(secondLogin.status, 200);
+  const bearerToken2 = secondLogin.json.token;
+
+  const logoutRes = await reqJson('/alapi/auth/logout', {
+    method: 'POST',
+    headers: { cookie: sessionCookie, origin: 'https://anipulsetv.ru' },
+  });
+  assert.equal(logoutRes.status, 200);
+
+  const meAfterLogout = await reqJson('/alapi/auth/me', {
+    headers: { cookie: sessionCookie },
+  });
+  assert.equal(meAfterLogout.status, 401);
+
+  const meSecondSession = await reqJson('/alapi/auth/me', {
+    headers: { authorization: `Bearer ${bearerToken2}` },
+  });
+  assert.equal(meSecondSession.status, 200);
+});
+
+test('POST /alapi/auth/unlink enforces password and prevents unlinking sole social method', async () => {
+  const loginVerified = await reqJson('/alapi/auth/login', {
+    method: 'POST',
+    body: { login: 'Verified', password: PASS },
+  });
+  const tokenVerified = loginVerified.json.token;
+
+  const wrongPw = await reqJson('/alapi/auth/unlink', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${tokenVerified}` },
+    body: { provider: 'vk', password: 'wrong' },
+  });
+  assert.equal(wrongPw.status, 403);
+
+  const unlinkOk = await reqJson('/alapi/auth/unlink', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${tokenVerified}` },
+    body: { provider: 'vk', password: PASS },
+  });
+  assert.equal(unlinkOk.status, 200);
+  assert.deepEqual(unlinkOk.json.linked, []);
+
+  // Создаём валидный токен напрямую для social-only аккаунтов через HMAC (тестируем API unlink)
+  const makeTestToken = (uid) => {
+    const exp = Date.now() + 3600_000;
+    const payload = `${uid}.${exp}`;
+    const sig = crypto.createHmac('sha256', 'f'.repeat(64)).update(`${payload}.0`).digest('hex');
+    return `${payload}.${sig}`;
+  };
+  const soleToken = makeTestToken(3);
+  const soleUnlink = await reqJson('/alapi/auth/unlink', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${soleToken}` },
+    body: { provider: 'vk' },
+  });
+  assert.equal(soleUnlink.status, 400);
+
+  const twoToken = makeTestToken(4);
+  const twoUnlink = await reqJson('/alapi/auth/unlink', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${twoToken}` },
+    body: { provider: 'vk' },
+  });
+  assert.equal(twoUnlink.status, 200);
+  assert.deepEqual(twoUnlink.json.linked, ['yandex']);
+});
+
+test('readBody handles aborted client connection cleanly without crashing server', async () => {
+  await new Promise((resolve, reject) => {
+    const sock = net.connect(portNum, '127.0.0.1', () => {
+      sock.write('POST /alapi/auth/login HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{"login":');
+      setTimeout(() => {
+        sock.destroy();
+        resolve();
+      }, 40);
+    });
+    sock.on('error', reject);
+  });
+  const health = await reqJson('/alapi/app-version');
+  assert.equal(health.status, 200);
+  assert.equal(health.json.versionCode, 35);
+});
+
+test('rate-limit Map isolation: proxy/analytics flood does not evict authIpHits block', async () => {
+  const attackerIp = '203.0.113.200';
+  for (let i = 0; i < 5; i++) {
+    const r = await reqJson('/alapi/auth/login', {
+      method: 'POST',
+      ip: attackerIp,
+      body: { login: 'Verified', password: 'bad-' + i },
+    });
+    assert.equal(r.status, 401);
+  }
+  const blocked = await reqJson('/alapi/auth/login', {
+    method: 'POST',
+    ip: attackerIp,
+    body: { login: 'Verified', password: 'bad-5' },
+  });
+  assert.equal(blocked.status, 429);
+
+  // Заливаем proxyIpHits через /alapi/user (>5000 уникальных IP)
+  for (let start = 0; start < 5400; start += 200) {
+    await Promise.all(
+      Array.from({ length: 200 }, (_, k) => reqJson('/alapi/user?nick=Verified', {
+        ip: `192.0.2.${(start + k) % 250}:${start + k}`,
+      })),
+    );
+  }
+
+  const stillBlocked = await reqJson('/alapi/auth/login', {
+    method: 'POST',
+    ip: attackerIp,
+    body: { login: 'Verified', password: PASS },
+  });
+  assert.equal(stillBlocked.status, 429);
+});
+
+test('BLOCKED_ANIME_IDS normalizes dot-segments and blocks kodik-find and poster', async () => {
+  const dotBypass = await reqJson('/alapi/shikimori/api/animes/../animes/1535');
+  assert.equal(dotBypass.status, 404);
+
+  const kodikFind = await reqJson('/alapi/kodik-find?shikimoriId=1535');
+  assert.equal(kodikFind.status, 404);
+
+  const poster = await reqJson('/alapi/poster/1535');
+  assert.equal(poster.status, 404);
+});
+
+test('HEAD /alapi/apk returns headers without incrementing downloads', async () => {
+  const headRes = await reqJson('/alapi/apk', { method: 'HEAD' });
+  assert.equal(headRes.status, 200);
+  assert.equal(headRes.text, '');
+  assert.match(headRes.headers.get('content-disposition') || '', /AniPulse-v1\.1\.2\.apk/);
+  assert.equal(fs.existsSync(path.join(data, 'analytics.json')), false);
+
+  const getRes = await reqJson('/alapi/apk', { method: 'GET' });
+  assert.equal(getRes.status, 200);
+  assert.ok(getRes.text.includes('dummy-apk-payload'));
+  const analytics = JSON.parse(fs.readFileSync(path.join(data, 'analytics.json'), 'utf8'));
+  assert.equal(analytics.totalDownloads, 1);
+});
+
+test('legal HTML escaping, /for-right-holders 308 redirect, and assetlinks cache header', async () => {
+  const privacy = await reqJson('/privacy');
+  assert.equal(privacy.status, 200);
+  assert.equal(privacy.text.includes('<script>alert(1)</script>'), false);
+  assert.equal(privacy.text.includes('&lt;script&gt;alert(1)&lt;/script&gt;'), true);
+
+  const terms = await reqJson('/terms');
+  assert.equal(terms.status, 200);
+  assert.match(terms.text, /Android TV/);
+  assert.match(terms.text, /CloudTips/);
+
+  const redir = await reqJson('/for-right-holders');
+  assert.equal(redir.status, 308);
+  assert.equal(redir.headers.get('location'), '/rightholders');
+
+  const assetlinks = await reqJson('/.well-known/assetlinks.json');
+  assert.equal(assetlinks.status, 200);
+  assert.equal(assetlinks.headers.get('cache-control'), 'public, max-age=3600');
+});
+
+test('backup.js excludes secrets and symlinks and supports AES-256-GCM encryption', async () => {
+  const bData = fs.mkdtempSync(path.join(os.tmpdir(), 'anipulse-backup-data-'));
+  const bOut = fs.mkdtempSync(path.join(os.tmpdir(), 'anipulse-backup-out-'));
+  try {
+    fs.writeFileSync(path.join(bData, 'users.json'), '{"users":[1]}');
+    fs.writeFileSync(path.join(bData, 'sync.json'), '{"users":{}}');
+    for (const secretFile of EXCLUDED_FILES) {
+      fs.writeFileSync(path.join(bData, secretFile), `secret-${secretFile}`);
+    }
+    try {
+      fs.symlinkSync(path.join(bData, 'auth-secret'), path.join(bData, 'symlink-leak.json'));
+    } catch (_) {
+      // На Windows без прав разработчика создание symlink может быть запрещено
+    }
+
+    const plainArchive = await createBackup({ dataDir: bData, backupDir: bOut, keyFile: null });
+    assert.ok(plainArchive.endsWith('.json.gz'));
+    const bundle = JSON.parse(zlib.gunzipSync(fs.readFileSync(plainArchive)).toString('utf8'));
+    assert.equal(bundle['users.json'], '{"users":[1]}');
+    assert.equal(bundle['sync.json'], '{"users":{}}');
+    for (const secretFile of EXCLUDED_FILES) {
+      assert.equal(Object.hasOwn(bundle, secretFile), false, secretFile);
+    }
+    assert.equal(Object.hasOwn(bundle, 'symlink-leak.json'), false);
+
+    const key = crypto.randomBytes(32);
+    const keyFile = path.join(bOut, 'backup.key');
+    fs.writeFileSync(keyFile, key);
+    const encArchive = await createBackup({ dataDir: bData, backupDir: bOut, keyFile });
+    assert.ok(encArchive.endsWith('.json.gz.enc'));
+    const raw = fs.readFileSync(encArchive);
+    const iv = raw.subarray(0, 12);
+    const authTag = raw.subarray(12, 28);
+    const ciphertext = raw.subarray(28);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(authTag);
+    const decryptedGz = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    const decryptedBundle = JSON.parse(zlib.gunzipSync(decryptedGz).toString('utf8'));
+    assert.equal(decryptedBundle['users.json'], '{"users":[1]}');
+    for (const secretFile of EXCLUDED_FILES) {
+      assert.equal(Object.hasOwn(decryptedBundle, secretFile), false, secretFile);
+    }
+  } finally {
+    fs.rmSync(bData, { recursive: true, force: true });
+    fs.rmSync(bOut, { recursive: true, force: true });
+  }
+});

@@ -2,7 +2,9 @@ package com.anipulse.app.ui.profile
 
 import com.anipulse.app.ui.common.tvFocusHighlight
 
+import android.view.WindowManager
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -51,6 +53,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -64,6 +67,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -74,14 +78,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import com.anipulse.app.ui.common.AVATAR_PRESETS
 import com.anipulse.app.ui.common.Avatar
 import kotlinx.coroutines.launch
@@ -90,9 +98,19 @@ import kotlinx.coroutines.launch
 fun ProfileScreen(
     isDarkTheme: Boolean = true,
     onThemeToggle: () -> Unit = {},
+    requestedRankings: Boolean? = null,
+    onConsumeRequestedRankings: () -> Unit = {},
     viewModel: ProfileViewModel = androidx.hilt.navigation.compose.hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
+    var showAchievementsFirst by remember { mutableStateOf(false) }
+    LaunchedEffect(requestedRankings) {
+        requestedRankings?.let {
+            showAchievementsFirst = it
+            viewModel.toggleLeaderboard(true, period = "week")
+            onConsumeRequestedRankings()
+        }
+    }
 
     val authContext = androidx.compose.ui.platform.LocalContext.current
     androidx.compose.runtime.DisposableEffect(authContext) {
@@ -128,6 +146,8 @@ fun ProfileScreen(
         isDarkTheme = isDarkTheme,
         onThemeToggle = onThemeToggle,
         viewModel = viewModel,
+        showAchievementsFirst = showAchievementsFirst,
+        onRankingsDismissed = { showAchievementsFirst = false },
     )
 }
 
@@ -137,12 +157,17 @@ private fun ProfileRedesign(
     isDarkTheme: Boolean,
     onThemeToggle: () -> Unit,
     viewModel: ProfileViewModel,
+    showAchievementsFirst: Boolean,
+    onRankingsDismissed: () -> Unit,
 ) {
     var authMode by remember { mutableStateOf<String?>(null) }
     var playerExpanded by remember { mutableStateOf(false) }
     var profileDialog by remember { mutableStateOf<String?>(null) }
     var bugReportOpen by remember { mutableStateOf(false) }
     var deleteAccountConfirm by remember { mutableStateOf(false) }
+    var deletePassword by remember { mutableStateOf("") }
+    var unlinkProvider by remember { mutableStateOf<String?>(null) }
+    var unlinkPassword by remember { mutableStateOf("") }
     var avatarDialog by remember { mutableStateOf(false) }
     var cropBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var selectedLeaderboardNick by remember { mutableStateOf<String?>(null) }
@@ -180,6 +205,7 @@ private fun ProfileRedesign(
             onRegister = viewModel::register,
             onForgot = viewModel::forgotPassword,
             onReset = viewModel::resetPassword,
+            onOAuthStart = viewModel::markOAuthStarted,
         )
     }
     LaunchedEffect(state.nick) { if (state.nick != null) authMode = null }
@@ -235,7 +261,12 @@ private fun ProfileRedesign(
                         modifier = Modifier.fillMaxWidth().height(46.dp),
                         shape = RoundedCornerShape(12.dp),
                     ) { Text("Выйти на всех устройствах") }
-                    TextButton(onClick = { profileDialog = null; deleteAccountConfirm = true }) {
+                    TextButton(onClick = {
+                        profileDialog = null
+                        deletePassword = ""
+                        viewModel.clearAuthError()
+                        deleteAccountConfirm = true
+                    }) {
                         Text("Удалить аккаунт и данные", color = MaterialTheme.colorScheme.error)
                     }
                     TextButton(onClick = { profileDialog = null }) { Text("Отмена") }
@@ -254,16 +285,116 @@ private fun ProfileRedesign(
         )
     }
     if (deleteAccountConfirm) {
+        val requiresPassword = !(state.email.orEmpty().endsWith("@social.anipulse", ignoreCase = true))
         AlertDialog(
-            onDismissRequest = { deleteAccountConfirm = false },
-            title = { Text("Удалить аккаунт?") },
-            text = { Text("Будут удалены профиль, аватар, сообщения, комментарии, оценки и связи с друзьями. Это действие нельзя отменить.") },
-            confirmButton = {
-                TextButton(onClick = { viewModel.deleteAccount(); deleteAccountConfirm = false }) {
-                    Text("Удалить навсегда", color = MaterialTheme.colorScheme.error)
+            onDismissRequest = {
+                if (!state.authBusy) {
+                    deleteAccountConfirm = false
+                    deletePassword = ""
+                    viewModel.clearAuthError()
                 }
             },
-            dismissButton = { TextButton(onClick = { deleteAccountConfirm = false }) { Text("Отмена") } },
+            title = { Text("Удалить аккаунт?") },
+            text = {
+                SecureDialogWindow()
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Будут удалены профиль, аватар, сообщения, комментарии, оценки и связи с друзьями. Это действие нельзя отменить.")
+                    if (requiresPassword) {
+                        OutlinedTextField(
+                            value = deletePassword,
+                            onValueChange = { deletePassword = it },
+                            label = { Text("Пароль аккаунта") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    state.authError?.let { err ->
+                        Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !state.authBusy && (!requiresPassword || deletePassword.isNotBlank()),
+                    onClick = {
+                        viewModel.deleteAccount(deletePassword.takeIf { requiresPassword }) {
+                            deleteAccountConfirm = false
+                            deletePassword = ""
+                        }
+                    },
+                ) {
+                    Text(if (state.authBusy) "Удаление…" else "Удалить навсегда", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !state.authBusy,
+                    onClick = {
+                        deleteAccountConfirm = false
+                        deletePassword = ""
+                        viewModel.clearAuthError()
+                    },
+                ) { Text("Отмена") }
+            },
+        )
+    }
+    unlinkProvider?.let { provider ->
+        val label = if (provider == "yandex") "Яндекс" else "VK"
+        val requiresPassword = !(state.email.orEmpty().endsWith("@social.anipulse", ignoreCase = true))
+        AlertDialog(
+            onDismissRequest = {
+                if (!state.authBusy) {
+                    unlinkProvider = null
+                    unlinkPassword = ""
+                    viewModel.clearAuthError()
+                }
+            },
+            title = { Text("Отвязать $label?") },
+            text = {
+                SecureDialogWindow()
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Вход через $label для этого аккаунта будет отключён.")
+                    if (requiresPassword) {
+                        OutlinedTextField(
+                            value = unlinkPassword,
+                            onValueChange = { unlinkPassword = it },
+                            label = { Text("Пароль аккаунта") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    state.authError?.let { err ->
+                        Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !state.authBusy && (!requiresPassword || unlinkPassword.isNotBlank()),
+                    onClick = {
+                        viewModel.unlinkOAuth(provider, unlinkPassword.takeIf { requiresPassword }) {
+                            unlinkProvider = null
+                            unlinkPassword = ""
+                        }
+                    },
+                ) {
+                    Text(if (state.authBusy) "Отвязка…" else "Отвязать", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !state.authBusy,
+                    onClick = {
+                        unlinkProvider = null
+                        unlinkPassword = ""
+                        viewModel.clearAuthError()
+                    },
+                ) { Text("Отмена") }
+            },
         )
     }
     profileDialog?.takeIf { it != "account" }?.let { dialog ->
@@ -341,6 +472,7 @@ private fun ProfileRedesign(
                             onValueChange = { verifyCode = it.filter(Char::isDigit).take(6) },
                             label = { Text("Код из письма") },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false),
                             modifier = Modifier.weight(1f),
                         )
                         Button(
@@ -378,65 +510,87 @@ private fun ProfileRedesign(
             }
         }
 
-        // Карточка Ранга и Таблицы лидеров
+        // Карточка Ранга, прогресс-бара и Таблицы лидеров
         Surface(
             modifier = Modifier.fillMaxWidth(),
             color = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(16.dp),
             border = BorderStroke(1.dp, Color(0xFFFF4D8D).copy(alpha = 0.35f)),
         ) {
-            Row(
+            Column(
                 Modifier.fillMaxWidth().padding(14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(state.badge, style = MaterialTheme.typography.headlineMedium)
-                    Spacer(Modifier.width(10.dp))
-                    Column {
-                        Text(
-                            text = "Ранг: ${state.levelTitle}",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        val rankText = if (state.rank > 0) {
-                            "#${state.rank} в общем топе"
-                        } else {
-                            val n = state.watchedEpisodes
-                            val mod100 = n % 100
-                            val mod10 = n % 10
-                            val epWord = when {
-                                mod100 in 11..14 -> "серий просмотрено"
-                                mod10 == 1 -> "серия просмотрена"
-                                mod10 in 2..4 -> "серии просмотрены"
-                                else -> "серий просмотрено"
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        com.anipulse.app.ui.common.AnimeRankIcon(level = state.level)
+                        Spacer(Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                text = "Ранг: ${state.levelTitle}",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            val rankText = if (state.rank > 0) {
+                                "#${state.rank} в общем топе"
+                            } else {
+                                val n = state.watchedEpisodes
+                                "$n ${com.anipulse.app.ui.common.pluralRu(n, "серия просмотрена", "серии просмотрены", "серий просмотрено")}"
                             }
-                            "$n $epWord"
+                            Text(
+                                text = rankText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFFFB300),
+                            )
                         }
-                        Text(
-                            text = rankText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFFFB300),
-                        )
+                    }
+                    Button(
+                        onClick = { viewModel.toggleLeaderboard(true) },
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(12.dp), borderColor = Color.White),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF4D8D)),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text("👑 Топ", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                     }
                 }
-                Button(
-                    onClick = { viewModel.toggleLeaderboard(true) },
-                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(12.dp), borderColor = Color.White),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF4D8D)),
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                ) {
-                    Text("👑 Топ", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                }
+                com.anipulse.app.ui.common.RankProgressBar(
+                    episodesWatched = state.rankedEpisodes ?: state.watchedEpisodes,
+                    currentLevelMin = state.currentLevelMin,
+                    nextTarget = state.nextTarget,
+                    streakDays = state.streakDays,
+                    bestStreakDays = state.bestStreakDays,
+                )
             }
         }
+
+        // Витрина достижений (редкости + прогресс-бары)
+        com.anipulse.app.ui.common.AchievementsShowcaseCard(
+            achievements = state.achievements,
+            unlockedCount = state.achievementsUnlocked,
+            totalCount = state.achievementsTotal,
+            compact = true,
+            subtitle = if (state.nick != null) {
+                "Награды за просмотры, серию дней, коллекцию и активность"
+            } else {
+                "Войдите в аккаунт, чтобы открыть все 16 достижений и сохранить стрик"
+            },
+        )
 
         if (state.showLeaderboardDialog) {
             LeaderboardDialog(
                 state = state,
-                onDismiss = { viewModel.toggleLeaderboard(false) },
+                showAchievementsFirst = showAchievementsFirst,
+                onDismiss = {
+                    viewModel.toggleLeaderboard(false)
+                    onRankingsDismissed()
+                },
+                onPeriodChange = { viewModel.setLeaderboardPeriod(it) },
                 onUserClick = { nick -> selectedLeaderboardNick = nick },
             )
         }
@@ -464,19 +618,19 @@ private fun ProfileRedesign(
                     Text("✈", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Telegram сообщество AniPulse",
+                        text = "Сообщества AniPulse",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
                 Text(
-                    text = "Анонсы серий, обсуждения аниме, общение и связь с создателями:",
+                    text = "Анонсы серий, аниме-моменты, опросы по озвучкам и связь с создателями:",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Button(
-                    onClick = { openUrl(context, "https://t.me/anipulsetv") },
+                    onClick = { openUrl(context, "https://t.me/Anipulsetv") },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(44.dp)
@@ -484,7 +638,38 @@ private fun ProfileRedesign(
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0288D1)),
                     shape = RoundedCornerShape(12.dp),
                 ) {
-                    Text("Вступить в Telegram группу", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    CommunityIcon(com.anipulse.app.R.drawable.approved_telegram)
+                    Text("Telegram канал и чат", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = { openUrl(context, "https://vk.ru/anipulsetv_ru") },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .tvFocusHighlight(RoundedCornerShape(12.dp), borderColor = Color.White),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2787F5)),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        CommunityIcon(com.anipulse.app.R.drawable.approved_vk)
+                        Text("ВКонтакте", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    }
+                    if (!isTv) {
+                        Button(
+                            onClick = { openUrl(context, "https://www.youtube.com/@AniPulseTvRu") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(40.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD9304F)),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            CommunityIcon(com.anipulse.app.R.drawable.approved_youtube)
+                            Text("YouTube", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
         }
@@ -570,10 +755,18 @@ private fun ProfileRedesign(
                     }
                 }
                 if ("yandex" !in state.linked) ReferenceRow(Icons.Outlined.Person, "Привязать Яндекс", onClick = {
-                    viewModel.createOAuthLinkCode { openOAuth(context, "yandex", it) }
+                    viewModel.createOAuthLinkCode { openOAuth(context, "yandex", it, onStart = viewModel::markOAuthStarted) }
+                }) else ReferenceRow(Icons.Outlined.Person, "Отвязать Яндекс", onClick = {
+                    unlinkPassword = ""
+                    viewModel.clearAuthError()
+                    unlinkProvider = "yandex"
                 })
                 if ("vk" !in state.linked) ReferenceRow(Icons.Outlined.Person, "Привязать VK", onClick = {
-                    viewModel.createOAuthLinkCode { openOAuth(context, "vk", it) }
+                    viewModel.createOAuthLinkCode { openOAuth(context, "vk", it, onStart = viewModel::markOAuthStarted) }
+                }) else ReferenceRow(Icons.Outlined.Person, "Отвязать VK", onClick = {
+                    unlinkPassword = ""
+                    viewModel.clearAuthError()
+                    unlinkProvider = "vk"
                 })
             }
             ReferenceRow(Icons.Outlined.Security, "Конфиденциальность", onClick = {
@@ -599,11 +792,11 @@ private fun ProfileRedesign(
         }
         ReferenceGroup {
             if (com.anipulse.app.store.StoreReviewHelper.showRateInStoreAction) {
-                ReferenceRow(
-                    Icons.Outlined.StarOutline,
-                    "Оценить в RuStore",
-                    onClick = { com.anipulse.app.ui.common.openExternalUrl(context, com.anipulse.app.store.StoreReviewHelper.storeListingUrl) },
-                )
+                TextButton(onClick = { com.anipulse.app.ui.common.openExternalUrl(context, com.anipulse.app.store.StoreReviewHelper.storeListingUrl) },
+                    modifier = Modifier.fillMaxWidth().tvFocusHighlight(RoundedCornerShape(8.dp))) {
+                    CommunityIcon(com.anipulse.app.R.drawable.approved_rustore, tint = Color.Unspecified)
+                    Text("Оценить в RuStore")
+                }
             }
             ReferenceRow(Icons.Outlined.Info, "Версия приложения", com.anipulse.app.BuildConfig.VERSION_NAME)
         }
@@ -868,6 +1061,7 @@ private fun openOAuth(
     provider: String,
     linkCode: String?,
     legalAccepted: Boolean = false,
+    onStart: () -> Unit = {},
 ) {
     val state = when {
         linkCode != null -> "link.$linkCode"
@@ -878,9 +1072,18 @@ private fun openOAuth(
         com.anipulse.app.data.Api.GATEWAY + "auth/$provider" + if (state.isNotEmpty()) "?state=" + android.net.Uri.encode(state) else ""
     )
     runCatching {
+        onStart()
         ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri))
     }.onFailure {
         android.widget.Toast.makeText(ctx, "Не найден браузер для входа", android.widget.Toast.LENGTH_SHORT).show()
+    }
+}
+
+@Composable
+private fun SecureDialogWindow() {
+    val view = LocalView.current
+    SideEffect {
+        (view.parent as? DialogWindowProvider)?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
 }
 
@@ -1078,6 +1281,7 @@ private fun AuthDialog(
     onRegister: (String, String, String, String) -> Unit,
     onForgot: (String) -> Unit,
     onReset: (String, String, String) -> Unit,
+    onOAuthStart: () -> Unit,
 ) {
     var nick by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
@@ -1096,6 +1300,7 @@ private fun AuthDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        SecureDialogWindow()
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background.copy(alpha = 0.95f))) {
             Text(
                 "‹",
@@ -1124,10 +1329,19 @@ private fun AuthDialog(
                     OutlinedTextField(value = email, onValueChange = { email = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Почта аккаунта") }, singleLine = true, enabled = !resetCodeSent, shape = RoundedCornerShape(12.dp))
                     if (resetCodeSent) {
                         Text("Код отправлен на почту (проверьте и папку «Спам»).", style = MaterialTheme.typography.bodySmall)
-                        OutlinedTextField(value = code, onValueChange = { code = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Код из письма") }, singleLine = true, shape = RoundedCornerShape(12.dp))
+                        OutlinedTextField(
+                            value = code,
+                            onValueChange = { code = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Код из письма") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false),
+                            shape = RoundedCornerShape(12.dp),
+                        )
                         OutlinedTextField(
                             value = pw, onValueChange = { pw = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Новый пароль") }, singleLine = true, shape = RoundedCornerShape(12.dp),
                             visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                         )
                     }
                 } else if (isRegister) {
@@ -1140,12 +1354,14 @@ private fun AuthDialog(
                     OutlinedTextField(
                         value = pw, onValueChange = { pw = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Пароль") }, singleLine = true, shape = RoundedCornerShape(12.dp),
                         visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                     )
                 }
                 if (isRegister) {
                     OutlinedTextField(
                         value = pw2, onValueChange = { pw2 = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Подтверждение пароля") }, singleLine = true, shape = RoundedCornerShape(12.dp),
                         visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                     )
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         androidx.compose.material3.Checkbox(
@@ -1230,12 +1446,12 @@ private fun AuthDialog(
                         val socialEnabled = acceptedTerms && privacyConsent
                         SocialButton(
                             Modifier.weight(1f).clickable(enabled = socialEnabled) {
-                                openOAuth(context, "yandex", null, legalAccepted = acceptedTerms && privacyConsent)
+                                openOAuth(context, "yandex", null, legalAccepted = acceptedTerms && privacyConsent, onStart = onOAuthStart)
                             }, "Яндекс", "Я", Color(0xFFFC3F1D)
                         )
                         SocialButton(
                             Modifier.weight(1f).clickable(enabled = socialEnabled) {
-                                openOAuth(context, "vk", null, legalAccepted = acceptedTerms && privacyConsent)
+                                openOAuth(context, "vk", null, legalAccepted = acceptedTerms && privacyConsent, onStart = onOAuthStart)
                             }, "VK", "VK", Color(0xFF0077FF)
                         )
                     }
@@ -1331,247 +1547,85 @@ private fun SettingRow(label: String, checked: Boolean, onChange: (Boolean) -> U
 }
 
 
+@Composable
+private fun CommunityIcon(resource: Int, tint: Color = Color.White) {
+    Icon(painterResource(resource), contentDescription = null, modifier = Modifier.size(18.dp), tint = tint)
+    Spacer(Modifier.width(6.dp))
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LeaderboardDialog(
     state: ProfileState,
     onDismiss: () -> Unit,
+    onPeriodChange: (String) -> Unit = {},
     onUserClick: (String) -> Unit = {},
+    showAchievementsFirst: Boolean = false,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = Color(0xFF13131F),
-        contentColor = Color.White,
-        dragHandle = {
-            Box(
-                Modifier
-                    .padding(vertical = 10.dp)
-                    .size(width = 36.dp, height = 4.dp)
-                    .background(Color.White.copy(alpha = 0.2f), RoundedCornerShape(2.dp))
-            )
-        },
-    ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.88f)
-        ) {
-            // Header
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        text = "👑 Таблица лидеров",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Black,
-                        color = Color.White
-                    )
-                    Text(
-                        text = "Рейтинг активных зрителей сообщества",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+    val periods = listOf("week" to "За неделю", "month" to "За 30 дней", "all" to "За всё время")
+    val isWide = com.anipulse.app.ui.common.rememberAdaptiveLayout().widthClass != com.anipulse.app.ui.common.WidthClass.COMPACT
+    var showAchievements by remember(showAchievementsFirst) { mutableStateOf(showAchievementsFirst) }
+    val period = periods.find { it.first == state.leaderboardPeriod }?.second.orEmpty()
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, sheetMaxWidth = if (isWide) 960.dp else 640.dp,
+        containerColor = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
+        Column(Modifier.fillMaxWidth().fillMaxHeight(.9f).padding(horizontal = 12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { showAchievements = false }, modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp))) {
+                    Text("Рейтинг зрителей", color = if (!showAchievements) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                 }
-                Surface(
-                    shape = CircleShape,
-                    color = Color(0xFF1E1E2E),
-                    modifier = Modifier.size(32.dp).tvFocusHighlight(CircleShape).clip(CircleShape).clickable { onDismiss() }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text("✕", color = Color.White.copy(alpha = 0.7f), fontWeight = FontWeight.Bold)
-                    }
+                TextButton(onClick = { showAchievements = true }, modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp))) {
+                    Text("Достижения", color = if (showAchievements) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                 }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = onDismiss, modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp))) { Text("✕") }
             }
-
-            Spacer(Modifier.height(8.dp))
-
-            // Main Content
-            Box(Modifier.weight(1f)) {
-                if (state.leaderboardBusy) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = Color(0xFFFF4D8D))
+            if (showAchievements) {
+                LazyColumn(Modifier.fillMaxSize()) {
+                    item {
+                        com.anipulse.app.ui.common.AchievementsShowcaseCard(achievements = state.achievements,
+                            unlockedCount = state.achievementsUnlocked, totalCount = state.achievementsTotal)
                     }
-                } else if (state.leaderboard.isEmpty()) {
-                    Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("👑", style = MaterialTheme.typography.displayMedium)
-                            Spacer(Modifier.height(12.dp))
-                            Text(
-                                "Пока нет активных зрителей",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                "Смотрите аниме, синхронизируйте просмотры и займите 1-е место в топе!",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
+                }
+            } else {
+                Text("Рейтинг зрителей", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                Text("Порядок по числу просмотренных серий", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    periods.forEach { (id, label) ->
+                        val shape = RoundedCornerShape(8.dp)
+                        val selected = state.leaderboardPeriod == id
+                        Surface(Modifier.weight(1f).tvFocusHighlight(shape).clip(shape).clickable { onPeriodChange(id) },
+                            shape = shape, color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface) {
+                            Text(label, Modifier.padding(vertical = 12.dp), textAlign = TextAlign.Center,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
                         }
                     }
-                } else {
-                    val top1 = state.leaderboard.getOrNull(0)
-                    val top2 = state.leaderboard.getOrNull(1)
-                    val top3 = state.leaderboard.getOrNull(2)
-                    val rest = if (state.leaderboard.size > 3) state.leaderboard.drop(3) else emptyList()
-
-                    LazyColumn(
-                        Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        // Top-3 Podium Card
-                        if (top1 != null) {
+                }
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        if (!isWide) item { LeaderboardPersonal(state, period) { showAchievements = true } }
+                        if (state.leaderboardBusy) {
+                            item { CircularProgressIndicator(Modifier.padding(12.dp)) }
+                        } else {
+                            if (state.leaderboard.isEmpty()) item {
+                                Text("За выбранный период пока нет просмотров.", Modifier.padding(vertical = 12.dp))
+                            }
                             item {
-                                PodiumSection(top1, top2, top3, state.userId, onUserClick)
-                                Spacer(Modifier.height(6.dp))
+                                RankingColumns("Место", "Зритель", "Серии", "Часы", "Тайтлы")
                             }
-                        }
-
-                        // Remaining Ranks (#4+)
-                        if (rest.isNotEmpty()) {
-                            item {
-                                Text(
-                                    "Общий рейтинг",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 4.dp)
-                                )
-                            }
-                            items(rest, key = { "${it.rank}_${it.userId}_${it.nick}" }) { entry ->
-                                LeaderboardRow(
-                                    entry = entry,
-                                    isMe = state.userId > 0 && entry.userId == state.userId,
-                                    onClick = { onUserClick(entry.nick) },
-                                )
-                            }
-                        }
-
-                        // Легенда 6 рангов (как на сайте /leaderboard)
-                        item {
-                            Spacer(Modifier.height(6.dp))
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                color = Color(0xFF181829),
-                                shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
-                            ) {
-                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(
-                                        "Шкала рангов сообщества",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White,
-                                    )
-                                    val ranks = listOf(
-                                        "🌱 Новичок" to "0+ серий",
-                                        "🍿 Любитель" to "10+ серий",
-                                        "🔥 Анимешник" to "50+ серий",
-                                        "⭐ Отаку" to "150+ серий",
-                                        "👑 Сенсей" to "300+ серий",
-                                        "⚡💎 Легенда" to "500+ серий",
-                                    )
-                                    ranks.chunked(2).forEach { pair ->
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            pair.forEach { (name, req) ->
-                                                Surface(
-                                                    modifier = Modifier.weight(1f),
-                                                    color = Color.White.copy(alpha = 0.04f),
-                                                    shape = RoundedCornerShape(10.dp),
-                                                ) {
-                                                    Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                                                        Text(name, style = MaterialTheme.typography.labelMedium, color = Color.White, fontWeight = FontWeight.SemiBold)
-                                                        Text(req, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
+                            items(state.leaderboard, key = { "${it.rank}_${it.userId}" }) { entry ->
+                                val shape = RoundedCornerShape(8.dp)
+                                Surface(Modifier.fillMaxWidth().tvFocusHighlight(shape).clip(shape).clickable { onUserClick(entry.nick) },
+                                    shape = shape, color = if (entry.rank == 1) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface) {
+                                    RankingColumns(entry.rank.toString(), entry.nick, entry.episodesWatched.toString(),
+                                        entry.watchHours.toString(), entry.completedTitles.toString(), entry, entry.userId == state.userId)
                                 }
                             }
+                            item { LeaderboardRankScale() }
                         }
                     }
-                }
-            }
-
-            // Pinned Bottom Bar: "Ваш статус"
-            if (state.nick != null) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = Color(0xFF1B182B),
-                    border = BorderStroke(1.dp, Color(0xFFFF4D8D).copy(alpha = 0.4f)),
-                    shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
-                ) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = Color(0xFFFF4D8D).copy(alpha = 0.2f),
-                                modifier = Modifier.padding(end = 10.dp)
-                            ) {
-                                val rankText = if (state.rank > 0) "#${state.rank}" else "-"
-                                Text(
-                                    rankText,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Black,
-                                    color = Color(0xFFFF4D8D)
-                                )
-                            }
-                            Column {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        state.nick ?: "Вы",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White
-                                    )
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(
-                                        "• ${state.levelTitle} ${state.badge}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Color.White.copy(alpha = 0.8f)
-                                    )
-                                }
-                                Text(
-                                    "Ваш текущий результат в рейтинге",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(
-                                "${state.watchedEpisodes} эп.",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Black,
-                                color = Color(0xFFFF4D8D)
-                            )
-                            val hours = String.format(java.util.Locale.US, "%.1f ч", state.watchTimeMs / 3600000.0)
-                            Text(
-                                hours,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
+                    if (isWide) Column(Modifier.width(220.dp)) { LeaderboardPersonal(state, period) { showAchievements = true } }
                 }
             }
         }
@@ -1579,260 +1633,65 @@ fun LeaderboardDialog(
 }
 
 @Composable
-private fun PodiumSection(
-    top1: com.anipulse.app.data.LeaderboardEntry,
-    top2: com.anipulse.app.data.LeaderboardEntry?,
-    top3: com.anipulse.app.data.LeaderboardEntry?,
-    currentUserId: Long,
-    onUserClick: (String) -> Unit = {},
-) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = Color(0xFF181829),
-        shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
-    ) {
-        Column(
-            Modifier.padding(14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                "ТОП-3 ЗРИТЕЛЯ",
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Black,
-                color = Color(0xFFFFB300),
-                modifier = Modifier.padding(bottom = 12.dp)
-            )
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.Bottom
-            ) {
-                // 2nd Place (Silver)
-                if (top2 != null) {
-                    PodiumColumn(
-                        entry = top2,
-                        place = 2,
-                        placeIcon = "🥈",
-                        accentColor = Color(0xFFC0C0C0),
-                        podiumHeight = 90.dp,
-                        modifier = Modifier.weight(1f),
-                        isMe = currentUserId > 0 && top2.userId == currentUserId,
-                        onClick = { onUserClick(top2.nick) },
-                    )
-                } else {
-                    Spacer(Modifier.weight(1f))
-                }
-
-                // 1st Place (Gold)
-                PodiumColumn(
-                    entry = top1,
-                    place = 1,
-                    placeIcon = "👑",
-                    accentColor = Color(0xFFFFD700),
-                    podiumHeight = 115.dp,
-                    modifier = Modifier.weight(1.15f),
-                    isMe = currentUserId > 0 && top1.userId == currentUserId,
-                    onClick = { onUserClick(top1.nick) },
-                )
-
-                // 3rd Place (Bronze)
-                if (top3 != null) {
-                    PodiumColumn(
-                        entry = top3,
-                        place = 3,
-                        placeIcon = "🥉",
-                        accentColor = Color(0xFFCD7F32),
-                        podiumHeight = 75.dp,
-                        modifier = Modifier.weight(1f),
-                        isMe = currentUserId > 0 && top3.userId == currentUserId,
-                        onClick = { onUserClick(top3.nick) },
-                    )
-                } else {
-                    Spacer(Modifier.weight(1f))
-                }
+private fun RankingColumns(rank: String, name: String, episodes: String, hours: String, completed: String,
+    entry: com.anipulse.app.data.LeaderboardEntry? = null, isMe: Boolean = false) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = if (entry == null) 5.dp else 9.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(rank, Modifier.width(32.dp), style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (entry != null) FontWeight.Bold else FontWeight.Normal)
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            if (entry != null) {
+                com.anipulse.app.ui.common.AnimeRankIcon(level = entry.level, boxSize = 26.dp, iconSize = 21.dp)
             }
-        }
-    }
-}
-
-@Composable
-private fun PodiumColumn(
-    entry: com.anipulse.app.data.LeaderboardEntry,
-    place: Int,
-    placeIcon: String,
-    accentColor: Color,
-    podiumHeight: androidx.compose.ui.unit.Dp,
-    modifier: Modifier = Modifier,
-    isMe: Boolean = false,
-    onClick: () -> Unit = {},
-) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        // Icon above avatar (Crown / Medal)
-        Text(placeIcon, style = if (place == 1) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium)
-        Spacer(Modifier.height(2.dp))
-
-        // Avatar with colored border
-        Box(
-            Modifier
-                .size(if (place == 1) 48.dp else 40.dp)
-                .background(accentColor.copy(alpha = 0.2f), CircleShape)
-                .border(2.dp, accentColor, CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Avatar(
-                entry.avatar,
-                size = if (place == 1) 44.dp else 36.dp,
-                nick = entry.nick,
-                accountId = entry.userId
-            )
-        }
-
-        Spacer(Modifier.height(6.dp))
-
-        // Nickname
-        Text(
-            text = entry.nick,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Bold,
-            color = if (isMe) Color(0xFFFF4D8D) else Color.White,
-            maxLines = 1,
-            textAlign = TextAlign.Center
-        )
-
-        // Episodes
-        Text(
-            text = "${entry.episodesWatched} эп.",
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Black,
-            color = accentColor
-        )
-
-        Spacer(Modifier.height(6.dp))
-
-        // Podium Block
-        Surface(
-            modifier = Modifier.fillMaxWidth().height(podiumHeight),
-            color = accentColor.copy(alpha = 0.15f),
-            shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
-            border = BorderStroke(1.dp, accentColor.copy(alpha = 0.4f))
-        ) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "#$place",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Black,
-                        color = accentColor
-                    )
-                    Text(
-                        text = entry.levelTitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.7f)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LeaderboardRow(
-    entry: com.anipulse.app.data.LeaderboardEntry,
-    isMe: Boolean,
-    onClick: () -> Unit = {},
-) {
-    Surface(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick),
-        color = if (isMe) Color(0xFF2A1F3D) else Color(0xFF1A1A2B),
-        shape = RoundedCornerShape(14.dp),
-        border = if (isMe) BorderStroke(1.dp, Color(0xFFFF4D8D).copy(alpha = 0.6f))
-                 else BorderStroke(1.dp, Color.White.copy(alpha = 0.05f))
-    ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Rank Pill
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = if (isMe) Color(0xFFFF4D8D).copy(alpha = 0.2f) else Color.White.copy(alpha = 0.06f),
-                modifier = Modifier.width(36.dp).height(28.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        "#${entry.rank}",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = if (isMe) Color(0xFFFF4D8D) else Color.White.copy(alpha = 0.7f)
-                    )
-                }
-            }
-
-            Spacer(Modifier.width(10.dp))
-
-            // Avatar
-            Avatar(
-                entry.avatar,
-                size = 38.dp,
-                nick = entry.nick,
-                accountId = entry.userId
-            )
-
-            Spacer(Modifier.width(12.dp))
-
-            // Nick + Level
             Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        entry.nick,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 1
-                    )
-                    if (isMe) {
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            "(Вы)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFFF4D8D),
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-                Text(
-                    "${entry.levelTitle} ${entry.badge}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            // Episodes and hours
-            Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    "${entry.episodesWatched} эп.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Black,
-                    color = if (isMe) Color(0xFFFF4D8D) else Color(0xFFFF6B9D)
-                )
-                Text(
-                    "${entry.watchHours} ч",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Text(if (isMe) "$name · Вы" else name, style = MaterialTheme.typography.labelMedium)
+                if (entry != null) Text(entry.levelTitle + if (entry.streakDays >= 2) " · ${entry.streakDays} дн. подряд" else "",
+                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+        listOf(episodes, hours, completed).forEach {
+            Text(it, Modifier.width(40.dp), textAlign = TextAlign.End, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+@Composable
+private fun LeaderboardPersonal(state: ProfileState, period: String, onAchievements: () -> Unit) {
+    Surface(Modifier.fillMaxWidth().padding(bottom = 5.dp), color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Ваш результат", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            val personal = state.leaderboardMyRank
+            if (personal != null && !state.leaderboardBusy) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    com.anipulse.app.ui.common.AnimeRankIcon(level = personal.level, boxSize = 38.dp, iconSize = 34.dp)
+                    Column {
+                        Text(if (personal.rank > 0) "${personal.rank}-е место" else "Без места", style = MaterialTheme.typography.titleLarge)
+                        Text(period, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                Text("${personal.episodesWatched} серий · ${personal.watchHours} ч · ${personal.completedTitles} завершено",
+                    style = MaterialTheme.typography.labelSmall)
+            }
+            if (state.achievementsTotal > 0) {
+                Text("${state.achievementsUnlocked} из ${state.achievementsTotal} достижений", style = MaterialTheme.typography.labelSmall)
+                LinearProgressIndicator(progress = { (state.achievementsUnlocked.toFloat() / state.achievementsTotal).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth())
+            }
+            TextButton(onClick = onAchievements, modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp))) { Text("Мои достижения") }
+        }
+    }
+}
+
+@Composable
+private fun LeaderboardRankScale() {
+    Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text("Шкала рангов", style = MaterialTheme.typography.titleSmall)
+        listOf("Новичок" to 0, "Любитель" to 10, "Анимешник" to 50, "Отаку" to 150, "Сенсей" to 300, "Легенда" to 500)
+            .forEachIndexed { index, (name, threshold) ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    com.anipulse.app.ui.common.AnimeRankIcon(level = index + 1, boxSize = 25.dp, iconSize = 20.dp)
+                    Text("$name · $threshold+ серий", style = MaterialTheme.typography.labelSmall)
+                }
+            }
     }
 }

@@ -51,9 +51,33 @@ function isPrivateOrReservedIp(address) {
       bytes[10] === 0xff && bytes[11] === 0xff
       ? bytes.slice(12).join('.')
       : null;
+    const nat64WellKnown = bytes[0] === 0x00 && bytes[1] === 0x64 && bytes[2] === 0xff && bytes[3] === 0x9b &&
+      bytes.slice(4, 12).every(value => value === 0);
+    const nat64Local = bytes[0] === 0x00 && bytes[1] === 0x64 && bytes[2] === 0xff && bytes[3] === 0x9b &&
+      bytes[4] === 0x00 && bytes[5] === 0x01;
+    const ipv4Compatible = bytes.slice(0, 12).every(value => value === 0);
+    const ipv4Translated = bytes.slice(0, 8).every(value => value === 0) &&
+      bytes[8] === 0xff && bytes[9] === 0xff && bytes[10] === 0 && bytes[11] === 0;
+    const sixToFour = bytes[0] === 0x20 && bytes[1] === 0x02;
+    const teredo = bytes[0] === 0x20 && bytes[1] === 0x01 && bytes[2] === 0x00 && bytes[3] === 0x00;
+    const discard = bytes[0] === 0x01 && bytes[1] === 0x00 && bytes.slice(2, 8).every(value => value === 0);
+    const benchmarking = bytes[0] === 0x20 && bytes[1] === 0x01 && bytes[2] === 0x00 && bytes[3] === 0x02 &&
+      bytes[4] === 0 && bytes[5] === 0;
+    const orchidV2 = bytes[0] === 0x20 && bytes[1] === 0x01 && bytes[2] === 0x00 && (bytes[3] & 0xf0) === 0x20;
+    const siteLocalDeprecated = bytes[0] === 0xfe && (bytes[1] & 0xc0) === 0xc0;
     return (
       allZero ||
       loopback ||
+      ipv4Compatible ||
+      ipv4Translated ||
+      nat64WellKnown ||
+      nat64Local ||
+      sixToFour ||
+      teredo ||
+      discard ||
+      benchmarking ||
+      orchidV2 ||
+      siteLocalDeprecated ||
       (mappedV4 && isPrivateOrReservedIp(mappedV4)) ||
       (bytes[0] & 0xfe) === 0xfc ||
       (bytes[0] === 0xfe && (bytes[1] & 0xc0) === 0x80) ||
@@ -71,7 +95,8 @@ function assertSafeHttpsUrl(input) {
   if (url.port && url.port !== '443') throw new Error('non-standard upstream port is not allowed');
   if (url.username || url.password) throw new Error('upstream credentials in URL are not allowed');
   if (!url.hostname || url.hostname.toLowerCase() === 'localhost') throw new Error('local upstream is not allowed');
-  if (net.isIP(url.hostname) && isPrivateOrReservedIp(url.hostname)) {
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  if (net.isIP(host) && isPrivateOrReservedIp(host)) {
     throw new Error('private or reserved upstream address is not allowed');
   }
   return url;

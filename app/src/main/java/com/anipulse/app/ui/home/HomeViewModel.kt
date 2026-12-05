@@ -2,7 +2,11 @@ package com.anipulse.app.ui.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.anipulse.app.data.AchievementDto
 import com.anipulse.app.data.AnimeRepository
+import com.anipulse.app.data.AnilibriaUpdate
+import com.anipulse.app.data.LeaderboardEntry
+import com.anipulse.app.data.SettingsStore
 import com.anipulse.app.data.db.ContinueHidden
 import com.anipulse.app.data.db.ContinueHiddenDao
 import com.anipulse.app.data.db.EpisodeProgress
@@ -10,8 +14,10 @@ import com.anipulse.app.data.db.Favorite
 import com.anipulse.app.data.db.FavoriteDao
 import com.anipulse.app.data.db.ProgressDao
 import com.anipulse.app.data.shikimori.ShikiAnime
+import com.anipulse.app.data.shikimori.ShikiCalendarEntry
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.async
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -21,18 +27,27 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
 import javax.inject.Inject
 
 data class HomeState(
-    val banner: List<ShikiAnime> = emptyList(),    // топ-онгоинги для карусели
+    val featured: ShikiAnime? = null,
     val ongoing: List<ShikiAnime> = emptyList(),   // сейчас выходит
     val forYou: List<ShikiAnime> = emptyList(),    // персональные рекомендации
     val popular: List<ShikiAnime> = emptyList(),   // популярное у пользователей
     val topRated: List<ShikiAnime> = emptyList(),  // высший рейтинг
     val pulseRatings: Map<Long, Double> = emptyMap(),
+    val upcoming: List<HomeAiring> = emptyList(),
+    val updates: List<AnilibriaUpdate> = emptyList(),
+    val leaders: List<LeaderboardEntry> = emptyList(),
+    val achievement: AchievementDto? = null,
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
 )
+
+data class HomeAiring(val entry: ShikiCalendarEntry, val time: ZonedDateTime)
 
 @HiltViewModel
 class HomeViewModel @Inject constructor(
@@ -42,6 +57,7 @@ class HomeViewModel @Inject constructor(
     private val repo: AnimeRepository,
     private val gateway: com.anipulse.app.data.GatewayApi,
     private val syncRepository: com.anipulse.app.data.SyncRepository,
+    private val settings: SettingsStore,
 ) : ViewModel() {
 
     val favoriteIds: StateFlow<Set<Long>> = favoriteDao.all()
@@ -133,12 +149,14 @@ class HomeViewModel @Inject constructor(
             val ongoing = async { runCatching { repo.catalog(page = 1, order = "popularity", status = "ongoing") }.getOrDefault(emptyList()) }
             val popular = async { runCatching { repo.catalog(page = 1, order = "popularity") }.getOrDefault(emptyList()) }
             val ranked = async { runCatching { repo.catalog(page = 1, order = "ranked") }.getOrDefault(emptyList()) }
+            val summaries = launch { loadSummaries() }
+            if (!initial) refreshAchievement()
             val ong = ongoing.await()
             val popularItems = popular.await()
             val rankedItems = ranked.await()
             _state.update {
                 it.copy(
-                    banner = ong.shuffled().take(8),
+                    featured = ong.firstOrNull { anime -> anime.episodesAired > 0 } ?: ong.firstOrNull(),
                     ongoing = ong,
                     popular = popularItems,
                     topRated = rankedItems,
@@ -147,7 +165,49 @@ class HomeViewModel @Inject constructor(
             }
             loadPulseRatings((ong + popularItems + rankedItems).map { it.id })
             loadRecommendations()
+            summaries.join()
             _state.update { it.copy(isLoading = false, isRefreshing = false) }
+        }
+    }
+
+    private suspend fun loadSummaries() = kotlinx.coroutines.coroutineScope {
+        val moscow = ZoneId.of("Europe/Moscow")
+        val now = ZonedDateTime.now(moscow)
+        val upcoming = async {
+            runCatching { repo.calendar() }.getOrDefault(emptyList())
+                .mapNotNull { entry ->
+                    val time = runCatching { OffsetDateTime.parse(entry.nextEpisodeAt) }.getOrNull()
+                        ?.atZoneSameInstant(moscow) ?: return@mapNotNull null
+                    HomeAiring(entry, time)
+                }
+                .filter { !it.time.isBefore(now) }
+                .sortedBy { it.time }
+                .take(3)
+        }
+        val updates = async { runCatching { repo.anilibriaUpdates().take(3) }.getOrDefault(emptyList()) }
+        val leaders = async { runCatching { gateway.leaderboard(period = "week").leaderboard.take(3) }.getOrDefault(emptyList()) }
+        val next = upcoming.await()
+        val recent = updates.await()
+        val top = leaders.await()
+        _state.update { it.copy(upcoming = next, updates = recent, leaders = top) }
+    }
+
+    private var achievementAccount: String? = null
+    private var achievementJob: Job? = null
+
+    fun refreshAchievement() {
+        val token = settings.authToken
+        if (token != achievementAccount) _state.update { it.copy(achievement = null) }
+        achievementAccount = token
+        achievementJob?.cancel()
+        if (token == null) return
+        achievementJob = viewModelScope.launch {
+            runCatching { gateway.myStats("Bearer $token").achievements }.onSuccess { entries ->
+                if (settings.authToken != token) return@onSuccess
+                val award = entries.firstOrNull { it.id == "streak_7" && it.unlocked }
+                    ?: entries.firstOrNull { it.unlocked } ?: entries.firstOrNull()
+                _state.update { it.copy(achievement = award) }
+            }
         }
     }
 

@@ -2,6 +2,7 @@ package com.anipulse.app.data.video
 
 import com.anipulse.app.data.anilibria.AnilibriaApi
 import com.anipulse.app.data.anilibria.AlRelease
+import com.anipulse.app.data.download.HlsPlaylist
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -43,9 +44,9 @@ class AnilibriaSource @Inject constructor(
             ?: return null
 
         val quality = buildMap {
-            ep.hls480?.let { put(480, it) }
-            ep.hls720?.let { put(720, it) }
-            ep.hls1080?.let { put(1080, it) }
+            ep.hls480?.let { raw -> runCatching { HlsPlaylist.requireHttpsUrl(raw) }.getOrNull()?.let { put(480, it) } }
+            ep.hls720?.let { raw -> runCatching { HlsPlaylist.requireHttpsUrl(raw) }.getOrNull()?.let { put(720, it) } }
+            ep.hls1080?.let { raw -> runCatching { HlsPlaylist.requireHttpsUrl(raw) }.getOrNull()?.let { put(1080, it) } }
         }
         if (quality.isEmpty()) return null
 

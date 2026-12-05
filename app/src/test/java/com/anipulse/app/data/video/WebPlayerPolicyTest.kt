@@ -10,7 +10,7 @@ class WebPlayerPolicyTest {
     fun allowsTrustedHttpsEmbedUrls() {
         assertTrue(WebPlayerPolicy.isAllowedInitialUrl("https://kodikplayer.com/serial/123/hash/720p"))
         assertTrue(WebPlayerPolicy.isAllowedInitialUrl("https://sub.kodik.info/embed/42"))
-        assertTrue(WebPlayerPolicy.isAllowedInitialUrl("https://anipulsetv.ru/player"))
+        assertTrue(WebPlayerPolicy.isAllowedInitialUrl("https://anilibria.top/player"))
     }
 
     @Test
@@ -21,6 +21,9 @@ class WebPlayerPolicyTest {
         assertFalse(WebPlayerPolicy.isAllowedInitialUrl("javascript:alert(1)"))
         assertFalse(WebPlayerPolicy.isAllowedInitialUrl("https://evil.example/phish.html"))
         assertFalse(WebPlayerPolicy.isAllowedInitialUrl("https://notkodikplayer.com/fake"))
+        assertFalse(WebPlayerPolicy.isAllowedInitialUrl("https://anipulsetv.ru/player"))
+        assertFalse(WebPlayerPolicy.isAllowedInitialUrl("https://user:pass@kodikplayer.com/serial/1")) // gitleaks:allow — тестовая фикстура
+        assertFalse(WebPlayerPolicy.isAllowedInitialUrl("https://kodikplayer.com:8443/serial/1"))
     }
 
     @Test

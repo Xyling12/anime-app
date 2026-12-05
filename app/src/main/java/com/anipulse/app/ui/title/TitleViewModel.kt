@@ -3,6 +3,7 @@ package com.anipulse.app.ui.title
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.anipulse.app.BuildConfig
 import com.anipulse.app.data.AnimeRepository
 import com.anipulse.app.data.db.EpisodeProgress
 import com.anipulse.app.data.db.Favorite
@@ -141,7 +142,7 @@ class TitleViewModel @Inject constructor(
         val b = bearer()
         if (b == null) {
             _state.update { it.copy(ratingError = "Войдите в Профиле, чтобы оценить") }
-            android.util.Log.w("TitleVM", "rate($score) aborted: no auth token")
+            if (BuildConfig.DEBUG) android.util.Log.w("TitleVM", "rate($score) aborted: no auth token")
             return
         }
         // Не спамим запросами, пока предыдущий в полёте.
@@ -161,7 +162,7 @@ class TitleViewModel @Inject constructor(
                 .onSuccess { r ->
                     if (!r.error.isNullOrBlank()) {
                         // Сервер вернул 200, но в error — откатываем UI.
-                        android.util.Log.w("TitleVM", "rate($score) server error: ${r.error}")
+                        if (BuildConfig.DEBUG) android.util.Log.w("TitleVM", "rate($score) server error: ${r.error}")
                         _state.update {
                             it.copy(ratingSending = false, ratingError = r.error, myRating = prevRating)
                         }
@@ -178,7 +179,7 @@ class TitleViewModel @Inject constructor(
                     }
                 }
                 .onFailure { e ->
-                    android.util.Log.e("TitleVM", "rate($score) failed", e)
+                    if (BuildConfig.DEBUG) android.util.Log.e("TitleVM", "rate($score) failed", e)
                     // Извлекаем тело ответа сервера ({"error":"Подтвердите почту"}),
                     // а не сухой "HTTP 403" от Retrofit.
                     val serverMsg = (e as? HttpException)?.response()?.errorBody()?.string()

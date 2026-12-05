@@ -39,20 +39,21 @@ object AppIntegrity {
         if (expected.isEmpty()) return true
 
         val actual = runCatching { signingFingerprints(context) }
-            .onFailure { Log.w(TAG, "Не удалось прочитать подпись пакета", it) }
+            .onFailure { if (BuildConfig.DEBUG) Log.w(TAG, "Не удалось прочитать подпись пакета", it) }
             .getOrDefault(emptyList())
 
         if (actual.isEmpty()) {
-            // Прочитать собственную подпись и не смочь — сама по себе аномалия, но ронять
-            // приложение из-за неё нельзя: у части прошивок PackageManager ведёт себя странно.
-            Log.w(TAG, "Подпись пакета недоступна, проверка пропущена")
-            return true
+            if (BuildConfig.DEBUG) Log.w(TAG, "Подпись пакета недоступна, проверка не пройдена")
+            return false
         }
 
-        val valid = actual.any { it == expected }
-        if (!valid) Log.e(TAG, "Подпись APK не совпадает с ожидаемой — сборка изменена")
+        val valid = isSignatureMatching(expected, actual)
+        if (!valid && BuildConfig.DEBUG) Log.e(TAG, "Подпись APK не совпадает с ожидаемой — сборка изменена")
         return valid
     }
+
+    internal fun isSignatureMatching(expectedNormalized: String, actualFingerprints: List<String>): Boolean =
+        actualFingerprints.isNotEmpty() && actualFingerprints.all { it == expectedNormalized }
 
     private fun signingFingerprints(context: Context): List<String> {
         val pm = context.packageManager

@@ -1,6 +1,6 @@
 package com.anipulse.app.data.video
 
-import java.net.URI
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.Locale
 
 /** Политика безопасности для встроенного WebView-плеера: только HTTPS и доверенные видео-хосты. */
@@ -15,7 +15,6 @@ object WebPlayerPolicy {
         "kodik.online",
         "aniqit.com",
         "anivod.com",
-        "anipulsetv.ru",
         "anilibria.top",
         "anilibria.tv",
         "anilibria.wtf",
@@ -25,9 +24,11 @@ object WebPlayerPolicy {
     fun extractHost(url: String): String? {
         val raw = url.trim()
         if (raw.isEmpty()) return null
-        val uri = runCatching { URI(raw) }.getOrNull() ?: return null
-        if (!uri.scheme.equals("https", ignoreCase = true)) return null
-        val host = uri.host?.trim()?.trimEnd('.')?.lowercase(Locale.ROOT).orEmpty()
+        val parsed = raw.toHttpUrlOrNull() ?: return null
+        if (!parsed.isHttps || parsed.username.isNotEmpty() || parsed.password.isNotEmpty() || parsed.port != 443) {
+            return null
+        }
+        val host = parsed.host.trim().trimEnd('.').lowercase(Locale.ROOT)
         return host.ifEmpty { null }
     }
 

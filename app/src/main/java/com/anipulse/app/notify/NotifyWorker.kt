@@ -50,14 +50,13 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(4, TimeUnit.SECONDS)
             .build()
-        val prefs = ctx.getSharedPreferences("anipulse_notify_state", Context.MODE_PRIVATE)
         ensureChannels(ctx)
         val canPost = Build.VERSION.SDK_INT < 33 ||
             ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         if (!canPost) return@withContext Result.success()
 
         try {
-            checkNewEpisodes(ctx, settings, http, prefs)
+            checkNewEpisodes(ctx, settings, http)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Throwable) {
@@ -71,11 +70,20 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         ctx: Context,
         settings: SettingsStore,
         http: OkHttpClient,
-        prefs: android.content.SharedPreferences,
     ) {
+        val rawState = settings.notifyStateJson ?: run {
+            val legacy = ctx.getSharedPreferences("anipulse_notify_state", Context.MODE_PRIVATE)
+            val legacyJson = legacy.getString("episodes_state", null)
+            if (!legacyJson.isNullOrBlank()) {
+                settings.notifyStateJson = legacyJson
+            }
+            legacyJson
+        }
+        ctx.deleteSharedPreferences("anipulse_notify_state")
+
         val subscribed = settings.episodeNotifyIds.take(10)
         if (subscribed.isEmpty()) return
-        val state = JSONObject(prefs.getString("episodes_state", "{}") ?: "{}")
+        val state = runCatching { JSONObject(rawState ?: "{}") }.getOrElse { JSONObject() }
         var changed = false
 
         val fetched = subscribed.chunked(3).flatMap { chunk ->
@@ -104,7 +112,7 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 changed = true
             }
         }
-        if (changed) prefs.edit().putString("episodes_state", state.toString()).apply()
+        if (changed) settings.notifyStateJson = state.toString()
     }
 
     private fun httpGet(client: OkHttpClient, url: String): String? = runCatching {

@@ -86,15 +86,20 @@ fun ShikiImage?.previewUrl(): String? =
  * Постер тайтла с автоподбором: если у Shikimori нет картинки — шлюз найдёт её
  * в открытом источнике (Jikan/MAL) по тому же id. Возвращает всегда рабочий URL.
  */
+private val highResolutionPosters = setOf<Long>(21, 235, 5114, 11061, 11757, 14719, 16498, 30276, 31964, 38000, 61469, 61967, 61987)
+
+private fun bundledPoster(id: Long): String? =
+    if (id in highResolutionPosters) "file:///android_asset/posters/$id.webp" else null
+
 fun posterOf(id: Long, image: ShikiImage?): String =
-    image.posterUrl() ?: (com.anipulse.app.data.Api.GATEWAY + "poster/$id")
+    bundledPoster(id) ?: image.posterUrl() ?: (com.anipulse.app.data.Api.GATEWAY + "poster/$id")
 
 /**
  * Лёгкий постер для сеток/лент: preview Shikimori в разы меньше оригинала,
  * на медленной сети грузится заметно быстрее. Для крупных экранов — posterOf.
  */
 fun posterPreviewOf(id: Long, image: ShikiImage?): String =
-    image.previewUrl() ?: (com.anipulse.app.data.Api.GATEWAY + "poster/$id")
+    bundledPoster(id) ?: image.previewUrl() ?: (com.anipulse.app.data.Api.GATEWAY + "poster/$id")
 
 /** Подбирает оригинал постера на больших экранах/баннерах и лёгкое превью для компактных карточек. */
 fun posterFor(id: Long, image: ShikiImage?, preferFull: Boolean): String =

@@ -19,6 +19,8 @@ test('blocks private, loopback, link-local and reserved addresses', () => {
     '0.0.0.0', '10.0.0.1', '100.64.0.1', '127.0.0.1', '169.254.169.254',
     '172.16.0.1', '192.168.1.1', '198.18.0.1', '::1', 'fc00::1', 'fe80::1',
     '0:0:0:0:0:0:0:1', '2001:db8::1', '::ffff:127.0.0.1', '::ffff:7f00:1',
+    '64:ff9b::127.0.0.1', '64:ff9b:1::1', '2002:7f00:0001::1', '2001::1',
+    '100::1', '2001:2::1', '2001:20::1', 'fec0::1', '::192.0.2.1', '::ffff:0:127.0.0.1',
   ]) assert.equal(isPrivateOrReservedIp(ip), true, ip);
   assert.equal(isPrivateOrReservedIp('1.1.1.1'), false);
   assert.equal(isPrivateOrReservedIp('2606:4700:4700::1111'), false);
@@ -28,6 +30,7 @@ test('only permits credential-free HTTPS URLs on port 443', () => {
   assert.equal(assertSafeHttpsUrl('https://example.com/path').hostname, 'example.com');
   for (const url of [
     'http://example.com', 'https://localhost/a', 'https://127.0.0.1/a',
+    'https://[::1]/', 'https://[::ffff:127.0.0.1]/', 'https://[fe80::1]/',
     'https://example.com:8443/a', 'https://user:pass@example.com/a',
   ]) assert.throws(() => assertSafeHttpsUrl(url));
 });

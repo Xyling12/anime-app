@@ -16,10 +16,12 @@
 const http = require('http');
 const https = require('https');
 const tls = require('tls');
+const { createSafeLookup } = require('./proxy-security');
 
 const FRONT_HOST = /^cloud\d*\.solodcdn\.com$/i;
 const ALLOWED_TARGET = /(^|\.)solodcdn\.com$/i;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
+const safeLookup = createSafeLookup();
 
 // Прокси хранится как «логин:пароль@хост:порт» или полным адресом со схемой.
 function normalizeProxy(value) {
@@ -50,7 +52,7 @@ function fetchRedirect(targetUrl, proxyUrl, timeoutMs = 8000) {
         path: target.pathname + target.search,
         method: 'GET',
         headers: { 'User-Agent': UA, Accept: '*/*' },
-        ...(createConnection ? { createConnection } : {}),
+        ...(createConnection ? { createConnection } : { lookup: safeLookup }),
       }, (upstream) => {
         finish(resolve, { status: upstream.statusCode, location: upstream.headers.location || null });
       });
@@ -62,15 +64,19 @@ function fetchRedirect(targetUrl, proxyUrl, timeoutMs = 8000) {
     if (!proxyUrl) return request(null);
 
     const proxy = new URL(proxyUrl);
-    if (proxy.protocol !== 'http:') return finish(reject, new Error('only http proxy is supported'));
+    if (proxy.protocol !== 'http:' && proxy.protocol !== 'https:') {
+      return finish(reject, new Error('only http or https proxy is supported'));
+    }
     const headers = { Host: `${target.hostname}:443` };
-    if (proxy.username) {
+    if (proxy.username || proxy.password) {
       const auth = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`;
       headers['Proxy-Authorization'] = 'Basic ' + Buffer.from(auth).toString('base64');
     }
-    const connectReq = http.request({
+    const transport = proxy.protocol === 'https:' ? https : http;
+    const defaultPort = proxy.protocol === 'https:' ? 443 : 80;
+    const connectReq = transport.request({
       host: proxy.hostname,
-      port: Number(proxy.port) || 80,
+      port: Number(proxy.port) || defaultPort,
       method: 'CONNECT',
       path: `${target.hostname}:443`,
       headers,

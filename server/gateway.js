@@ -42,12 +42,37 @@ function filterBlockedAnimePayload(path, body) {
   if (!String(path).startsWith('/api/')) return null;
   let data;
   try { data = JSON.parse(body.toString()); } catch { return null; }
-  const isAnime = (x) => x && BLOCKED_ANIME_IDS.has(Number(x.id));
+  const isBlocked = (x) => !!x && (
+    BLOCKED_ANIME_IDS.has(Number(x.id)) ||
+    BLOCKED_ANIME_IDS.has(Number(x.anime && x.anime.id))
+  );
   if (Array.isArray(data)) {
-    const filtered = data.filter(x => !isAnime(x));
-    return Buffer.from(JSON.stringify(filtered));
+    const filtered = data.filter(x => !isBlocked(x));
+    return filtered.length !== data.length ? Buffer.from(JSON.stringify(filtered)) : null;
   }
-  if (isAnime(data)) return Buffer.from(JSON.stringify({ error: 'not found' }));
+  if (isBlocked(data)) return Buffer.from(JSON.stringify({ error: 'not found' }));
+  if (data && typeof data === 'object' && Array.isArray(data.nodes)) {
+    const removedIds = new Set();
+    const filteredNodes = data.nodes.filter((n) => {
+      if (isBlocked(n)) {
+        if (n && n.id != null) removedIds.add(Number(n.id));
+        return false;
+      }
+      return true;
+    });
+    if (removedIds.size > 0) {
+      const next = { ...data, nodes: filteredNodes };
+      if (Array.isArray(data.links)) {
+        next.links = data.links.filter(l =>
+          !removedIds.has(Number(l && l.source_id)) &&
+          !removedIds.has(Number(l && l.target_id)) &&
+          !removedIds.has(Number(l && l.source)) &&
+          !removedIds.has(Number(l && l.target))
+        );
+      }
+      return Buffer.from(JSON.stringify(next));
+    }
+  }
   return null;
 }
 const KODIK_API = 'https://kodik-api.com';
@@ -106,6 +131,7 @@ setInterval(() => {
 }, 5 * 60 * 1000).unref();
 
 const safeLookup = createSafeLookup();
+const FETCH_DEADLINE_MS = 30_000;
 function fetchFollow(urlStr, {
   cookieJar = new Map(),
   redirects = 0,
@@ -114,9 +140,12 @@ function fetchFollow(urlStr, {
   headers = {},
   maxBytes = 8 * 1024 * 1024,
   redirectAllowed = (from, to) => from.hostname === to.hostname,
+  deadlineAt = Date.now() + FETCH_DEADLINE_MS,
 } = {}) {
   return new Promise((resolve, reject) => {
     if (redirects > 5) return reject(new Error('too many redirects'));
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs <= 0) return reject(new Error('upstream deadline exceeded'));
     let u;
     try { u = assertSafeHttpsUrl(urlStr); } catch (e) { return reject(e); }
     const originCookies = cookieJar.get(u.origin) || {};
@@ -129,6 +158,15 @@ function fetchFollow(urlStr, {
       }
       h['Content-Length'] = Buffer.byteLength(body);
     }
+    let settled = false;
+    let deadlineTimer = null;
+    const finish = (fn, val) => {
+      if (!settled) {
+        settled = true;
+        if (deadlineTimer) clearTimeout(deadlineTimer);
+        fn(val);
+      }
+    };
     const req = https.request(u, { method, headers: h, lookup: safeLookup }, (res) => {
       const updatedCookies = { ...originCookies };
       (res.headers['set-cookie'] || []).forEach((c) => {
@@ -140,11 +178,11 @@ function fetchFollow(urlStr, {
         let next;
         try { next = assertSafeHttpsUrl(new URL(res.headers.location, u)); } catch (e) {
           res.resume();
-          return reject(e);
+          return finish(reject, e);
         }
         if (!redirectAllowed(u, next)) {
           res.resume();
-          return reject(new Error('upstream redirect host is not allowed'));
+          return finish(reject, new Error('upstream redirect host is not allowed'));
         }
         const keepMethod = res.statusCode === 307 || res.statusCode === 308;
         const sameOrigin = next.origin === u.origin;
@@ -153,7 +191,7 @@ function fetchFollow(urlStr, {
           : Object.fromEntries(Object.entries(headers).filter(([key]) =>
             !['authorization', 'cookie', 'proxy-authorization'].includes(key.toLowerCase())));
         res.resume();
-        return resolve(fetchFollow(next.toString(), {
+        return finish(resolve, fetchFollow(next.toString(), {
           cookieJar,
           redirects: redirects + 1,
           method: keepMethod ? method : 'GET',
@@ -161,6 +199,7 @@ function fetchFollow(urlStr, {
           headers: nextHeaders,
           maxBytes,
           redirectAllowed,
+          deadlineAt,
         }));
       }
       const ch = []; let received = 0;
@@ -169,9 +208,11 @@ function fetchFollow(urlStr, {
         if (received > maxBytes) return req.destroy(new Error('upstream response too large'));
         ch.push(d);
       });
-      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(ch), ctype: res.headers['content-type'] || 'application/json' }));
+      res.on('end', () => finish(resolve, { status: res.statusCode, body: Buffer.concat(ch), ctype: res.headers['content-type'] || 'application/json' }));
     });
-    req.on('error', reject);
+    deadlineTimer = setTimeout(() => req.destroy(new Error('upstream deadline exceeded')), remainingMs);
+    if (typeof deadlineTimer.unref === 'function') deadlineTimer.unref();
+    req.on('error', (err) => finish(reject, err));
     req.setTimeout(25000, () => req.destroy(new Error('timeout')));
     if (body) req.write(body);
     req.end();
@@ -209,14 +250,146 @@ const KODIK_PROXY = normalizeProxy(process.env.KODIK_PROXY || (() => {
   try { return fs.readFileSync(dataPath('kodik-proxy'), 'utf8').trim(); } catch (_) { return ''; }
 })());
 
+const tlsModule = require('tls');
+
+// GET по HTTPS через HTTP/HTTPS CONNECT-прокси (для обхода блокировки kodik-api.com в РФ).
+function fetchHttpsViaProxy(urlStr, proxyUrl, timeoutMs = 8000, maxBytes = 512 * 1024) {
+  return new Promise((resolve, reject) => {
+    let target, proxy;
+    try {
+      target = assertSafeHttpsUrl(urlStr);
+      proxy = new URL(proxyUrl);
+    } catch (e) { return reject(e); }
+    if (proxy.protocol !== 'http:' && proxy.protocol !== 'https:') {
+      return reject(new Error('only http or https proxy is supported'));
+    }
+    let done = false;
+    let cleanup = () => {};
+    const finish = (fn, val) => {
+      if (!done) {
+        done = true;
+        clearTimeout(timer);
+        cleanup();
+        fn(val);
+      }
+    };
+    const timer = setTimeout(() => finish(reject, new Error('proxy timeout')), timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
+
+    const targetPort = Number(target.port) || 443;
+    const headers = { Host: `${target.hostname}:${targetPort}` };
+    if (proxy.username || proxy.password) {
+      const auth = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`;
+      headers['Proxy-Authorization'] = 'Basic ' + Buffer.from(auth).toString('base64');
+    }
+    const transport = proxy.protocol === 'https:' ? https : http;
+    const defaultPort = proxy.protocol === 'https:' ? 443 : 80;
+    const connectReq = transport.request({
+      host: proxy.hostname,
+      port: Number(proxy.port) || defaultPort,
+      method: 'CONNECT',
+      path: `${target.hostname}:${targetPort}`,
+      headers,
+    });
+    cleanup = () => connectReq.destroy();
+    connectReq.on('connect', (res, socket) => {
+      if (done) {
+        socket.destroy();
+        return;
+      }
+      if (res.statusCode !== 200) {
+        socket.destroy();
+        return finish(reject, new Error(`proxy CONNECT ${res.statusCode}`));
+      }
+      const secure = tlsModule.connect({ socket, servername: target.hostname });
+      let req = null;
+      cleanup = () => {
+        if (req) req.destroy();
+        secure.destroy();
+        socket.destroy();
+      };
+      socket.on('error', (e) => finish(reject, e));
+      secure.on('error', (e) => finish(reject, e));
+      req = https.request({
+        host: target.hostname,
+        port: targetPort,
+        path: target.pathname + target.search,
+        method: 'GET',
+        headers: { 'User-Agent': UA, Accept: 'application/json, */*' },
+        createConnection: () => secure,
+      }, (upstream) => {
+        const ch = []; let received = 0;
+        upstream.on('data', (d) => {
+          received += d.length;
+          if (received > maxBytes) return finish(reject, new Error('upstream response too large'));
+          ch.push(d);
+        });
+        upstream.on('error', (e) => finish(reject, e));
+        upstream.on('aborted', () => finish(reject, new Error('upstream response aborted')));
+        upstream.on('end', () => finish(resolve, {
+          status: upstream.statusCode,
+          body: Buffer.concat(ch),
+          ctype: upstream.headers['content-type'] || 'application/json',
+        }));
+      });
+      req.on('error', (e) => finish(reject, e));
+      req.end();
+    });
+    connectReq.on('error', (e) => finish(reject, e));
+    connectReq.end();
+  });
+}
+
+// Запрос к kodik-api.com: пробуем напрямую (быстрый таймаут 5с) и параллельно через KODIK_PROXY.
+async function fetchKodikApi(urlStr) {
+  const direct = () => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('kodik-api direct timeout')), 5000);
+    if (typeof timer.unref === 'function') timer.unref();
+    fetchFollow(urlStr, { maxBytes: 512 * 1024 })
+      .then((r) => { clearTimeout(timer); resolve(r); })
+      .catch((e) => { clearTimeout(timer); reject(e); });
+  });
+  const attempts = [direct()];
+  if (KODIK_PROXY) attempts.push(fetchHttpsViaProxy(urlStr, KODIK_PROXY, 8000, 512 * 1024));
+  try {
+    return await Promise.any(attempts);
+  } catch (e) {
+    const msg = (e.errors || [e]).map((x) => x.message).join('; ');
+    throw new Error(msg);
+  }
+}
+
+const kodikShortCache = new ByteLruCache({ maxBytes: 8 * 1024 * 1024, maxEntries: 500 });
+const kodikInflight = new Map();
+function runKodikCached(key, ttlMs, loader) {
+  const hit = kodikShortCache.get(key);
+  if (hit) return Promise.resolve({ body: hit.body, cacheHit: true });
+  let pending = kodikInflight.get(key);
+  if (pending) return pending;
+  pending = (async () => {
+    const body = await loader();
+    kodikShortCache.set(key, { body, exp: Date.now() + ttlMs });
+    return { body, cacheHit: false };
+  })();
+  kodikInflight.set(key, pending);
+  pending.then(() => kodikInflight.delete(key), () => kodikInflight.delete(key));
+  return pending;
+}
+
 // /alapi/kodik-find?shikimoriId=X -> {link, translation, quality} (маппинг по shikimori_id)
 async function handleKodikFind(id, res) {
   try {
-    const r = await fetchFollow(`${KODIK_API}/get-player?shikimoriID=${id}&token=${KODIK_TOKEN}&title=x`, { maxBytes: 512 * 1024 });
-    const parsed = JSON.parse(r.body.toString());
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(parsed));
-  } catch (e) { res.writeHead(502); res.end('kodik-find error: ' + e.message); }
+    const { body, cacheHit } = await runKodikCached(`find:${id}`, 5 * 60 * 1000, async () => {
+      const r = await fetchKodikApi(`${KODIK_API}/get-player?shikimoriID=${id}&token=${KODIK_TOKEN}&title=x`);
+      const parsed = JSON.parse(r.body.toString());
+      return Buffer.from(JSON.stringify(parsed));
+    });
+    res.writeHead(200, { 'Content-Type': 'application/json', ...(cacheHit ? { 'X-Cache': 'HIT' } : {}) });
+    res.end(body);
+  } catch (e) {
+    console.error('kodik-find error:', e.message);
+    res.writeHead(502); res.end('kodik-find error');
+  }
 }
 
 
@@ -230,29 +403,36 @@ function decodeHtmlEntities(text) {
 // /alapi/kodik-dubs?shikimoriId=X -> [{title,type,link}] — ВСЕ озвучки Kodik (бесплатно).
 async function handleKodikDubs(id, res){
   try{
-    const r=await fetchFollow(`${KODIK_API}/get-player?shikimoriID=${id}&token=${KODIK_TOKEN}&title=x`, { maxBytes: 512 * 1024 });
-    const j=JSON.parse(r.body.toString());
-    if(!j.found||!j.link){ res.writeHead(200,{'Content-Type':'application/json'}); return res.end('[]'); }
-    const pageUrl=(j.link.startsWith('//')?'https:'+j.link:j.link);
-    const pageHost = assertSafeHttpsUrl(pageUrl).hostname;
-    if (!isAllowedKodikHost(pageHost)) throw new Error('unexpected Kodik player host');
-    const page=(await fetchFollow(pageUrl, {
-      maxBytes: 2 * 1024 * 1024,
-      redirectAllowed: (_from, to) => isAllowedKodikHost(to.hostname),
-    })).body.toString();
-    const opts=[...page.matchAll(/<option\b[^>]*?data-media-id="(\d+)"[^>]*?data-media-hash="([0-9a-f]+)"[^>]*?data-media-type="serial"[^>]*?data-title="([^"]*)"[^>]*?>/g)];
-    const typeMatch=(v)=>{ const m=page.match(new RegExp('data-id="'+v+'"[^>]*data-translation-type="([a-z]+)"')); return m?m[1]:'voice'; };
-    const seen=new Set(); const out=[];
-    for(const o of opts){
-      const [_,mid,mhash,title]=o;
-      const key=mid+':'+mhash; if(seen.has(key))continue; seen.add(key);
-      const vm=o[0].match(/value="(\d+)"/);
-      out.push({title:decodeHtmlEntities(title)||'Kodik', type: vm?typeMatch(vm[1]):'voice', link:`//kodikplayer.com/serial/${mid}/${mhash}/720p`});
-    }
-    // если опций нет (одиночный перевод) — вернём дефолт
-    if(out.length===0) out.push({title:j.translation||'Kodik',type:'voice',link:j.link});
-    res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify(out));
-  }catch(e){ res.writeHead(502); res.end('kodik-dubs error: '+e.message); }
+    const { body, cacheHit } = await runKodikCached(`dubs:${id}`, 5 * 60 * 1000, async () => {
+      const r=await fetchKodikApi(`${KODIK_API}/get-player?shikimoriID=${id}&token=${KODIK_TOKEN}&title=x`);
+      const j=JSON.parse(r.body.toString());
+      if(!j.found||!j.link) return Buffer.from('[]');
+      const pageUrl=(j.link.startsWith('//')?'https:'+j.link:j.link);
+      const pageHost = assertSafeHttpsUrl(pageUrl).hostname;
+      if (!isAllowedKodikHost(pageHost)) throw new Error('unexpected Kodik player host');
+      const page=(await fetchFollow(pageUrl, {
+        maxBytes: 2 * 1024 * 1024,
+        redirectAllowed: (_from, to) => isAllowedKodikHost(to.hostname),
+      })).body.toString();
+      const opts=[...page.matchAll(/<option\b[^>]*?data-media-id="(\d+)"[^>]*?data-media-hash="([0-9a-f]+)"[^>]*?data-media-type="serial"[^>]*?data-title="([^"]*)"[^>]*?>/g)];
+      const typeMatch=(v)=>{ const m=page.match(new RegExp('data-id="'+v+'"[^>]*data-translation-type="([a-z]+)"')); return m?m[1]:'voice'; };
+      const seen=new Set(); const out=[];
+      for(const o of opts){
+        const [_,mid,mhash,title]=o;
+        const key=mid+':'+mhash; if(seen.has(key))continue; seen.add(key);
+        const vm=o[0].match(/value="(\d+)"/);
+        out.push({title:decodeHtmlEntities(title)||'Kodik', type: vm?typeMatch(vm[1]):'voice', link:`//kodikplayer.com/serial/${mid}/${mhash}/720p`});
+      }
+      // если опций нет (одиночный перевод) — вернём дефолт
+      if(out.length===0) out.push({title:j.translation||'Kodik',type:'voice',link:j.link});
+      return Buffer.from(JSON.stringify(out));
+    });
+    res.writeHead(200,{'Content-Type':'application/json', ...(cacheHit ? { 'X-Cache': 'HIT' } : {})});
+    res.end(body);
+  }catch(e){
+    console.error('kodik-dubs error:', e.message);
+    res.writeHead(502); res.end('kodik-dubs error');
+  }
 }
 
 // /alapi/kodik?link=<kodikplayer url>&episode=N -> {"480":"m3u8", "720":..}
@@ -287,42 +467,59 @@ async function handleKodik(link, episode, res) {
       const sep = pageUrl.includes('?') ? '&' : '?';
       pageUrl += `${sep}season=1&episode=${episode}`;
     }
-    const host = parsedPage.hostname;
-    const page = (await fetchFollow(pageUrl, {
-      maxBytes: 2 * 1024 * 1024,
-      redirectAllowed: (_from, to) => isAllowedKodikHost(to.hostname),
-    })).body.toString();
-    if (episode) {
-      const selected = kodikSelectedEpisode(page);
-      if (selected != null && selected !== Number(episode)) {
-        return jsonRes(res, 404, { error: 'episode not found', lastEpisode: selected });
+    const cacheKey = `kodik:${pageUrl}`;
+    const { body, cacheHit } = await runKodikCached(cacheKey, 2 * 60 * 1000, async () => {
+      const host = parsedPage.hostname;
+      const page = (await fetchFollow(pageUrl, {
+        maxBytes: 2 * 1024 * 1024,
+        redirectAllowed: (_from, to) => isAllowedKodikHost(to.hostname),
+      })).body.toString();
+      if (episode) {
+        const selected = kodikSelectedEpisode(page);
+        if (selected != null && selected !== Number(episode)) {
+          const err = new Error('episode not found');
+          err.statusCode = 404;
+          err.lastEpisode = selected;
+          throw err;
+        }
       }
+      const vt = page.match(/vInfo\.type\s*=\s*'([^']+)'/);
+      const vh = page.match(/vInfo\.hash\s*=\s*'([^']+)'/);
+      const vi = page.match(/vInfo\.id\s*=\s*'([^']+)'/);
+      const pm = page.match(/urlParams\s*=\s*'([^']+)'/);
+      if (!vt || !vh || !vi || !pm) {
+        const err = new Error('no vInfo');
+        err.statusCode = 502;
+        throw err;
+      }
+      const params = JSON.parse(pm[1]);
+      const form = new URLSearchParams({ type: vt[1], hash: vh[1], id: vi[1], bad_user: 'true', info: '{}' });
+      for (const k of ['d','d_sign','pd','pd_sign','ref','ref_sign']) if (params[k] != null) form.append(k, params[k]);
+      const ftor = (await fetchFollow('https://' + host + '/ftor', {
+        method: 'POST', body: form.toString(),
+        headers: { 'Referer': pageUrl, 'X-Requested-With': 'XMLHttpRequest' },
+        maxBytes: 2 * 1024 * 1024,
+        redirectAllowed: (_from, to) => isAllowedKodikHost(to.hostname),
+      })).body.toString();
+      const links = JSON.parse(ftor).links || {};
+      const out = {};
+      for (const q of Object.keys(links)) {
+        const src = links[q][0] && links[q][0].src; if (!src) continue;
+        let url = src.startsWith('//') ? 'https:'+src : (src.startsWith('http') ? src : kodikDecode(src));
+        if (url) { if (url.startsWith('//')) url = 'https:'+url; out[q] = url; }
+      }
+      await Promise.all(Object.keys(out).map(async (q) => { out[q] = await resolveBlockedFront(out[q], KODIK_PROXY); }));
+      return Buffer.from(JSON.stringify(out));
+    });
+    res.writeHead(200, { 'Content-Type': 'application/json', ...(cacheHit ? { 'X-Cache': 'HIT' } : {}) });
+    res.end(body);
+  } catch (e) {
+    if (e && e.statusCode === 404) {
+      return jsonRes(res, 404, { error: 'episode not found', lastEpisode: e.lastEpisode });
     }
-    const vt = page.match(/vInfo\.type\s*=\s*'([^']+)'/);
-    const vh = page.match(/vInfo\.hash\s*=\s*'([^']+)'/);
-    const vi = page.match(/vInfo\.id\s*=\s*'([^']+)'/);
-    const pm = page.match(/urlParams\s*=\s*'([^']+)'/);
-    if (!vt || !vh || !vi || !pm) { res.writeHead(502); return res.end('no vInfo'); }
-    const params = JSON.parse(pm[1]);
-    const form = new URLSearchParams({ type: vt[1], hash: vh[1], id: vi[1], bad_user: 'true', info: '{}' });
-    for (const k of ['d','d_sign','pd','pd_sign','ref','ref_sign']) if (params[k] != null) form.append(k, params[k]);
-    const ftor = (await fetchFollow('https://' + host + '/ftor', {
-      method: 'POST', body: form.toString(),
-      headers: { 'Referer': pageUrl, 'X-Requested-With': 'XMLHttpRequest' },
-      maxBytes: 2 * 1024 * 1024,
-      redirectAllowed: (_from, to) => isAllowedKodikHost(to.hostname),
-    })).body.toString();
-    const links = JSON.parse(ftor).links || {};
-    const out = {};
-    for (const q of Object.keys(links)) {
-      const src = links[q][0] && links[q][0].src; if (!src) continue;
-      let url = src.startsWith('//') ? 'https:'+src : (src.startsWith('http') ? src : kodikDecode(src));
-      if (url) { if (url.startsWith('//')) url = 'https:'+url; out[q] = url; }
-    }
-    await Promise.all(Object.keys(out).map(async (q) => { out[q] = await resolveBlockedFront(out[q], KODIK_PROXY); }));
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(out));
-  } catch (e) { res.writeHead(502); res.end('kodik error: ' + e.message); }
+    console.error('kodik error:', e.message);
+    res.writeHead(502); res.end('kodik error');
+  }
 }
 
 // Jikan лимитирует ~3 запроса/сек: экран «Эфир» стреляет 20 постерами разом,
@@ -355,14 +552,22 @@ async function anilistCover(id) {
 // упёрлись бы в лимит Shikimori (5 в секунду).
 const SHIKI_POSTER_BATCH = 50;
 const SHIKI_POSTER_WAIT_MS = 30;
+const MAX_SHIKI_POSTER_PENDING = 200;
+let shikiPosterPending = 0;
 let shikiPosterWaiters = new Map(); // id -> [resolve, ...]
 let shikiPosterTimer = null;
 let shikiPosterChain = Promise.resolve();
 function shikimoriPoster(id) {
+  const existing = shikiPosterWaiters.get(id);
+  if (existing) {
+    return new Promise((resolve) => existing.push(resolve));
+  }
+  if (shikiPosterPending >= MAX_SHIKI_POSTER_PENDING) {
+    return Promise.reject(new Error('poster queue is full'));
+  }
+  shikiPosterPending++;
   return new Promise((resolve) => {
-    const waiters = shikiPosterWaiters.get(id);
-    if (waiters) waiters.push(resolve);
-    else shikiPosterWaiters.set(id, [resolve]);
+    shikiPosterWaiters.set(id, [resolve]);
     if (shikiPosterWaiters.size >= SHIKI_POSTER_BATCH) flushShikimoriPosters();
     else if (!shikiPosterTimer) shikiPosterTimer = setTimeout(flushShikimoriPosters, SHIKI_POSTER_WAIT_MS);
   });
@@ -377,6 +582,7 @@ function flushShikimoriPosters() {
     .then(() => fetchShikimoriPosters([...batch.keys()]))
     .catch(() => new Map())
     .then((found) => {
+      shikiPosterPending = Math.max(0, shikiPosterPending - batch.size);
       for (const [id, waiters] of batch) for (const resolve of waiters) resolve(found.get(id) || null);
     });
 }
@@ -470,8 +676,9 @@ async function handlePoster(id, res) {
     return res.end();
   } catch (e) {
     const overloaded = e.message === 'poster queue is full';
+    if (!overloaded) console.error('poster error:', e.message);
     res.writeHead(overloaded ? 503 : 502, overloaded ? { 'Retry-After': '10' } : {});
-    return res.end('poster error: ' + e.message);
+    return res.end(overloaded ? 'poster queue is full' : 'poster error');
   }
 }
 function handleAppVersion(res) {
@@ -479,11 +686,13 @@ function handleAppVersion(res) {
   catch (e) { return jsonRes(res, 200, { versionCode: 0 }); }
 }
 function handleApkDownload(req, res) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return jsonRes(res, 405, { error: 'method' });
   let versionName = '';
   try {
     const versionData = JSON.parse(fs.readFileSync(dataPath('app-version.json'), 'utf8'));
-    if (versionData && versionData.versionName) {
-      versionName = versionData.versionName.startsWith('v') ? versionData.versionName : `v${versionData.versionName}`;
+    const rawName = versionData && typeof versionData.versionName === 'string' ? versionData.versionName.trim() : '';
+    if (rawName && /^v?[0-9A-Za-z._-]{1,32}$/.test(rawName)) {
+      versionName = rawName.startsWith('v') ? rawName : `v${rawName}`;
     }
   } catch (_) {}
   const downloadFilename = versionName ? `AniPulse-${versionName}.apk` : 'AniPulse-latest.apk';
@@ -492,17 +701,22 @@ function handleApkDownload(req, res) {
   const apkPath = fs.existsSync(versionedApkPath) ? versionedApkPath : latestApkPath;
 
   fs.stat(apkPath, (error, stat) => {
-    if (error || !stat.isFile()) { res.writeHead(404); return res.end('no apk'); }
+    if (error || !stat.isFile()) { res.writeHead(404); return res.end(req.method === 'HEAD' ? undefined : 'no apk'); }
+    const headers = {
+      'Content-Type': 'application/vnd.android.package-archive',
+      'Content-Disposition': `attachment; filename="${downloadFilename}"`,
+      'Content-Length': stat.size,
+    };
+    if (req.method === 'HEAD') {
+      res.writeHead(200, headers);
+      return res.end();
+    }
     if (req.headers['x-anipulse-monitor'] !== '1') {
       try { analyticsStore.recordDownload(dataPath('analytics.json')); } catch (analyticsError) {
         console.error('analytics download write failed:', analyticsError.code || analyticsError.message);
       }
     }
-    res.writeHead(200, {
-      'Content-Type': 'application/vnd.android.package-archive',
-      'Content-Disposition': `attachment; filename="${downloadFilename}"`,
-      'Content-Length': stat.size,
-    });
+    res.writeHead(200, headers);
     const stream = fs.createReadStream(apkPath);
     stream.on('error', () => {
       if (!res.headersSent) res.writeHead(500);
@@ -535,7 +749,10 @@ async function handleAnilibriaUpdates(res) {
     updatesCache = { exp: Date.now() + 10 * 60 * 1000, body };
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(body);
-  } catch (e) { res.writeHead(502); res.end('anilibria-updates error: ' + e.message); }
+  } catch (e) {
+    console.error('anilibria-updates error:', e.message);
+    res.writeHead(502); res.end('anilibria-updates error');
+  }
 }
 
 
@@ -545,23 +762,95 @@ const USERS_FILE = dataPath('users.json');
 const SECRET_FILE = dataPath('auth-secret');
 if (!fs.existsSync(SECRET_FILE)) fs.writeFileSync(SECRET_FILE, crypto.randomBytes(32).toString('hex'), { mode: 0o600 });
 const AUTH_SECRET = fs.readFileSync(SECRET_FILE, 'utf8').trim();
-// Rate limiting: попытки входа по IP, спам-лимиты по пользователю
-const ipHits = new Map();   // ip -> [timestamps]
-const userHits = new Map(); // key -> [timestamps]
+const REVOKED_TOKENS_FILE = dataPath('revoked-tokens.json');
+const MAX_REVOKED_TOKENS = 50_000;
+
+function safeDecodeURIComponent(value) {
+  try { return decodeURIComponent(String(value || '')); } catch (_) { return ''; }
+}
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+function isHttpsRequest(req) {
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return Boolean(req.socket && req.socket.encrypted) || proto === 'https';
+}
+function isAllowedOrigin(origin) {
+  if (!origin) return false;
+  if (/^https:\/\/(www\.)?anipulsetv\.ru$/.test(origin)) return true;
+  if (process.env.ANIPULSE_DEV_CORS === '1' && /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin)) return true;
+  return false;
+}
+function appendSetCookie(res, value) {
+  const prev = res.getHeader('Set-Cookie');
+  if (!prev) res.setHeader('Set-Cookie', [value]);
+  else if (Array.isArray(prev)) res.setHeader('Set-Cookie', [...prev, value]);
+  else res.setHeader('Set-Cookie', [String(prev), value]);
+}
+function parseCookies(req) {
+  const out = Object.create(null);
+  const header = String(req.headers['cookie'] || '');
+  if (!header) return out;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const name = part.slice(0, idx).trim();
+    if (!name || name === '__proto__' || name === 'constructor' || name === 'prototype') continue;
+    out[name] = safeDecodeURIComponent(part.slice(idx + 1).trim());
+  }
+  return out;
+}
+function sessionCookieName(req) {
+  return isHttpsRequest(req) ? '__Host-anipulse_session' : 'anipulse_session';
+}
+function oauthBindCookieName(req) {
+  return isHttpsRequest(req) ? '__Host-oauth_bind' : 'oauth_bind';
+}
+function extractAuthToken(req) {
+  const authHeader = String(req.headers['authorization'] || '').trim();
+  const bearer = authHeader.match(/^Bearer\s+(\S+)$/i);
+  if (bearer) return { token: bearer[1], viaCookie: false };
+  const cookies = parseCookies(req);
+  const cookieToken = cookies['__Host-anipulse_session'] || cookies['anipulse_session'] || '';
+  if (cookieToken) return { token: cookieToken, viaCookie: true };
+  return { token: '', viaCookie: false };
+}
+function isWebAuthClient(req) {
+  if (String(req.headers['x-anipulse-client'] || '').toLowerCase() === 'web') return true;
+  return isAllowedOrigin(String(req.headers['origin'] || ''));
+}
+function setSessionCookie(req, res, token) {
+  if (!isWebAuthClient(req)) return;
+  const securePart = isHttpsRequest(req) ? '; Secure' : '';
+  appendSetCookie(res, `${sessionCookieName(req)}=${token}; HttpOnly${securePart}; SameSite=Lax; Path=/; Max-Age=15552000`);
+  res.setHeader('X-Session-Cookie', '1');
+}
+function clearSessionCookie(req, res) {
+  const securePart = isHttpsRequest(req) ? '; Secure' : '';
+  appendSetCookie(res, `${sessionCookieName(req)}=; HttpOnly${securePart}; SameSite=Lax; Path=/; Max-Age=0`);
+}
+
+// Rate limiting: изолированные карты по классам риска (переполнение proxy/analytics не вытеснит auth-блокировки)
+const authIpHits = new Map();
+const oauthIpHits = new Map();
+const proxyIpHits = new Map();
+const analyticsIpHits = new Map();
+const loginFailHits = new Map();
+const forgotEmailHits = new Map();
+const resetFailHits = new Map();
+const userActionHits = new Map();
 const RATE_LIMIT_MAX_KEYS = 5000;
 const RATE_LIMIT_MAX_WINDOW_MS = 24 * 60 * 60 * 1000; // самое длинное окно из используемых (жалобы: 10/сутки)
-// Раньше при переполнении карта очищалась целиком (map.clear()). Это обнуляло счётчики
-// попыток входа сразу для всех: ботнету достаточно было засорить карту 5000 адресов,
-// чтобы открыть себе окно на перебор паролей. Теперь вытесняем только неактуальное.
 function evictRateLimit(map, now) {
   for (const [key, hits] of map) {
     if (!hits.length || now - hits[hits.length - 1] >= RATE_LIMIT_MAX_WINDOW_MS) map.delete(key);
   }
   if (map.size <= RATE_LIMIT_MAX_KEYS) return;
-  // Вытесняем в первую очередь записи с наименьшим числом попыток. Вытеснение
-  // «самых старых» здесь не годится: запись атакующего создаётся раньше флуда,
-  // и он вытолкнул бы собственную блокировку. Запись, которая кого-то реально
-  // тормозит, всегда имеет много отметок — и переживает чистку.
   const byRisk = [...map.entries()].sort((a, b) =>
     a[1].length - b[1].length || a[1][a[1].length - 1] - b[1][b[1].length - 1]);
   for (const [key] of byRisk.slice(0, map.size - RATE_LIMIT_MAX_KEYS)) map.delete(key);
@@ -576,6 +865,8 @@ function tooMany(map, key, limit, windowMs) {
 }
 const LOGIN_FAIL_LIMIT = 10;
 const LOGIN_FAIL_WINDOW_MS = 15 * 60 * 1000;
+const RESET_FAIL_LIMIT = 5;
+const RESET_FAIL_WINDOW_MS = 60 * 60 * 1000;
 /** Сколько отметок по ключу за окно — без добавления новой. */
 function recentHits(map, key, windowMs) {
   const now = Date.now();
@@ -587,12 +878,6 @@ function clientIp(req) {
   const xff = (req.headers['x-forwarded-for'] || '').split(',').map(s => s.trim()).filter(Boolean);
   return xff[xff.length - 1] || req.socket.remoteAddress || 'unknown';
 }
-// Как и loadJson ниже: отсутствие файла — норма (дефолт), битый файл — throw,
-// чтобы следующий saveUsers не затёр всю базу аккаунтов пустым дефолтом.
-// verifyToken дёргает loadUsers на КАЖДЫЙ запрос к API, включая неаутентифицированные:
-// без кеша любой запрос с мусорным Bearer заставлял сервер прочитать и распарсить
-// весь users.json. Кешируем по mtime+размеру и отдаём копию — вызывающий код
-// мутирует результат перед saveUsers, поэтому общий объект наружу отдавать нельзя.
 let _usersCache = null; // { key, db }
 function invalidateUsersCache() { _usersCache = null; }
 function loadUsers() {
@@ -612,23 +897,112 @@ function saveUsers(db) {
   fs.renameSync(USERS_FILE + '.tmp', USERS_FILE);
   invalidateUsersCache(); // не полагаемся на разрешение mtime: сбрасываем явно
 }
-function hashPassword(pw, salt) {
-  salt = salt || crypto.randomBytes(16).toString('hex');
-  return salt + ':' + crypto.scryptSync(pw, salt, 32).toString('hex');
+const SCRYPT_N = 32768;
+const SCRYPT_R = 8;
+const SCRYPT_P = 1;
+const SCRYPT_KEYLEN = 32;
+const SCRYPT_MAXMEM = 64 * 1024 * 1024;
+function scryptAsync(pw, salt, N = 16384, r = 8, p = 1) {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(String(pw), salt, SCRYPT_KEYLEN, { N, r, p, maxmem: SCRYPT_MAXMEM }, (err, derived) => {
+      if (err) reject(err);
+      else resolve(derived);
+    });
+  });
 }
-function checkPassword(pw, stored) {
-  // Битая запись в базе раньше роняла запрос в 500: timingSafeEqual бросает
-  // исключение на буферах разной длины.
-  if (typeof stored !== 'string' || !stored.includes(':')) return false;
-  const [salt] = stored.split(':');
-  const a = Buffer.from(hashPassword(pw, salt)), b = Buffer.from(stored);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
+async function hashPassword(pw) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = await scryptAsync(pw, salt, SCRYPT_N, SCRYPT_R, SCRYPT_P);
+  return `scrypt2$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${salt}$${derived.toString('hex')}`;
 }
+async function checkPassword(pw, stored) {
+  if (typeof stored !== 'string' || !stored) return false;
+  if (stored.startsWith('scrypt2$')) {
+    const parts = stored.split('$');
+    if (parts.length !== 6) return false;
+    const N = Number(parts[1]), r = Number(parts[2]), p = Number(parts[3]);
+    const salt = parts[4], hex = parts[5];
+    if (!Number.isInteger(N) || !Number.isInteger(r) || !Number.isInteger(p) ||
+        N < 16384 || N > 131072 || !salt || !/^[0-9a-f]{64}$/i.test(hex)) {
+      return false;
+    }
+    try {
+      const derived = await scryptAsync(pw, salt, N, r, p);
+      const expected = Buffer.from(hex, 'hex');
+      return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
+    } catch (_) {
+      return false;
+    }
+  }
+  // Поддержка legacy-хешей формата <salt>:<hex> с прозрачным обновлением при входе
+  if (!stored.includes(':')) return false;
+  const idx = stored.indexOf(':');
+  const salt = stored.slice(0, idx);
+  const hex = stored.slice(idx + 1);
+  if (!salt || !/^[0-9a-f]{64}$/i.test(hex)) return false;
+  try {
+    const derived = await scryptAsync(pw, salt, 16384, 8, 1);
+    const expected = Buffer.from(hex, 'hex');
+    return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
+  } catch (_) {
+    return false;
+  }
+}
+const DUMMY_SCRYPT_HASH = `scrypt2$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$dummy-timing-salt$${crypto.scryptSync('dummy-password', 'dummy-timing-salt', SCRYPT_KEYLEN, { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P, maxmem: SCRYPT_MAXMEM }).toString('hex')}`;
 function sameCode(given, expected) {
   if (typeof expected !== 'string' || !expected) return false;
   const a = Buffer.from(String(given || '')), b = Buffer.from(expected);
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
+
+let _revokedCache = null; // { key, db }
+function loadRevokedTokens() {
+  let stat;
+  try { stat = fs.statSync(REVOKED_TOKENS_FILE); } catch (_) { return { tokens: {} }; }
+  const key = `${stat.mtimeMs}:${stat.size}`;
+  if (_revokedCache && _revokedCache.key === key) return _revokedCache.db;
+  let raw;
+  try { raw = fs.readFileSync(REVOKED_TOKENS_FILE, 'utf8'); } catch (_) { return { tokens: {} }; }
+  let db;
+  try { db = JSON.parse(raw); } catch (e) { throw new Error(`corrupt revoked tokens store: ${e.message}`); }
+  if (!db || typeof db !== 'object' || !db.tokens || typeof db.tokens !== 'object') db = { tokens: {} };
+  _revokedCache = { key, db };
+  return db;
+}
+function tokenDigest(token) {
+  return crypto.createHash('sha256').update(String(token)).digest('hex');
+}
+function isTokenRevoked(token) {
+  const db = loadRevokedTokens();
+  const exp = db.tokens[tokenDigest(token)];
+  return typeof exp === 'number' && exp >= Date.now();
+}
+function revokeToken(token) {
+  if (!token || typeof token !== 'string') return;
+  const parts = token.split('.');
+  if (parts.length !== 3) return;
+  const exp = Number(parts[1]);
+  const now = Date.now();
+  if (!Number.isFinite(exp) || exp < now) return;
+  const current = loadRevokedTokens();
+  const tokens = { ...current.tokens };
+  for (const [k, v] of Object.entries(tokens)) {
+    if (typeof v !== 'number' || v < now) delete tokens[k];
+  }
+  tokens[tokenDigest(token)] = exp;
+  const entries = Object.entries(tokens);
+  if (entries.length > MAX_REVOKED_TOKENS) {
+    entries.sort((a, b) => a[1] - b[1]);
+    for (let i = 0; i < entries.length - MAX_REVOKED_TOKENS; i++) {
+      delete tokens[entries[i][0]];
+    }
+  }
+  const next = { tokens };
+  fs.writeFileSync(REVOKED_TOKENS_FILE + '.tmp', JSON.stringify(next), { mode: 0o600 });
+  fs.renameSync(REVOKED_TOKENS_FILE + '.tmp', REVOKED_TOKENS_FILE);
+  _revokedCache = null;
+}
+
 function makeToken(userId) {
   const db = loadUsers();
   const u = db.users.find(x => x.id === userId);
@@ -639,10 +1013,12 @@ function makeToken(userId) {
   return payload + '.' + sig;
 }
 function verifyToken(token) {
-  if (!token) return null;
+  if (!token || typeof token !== 'string') return null;
   const parts = token.split('.');
   if (parts.length !== 3) return null;
-  if (Number(parts[1]) < Date.now()) return null;
+  const exp = Number(parts[1]);
+  if (!Number.isFinite(exp) || exp < Date.now()) return null;
+  if (isTokenRevoked(token)) return null;
   const userId = Number(parts[0]);
   const u = loadUsers().users.find(x => x.id === userId);
   if (!u) return null;
@@ -655,14 +1031,40 @@ function verifyToken(token) {
 const MAX_BODY = 64 * 1024; // защита от гигантских тел
 function readBody(req, maxBytes = MAX_BODY) {
   return new Promise((resolve) => {
-    const ch = []; let size = 0;
-    req.on('data', d => { size += d.length; if (size > maxBytes) { req.destroy(); resolve(null); return; } ch.push(d); });
-    req.on('end', () => { try { resolve(JSON.parse(Buffer.concat(ch).toString())); } catch (e) { resolve(null); } });
+    const ch = [];
+    let size = 0;
+    let settled = false;
+    const done = (val) => {
+      if (!settled) {
+        settled = true;
+        ch.length = 0;
+        resolve(val);
+      }
+    };
+    req.on('data', d => {
+      if (settled) return;
+      size += d.length;
+      if (size > maxBytes) {
+        ch.length = 0;
+        req.destroy();
+        done(null);
+        return;
+      }
+      ch.push(d);
+    });
+    req.on('aborted', () => done(null));
+    req.on('error', () => done(null));
+    req.on('close', () => { if (!req.complete) done(null); });
+    req.on('end', () => {
+      if (settled) return;
+      try { done(JSON.parse(Buffer.concat(ch).toString())); } catch (e) { done(null); }
+    });
   });
 }
 function jsonRes(res, code, obj) { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); }
 function authUserEarly(req) {
-  const userId = verifyToken((req.headers['authorization'] || '').replace('Bearer ', ''));
+  const { token } = extractAuthToken(req);
+  const userId = verifyToken(token);
   if (!userId) return null;
   return loadUsers().users.find(u => u.id === userId) || null;
 }
@@ -697,7 +1099,7 @@ const ANALYTICS_FILE = dataPath('analytics.json');
 
 async function handleAnalyticsHeartbeat(req, res) {
   if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
-  if (tooMany(ipHits, 'analytics:' + clientIp(req), 180, 60 * 60 * 1000)) return jsonRes(res, 429, { error: 'rate limit' });
+  if (tooMany(analyticsIpHits, 'analytics:' + clientIp(req), 180, 60 * 60 * 1000)) return jsonRes(res, 429, { error: 'rate limit' });
   const body = await readBody(req, 4096);
   const user = authUserEarly(req);
   const result = analyticsStore.recordHeartbeat(ANALYTICS_FILE, body, user && user.id);
@@ -744,7 +1146,7 @@ setInterval(maybeSendWeeklyAnalytics, 60 * 60 * 1000).unref();
 
 async function handleBugReport(req, res) {
   if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
-  if (tooMany(ipHits, 'bug:' + clientIp(req), 3, 60 * 60 * 1000)) return jsonRes(res, 429, { error: 'Слишком много репортов, попробуйте позже' });
+  if (tooMany(analyticsIpHits, 'bug:' + clientIp(req), 3, 60 * 60 * 1000)) return jsonRes(res, 429, { error: 'Слишком много репортов, попробуйте позже' });
   const to = bugReportTo();
   if (!to) return jsonRes(res, 503, { error: 'Отправка отчётов временно недоступна' });
   const b = await readBody(req);
@@ -787,27 +1189,69 @@ function newVerifyCode(u) {
 
 async function handleAuth(req, res, path) {
   if (path === 'exchange' && req.method === 'POST') {
-    if (tooMany(ipHits, 'oauth-exchange:' + clientIp(req), 10, 60 * 1000)) return jsonRes(res, 429, { error: 'rate limit' });
+    if (tooMany(authIpHits, 'oauth-exchange:' + clientIp(req), 10, 60 * 1000)) return jsonRes(res, 429, { error: 'rate limit' });
     const b = await readBody(req);
     const grant = b && consumeOAuthCode(String(b.code || ''), 'login');
     const user = grant && loadUsers().users.find(u => u.id === grant.userId);
     if (!user) return jsonRes(res, 400, { error: 'Код использован или устарел' });
-    return jsonRes(res, 200, { token: makeToken(user.id), nick: user.nick, email: user.email });
+    const token = makeToken(user.id);
+    setSessionCookie(req, res, token);
+    return jsonRes(res, 200, { token, nick: user.nick, email: user.email });
   }
   if (path === 'link-code' && req.method === 'POST') {
     const user = authUserEarly(req);
     if (!user) return jsonRes(res, 401, { error: 'auth' });
-    if (tooMany(userHits, 'oauth-link:' + user.id, 5, 10 * 60 * 1000)) return jsonRes(res, 429, { error: 'rate limit' });
+    if (user.emailVerified === false) {
+      return jsonRes(res, 403, { error: 'Подтвердите почту перед привязкой соцсети' });
+    }
+    if (tooMany(userActionHits, 'oauth-link:' + user.id, 5, 10 * 60 * 1000)) return jsonRes(res, 429, { error: 'rate limit' });
     return jsonRes(res, 200, { code: createOAuthCode('link', { userId: user.id }, 5 * 60 * 1000) });
   }
+  if (path === 'unlink' && req.method === 'POST') {
+    const user = authUserEarly(req);
+    if (!user) return jsonRes(res, 401, { error: 'Не авторизован' });
+    const b = await readBody(req);
+    const provider = String((b && b.provider) || '');
+    if (provider !== 'vk' && provider !== 'yandex') {
+      return jsonRes(res, 400, { error: 'Неизвестный провайдер' });
+    }
+    const db = loadUsers();
+    const u = db.users.find(x => x.id === user.id);
+    if (!u) return jsonRes(res, 401, { error: 'Не авторизован' });
+    const linked = u.linked || {};
+    const isSocialOnly = String(u.email || '').endsWith('@social.anipulse');
+    if (isSocialOnly) {
+      const remaining = Object.keys(linked).filter(p => p !== provider);
+      if (remaining.length === 0) {
+        return jsonRes(res, 400, { error: 'Нельзя отвязать единственный способ входа' });
+      }
+    } else {
+      const passOk = b && b.password && await checkPassword(String(b.password), u.pass);
+      if (!passOk) return jsonRes(res, 403, { error: 'Неверный пароль' });
+    }
+    if (Object.prototype.hasOwnProperty.call(linked, provider)) {
+      delete linked[provider];
+      u.linked = linked;
+      saveUsers(db);
+    }
+    return jsonRes(res, 200, { ok: true, linked: Object.keys(u.linked || {}) });
+  }
+  if (path === 'logout' && req.method === 'POST') {
+    const { token } = extractAuthToken(req);
+    if (token && verifyToken(token)) {
+      revokeToken(token);
+    }
+    clearSessionCookie(req, res);
+    return jsonRes(res, 200, { ok: true });
+  }
   if ((path === 'register' || path === 'login') && req.method === 'POST') {
-    if (tooMany(ipHits, 'auth:' + clientIp(req), 5, 60 * 1000)) {
+    if (tooMany(authIpHits, 'auth:' + clientIp(req), 5, 60 * 1000)) {
       return jsonRes(res, 429, { error: 'Слишком много попыток, подождите минуту' });
     }
     // Ответ «Почта уже зарегистрирована» по своей природе подтверждает наличие
     // аккаунта. Убрать его нельзя, не сломав контракт с Android-клиентом, поэтому
     // перебор почт душим отдельным часовым лимитом поверх минутного.
-    if (path === 'register' && tooMany(ipHits, 'reg:' + clientIp(req), 10, 60 * 60 * 1000)) {
+    if (path === 'register' && tooMany(authIpHits, 'reg:' + clientIp(req), 10, 60 * 60 * 1000)) {
       return jsonRes(res, 429, { error: 'Слишком много регистраций с этого адреса, попробуйте позже' });
     }
   }
@@ -817,6 +1261,7 @@ async function handleAuth(req, res, path) {
     const db = loadUsers();
     const u = db.users.find(x => x.id === user.id);
     u.tv = (u.tv || 0) + 1; saveUsers(db);
+    clearSessionCookie(req, res);
     return jsonRes(res, 200, { ok: true });
   }
   if (path === 'delete-account' && req.method === 'POST') {
@@ -824,7 +1269,12 @@ async function handleAuth(req, res, path) {
     if (!user) return jsonRes(res, 401, { error: 'Не авторизован' });
     const b = await readBody(req);
     if (!b || b.confirm !== 'DELETE') return jsonRes(res, 400, { error: 'Подтвердите удаление' });
+    if (user.email && !String(user.email).endsWith('@social.anipulse')) {
+      const passOk = b.password && await checkPassword(String(b.password), user.pass);
+      if (!passOk) return jsonRes(res, 403, { error: 'Неверный пароль' });
+    }
     deleteAccountData(user);
+    clearSessionCookie(req, res);
     return jsonRes(res, 200, { ok: true });
   }
   if (path === 'register' && req.method === 'POST') {
@@ -841,14 +1291,18 @@ async function handleAuth(req, res, path) {
     if (db.users.some(u => u.nick.toLowerCase() === nick.toLowerCase())) return jsonRes(res, 409, { error: 'Ник занят' });
     if (db.users.some(u => u.email === email)) return jsonRes(res, 409, { error: 'Почта уже зарегистрирована' });
     const now = Date.now();
+    const passHash = await hashPassword(String(b.password));
     const user = {
-      id: ++db.seq, nick, email, pass: hashPassword(String(b.password)), linked: {}, createdAt: now,
+      id: ++db.seq, nick, email, pass: passHash, linked: {}, createdAt: now,
       termsAcceptedAt: now, termsVersion: '2026-07-22',
       privacyConsentAt: now, privacyConsentVersion: '2026-07-22',
+      verifyWindowStart: now, verifyAttempts: 0,
     };
     user.emailVerified = false; newVerifyCode(user);
     db.users.push(user); saveUsers(db);
-    return jsonRes(res, 200, { token: makeToken(user.id), nick: user.nick, email: user.email });
+    const token = makeToken(user.id);
+    setSessionCookie(req, res, token);
+    return jsonRes(res, 200, { token, nick: user.nick, email: user.email });
   }
   if (path === 'login' && req.method === 'POST') {
     const b = await readBody(req);
@@ -858,25 +1312,37 @@ async function handleAuth(req, res, path) {
     // Считаем неудачи и по самому логину — существует он или нет, чтобы ответ
     // не выдавал наличие аккаунта.
     const failKey = 'login-fail:' + login;
-    if (recentHits(userHits, failKey, LOGIN_FAIL_WINDOW_MS) >= LOGIN_FAIL_LIMIT) {
+    if (recentHits(loginFailHits, failKey, LOGIN_FAIL_WINDOW_MS) >= LOGIN_FAIL_LIMIT) {
       return jsonRes(res, 429, { error: 'Слишком много неудачных попыток входа, попробуйте через 15 минут' });
     }
     const db = loadUsers();
     const user = db.users.find(u => u.email === login || u.nick.toLowerCase() === login);
-    if (!user || !checkPassword(String(b.password), user.pass)) {
-      tooMany(userHits, failKey, Infinity, LOGIN_FAIL_WINDOW_MS);
+    const rawPass = String(b.password);
+    const valid = user
+      ? await checkPassword(rawPass, user.pass)
+      : (await checkPassword(rawPass, DUMMY_SCRYPT_HASH), false);
+    if (!user || !valid) {
+      tooMany(loginFailHits, failKey, Infinity, LOGIN_FAIL_WINDOW_MS);
       return jsonRes(res, 401, { error: 'Неверный логин или пароль' });
     }
-    userHits.delete(failKey);
+    loginFailHits.delete(failKey);
+    let dirty = false;
+    if (typeof user.pass === 'string' && !user.pass.startsWith('scrypt2$')) {
+      user.pass = await hashPassword(rawPass);
+      dirty = true;
+    }
     // Новая версия клиента просит отдельные отметки и обновляет согласия при каждом осознанном входе.
     // Старые beta-сборки временно не блокируем, чтобы OTA-миграция не заперла уже созданные аккаунты.
     if (b.acceptTerms === true && b.privacyConsent === true) {
       const now = Date.now();
       user.termsAcceptedAt = now; user.termsVersion = '2026-07-22';
       user.privacyConsentAt = now; user.privacyConsentVersion = '2026-07-22';
-      saveUsers(db);
+      dirty = true;
     }
-    return jsonRes(res, 200, { token: makeToken(user.id), nick: user.nick, email: user.email });
+    if (dirty) saveUsers(db);
+    const token = makeToken(user.id);
+    setSessionCookie(req, res, token);
+    return jsonRes(res, 200, { token, nick: user.nick, email: user.email });
   }
   if (path === 'verify' && req.method === 'POST') {
     const user = authUser(req);
@@ -889,27 +1355,34 @@ async function handleAuth(req, res, path) {
       u.verifyAttempts = (u.verifyAttempts || 0) + 1; saveUsers(db);
       return jsonRes(res, 400, { error: 'Неверный или просроченный код' });
     }
-    u.emailVerified = true; delete u.verifyCode; delete u.verifyExp; delete u.verifyAttempts; saveUsers(db);
+    u.emailVerified = true; delete u.verifyCode; delete u.verifyExp; delete u.verifyAttempts; delete u.verifyWindowStart; saveUsers(db);
     return jsonRes(res, 200, { ok: true });
   }
   if (path === 'resend' && req.method === 'POST') {
     const user = authUser(req);
     if (!user) return jsonRes(res, 401, { error: 'auth' });
-    if (tooMany(userHits, 'vr:' + user.id, 1, 60 * 1000)) return jsonRes(res, 429, { error: 'Не чаще раза в минуту' });
+    if (tooMany(userActionHits, 'vr:' + user.id, 1, 60 * 1000)) return jsonRes(res, 429, { error: 'Не чаще раза в минуту' });
+    if (tooMany(userActionHits, 'vr-hr:' + user.id, 5, 60 * 60 * 1000)) return jsonRes(res, 429, { error: 'Слишком много запросов кода за час' });
+    if (tooMany(userActionHits, 'vr-day:' + user.id, 10, 24 * 60 * 60 * 1000)) return jsonRes(res, 429, { error: 'Превышен суточный лимит запросов кода' });
     const db = loadUsers(); const u = db.users.find(x => x.id === user.id);
     if (u.emailVerified !== false) return jsonRes(res, 200, { ok: true });
+    const now = Date.now();
+    if (!u.verifyWindowStart || now - u.verifyWindowStart >= 60 * 60 * 1000) {
+      u.verifyWindowStart = now;
+      u.verifyAttempts = 0;
+    }
     newVerifyCode(u); saveUsers(db);
     return jsonRes(res, 200, { ok: true });
   }
   if (path === 'forgot' && req.method === 'POST') {
     // Всегда отвечаем ok — не раскрываем, зарегистрирована ли почта.
-    if (tooMany(ipHits, 'fg:' + clientIp(req), 3, 60 * 1000)) return jsonRes(res, 429, { error: 'Слишком часто, подождите минуту' });
+    if (tooMany(authIpHits, 'fg:' + clientIp(req), 3, 60 * 1000)) return jsonRes(res, 429, { error: 'Слишком часто, подождите минуту' });
     const b = await readBody(req);
     const email = String((b && b.email) || '').trim().toLowerCase();
     if (!email) return jsonRes(res, 400, { error: 'Укажите почту' });
     // Не больше трёх кодов на почту в час: иначе жертву можно засыпать письмами,
     // а каждый новый код раньше обнулял счётчик попыток и открывал перебор заново.
-    if (tooMany(userHits, 'fg-mail:' + email, 3, 60 * 60 * 1000)) return jsonRes(res, 200, { ok: true });
+    if (tooMany(forgotEmailHits, 'fg-mail:' + email, 3, 60 * 60 * 1000)) return jsonRes(res, 200, { ok: true });
     const db = loadUsers();
     const u = db.users.find(x => x.email === email);
     if (u) {
@@ -926,7 +1399,7 @@ async function handleAuth(req, res, path) {
     return jsonRes(res, 200, { ok: true });
   }
   if (path === 'reset' && req.method === 'POST') {
-    if (tooMany(ipHits, 'rs:' + clientIp(req), 5, 60 * 1000)) return jsonRes(res, 429, { error: 'Слишком много попыток' });
+    if (tooMany(authIpHits, 'rs:' + clientIp(req), 5, 60 * 1000)) return jsonRes(res, 429, { error: 'Слишком много попыток' });
     const b = await readBody(req);
     const email = String((b && b.email) || '').trim().toLowerCase();
     const code = String((b && b.code) || '');
@@ -935,21 +1408,32 @@ async function handleAuth(req, res, path) {
     if (password.length < 8 || password.length > 128) return jsonRes(res, 400, { error: 'Пароль: 8–128 символов' });
     const db = loadUsers();
     const u = db.users.find(x => x.email === email);
-    // Лимит попыток на аккаунт — не даём подобрать 6-значный код перебором даже при обходе IP-лимита.
-    if (u && (u.resetAttempts || 0) >= 5) { delete u.resetCode; delete u.resetExp; saveUsers(db); return jsonRes(res, 429, { error: 'Слишком много попыток — попробуйте через час' }); }
+    if (recentHits(resetFailHits, email, RESET_FAIL_WINDOW_MS) >= RESET_FAIL_LIMIT || (u && (u.resetAttempts || 0) >= 5)) {
+      if (u && (u.resetCode || u.resetExp)) {
+        delete u.resetCode; delete u.resetExp; saveUsers(db);
+      }
+      return jsonRes(res, 429, { error: 'Слишком много попыток — попробуйте через час' });
+    }
     if (!u || !sameCode(code, u.resetCode) || (u.resetExp || 0) < Date.now()) {
+      tooMany(resetFailHits, email, Infinity, RESET_FAIL_WINDOW_MS);
       if (u) { u.resetAttempts = (u.resetAttempts || 0) + 1; saveUsers(db); }
       return jsonRes(res, 400, { error: 'Неверный или просроченный код' });
     }
-    u.pass = hashPassword(password);
+    resetFailHits.delete(email);
+    const wasUnverified = u.emailVerified === false;
+    u.pass = await hashPassword(password);
     delete u.resetCode; delete u.resetExp; delete u.resetAttempts; delete u.resetWindowStart;
     u.emailVerified = true; // владение почтой доказано кодом
+    if (wasUnverified) u.linked = {}; // сбрасываем привязки соцсетей, добавленные до подтверждения почты
     u.tv = (u.tv || 0) + 1; // отзыв всех старых токенов
     saveUsers(db);
-    return jsonRes(res, 200, { token: makeToken(u.id), nick: u.nick, email: u.email });
+    const token = makeToken(u.id);
+    setSessionCookie(req, res, token);
+    return jsonRes(res, 200, { token, nick: u.nick, email: u.email });
   }
   if (path === 'me') {
-    const userId = verifyToken((req.headers['authorization'] || '').replace('Bearer ', ''));
+    const { token } = extractAuthToken(req);
+    const userId = verifyToken(token);
     if (!userId) return jsonRes(res, 401, { error: 'Не авторизован' });
     const user = loadUsers().users.find(u => u.id === userId);
     if (!user) return jsonRes(res, 401, { error: 'Не авторизован' });
@@ -978,12 +1462,66 @@ const SYNC_FILE = dataPath('sync.json');
 // «Файла нет» → дефолт (норма при первом запуске). «Файл есть, но не парсится» → throw:
 // иначе следующий saveJson молча затёр бы всё хранилище дефолтом (полная потеря чата/ЛС и т.п.).
 // throw ловится общим обработчиком route() → клиент получит 500, данные останутся нетронуты.
+let syncMemCache = null;
+let syncDirty = false;
+let syncDirtySince = 0;
+let syncFlushTimer = null;
+const SYNC_FLUSH_DELAY_MS = Number(process.env.ANIPULSE_SYNC_WRITE_DELAY_MS ?? 45000);
+const SYNC_MAX_DEFER_MS = 120000;
+
+function flushSyncStore() {
+  if (syncFlushTimer) { clearTimeout(syncFlushTimer); syncFlushTimer = null; }
+  if (!syncDirty || !syncMemCache) return;
+  fs.writeFileSync(SYNC_FILE + '.tmp', JSON.stringify(syncMemCache));
+  fs.renameSync(SYNC_FILE + '.tmp', SYNC_FILE);
+  syncDirty = false;
+  syncDirtySince = 0;
+}
+
+function scheduleSyncFlush() {
+  if (!syncDirty) syncDirtySince = Date.now();
+  syncDirty = true;
+  if (Date.now() - syncDirtySince >= SYNC_MAX_DEFER_MS) {
+    try { flushSyncStore(); } catch (e) { console.error('sync flush failed:', e.message); }
+    return;
+  }
+  if (!syncFlushTimer) {
+    syncFlushTimer = setTimeout(() => {
+      syncFlushTimer = null;
+      try { flushSyncStore(); } catch (e) { console.error('sync flush failed:', e.message); }
+    }, SYNC_FLUSH_DELAY_MS);
+    if (typeof syncFlushTimer.unref === 'function') syncFlushTimer.unref();
+  }
+}
+
+function flushAllGatewayStores() {
+  try { flushSyncStore(); } catch (e) { console.error('shutdown sync flush failed:', e.message); }
+  try { if (typeof analyticsStore !== 'undefined' && analyticsStore.flushAll) analyticsStore.flushAll(); } catch (_) {}
+}
+process.once('beforeExit', flushAllGatewayStores);
+process.once('SIGTERM', () => { flushAllGatewayStores(); process.exit(0); });
+process.once('SIGINT', () => { flushAllGatewayStores(); process.exit(0); });
+
 function loadJson(f, def) {
+  if (f === SYNC_FILE && SYNC_FLUSH_DELAY_MS > 0) {
+    if (syncMemCache) return syncMemCache;
+    let raw;
+    try { raw = fs.readFileSync(f, 'utf8'); } catch (e) { syncMemCache = def; return syncMemCache; }
+    try { syncMemCache = JSON.parse(raw); return syncMemCache; } catch (e) { throw new Error(`corrupt json store ${f}: ${e.message}`); }
+  }
   let raw;
   try { raw = fs.readFileSync(f, 'utf8'); } catch (e) { return def; }
   try { return JSON.parse(raw); } catch (e) { throw new Error(`corrupt json store ${f}: ${e.message}`); }
 }
-function saveJson(f, obj) { fs.writeFileSync(f + '.tmp', JSON.stringify(obj)); fs.renameSync(f + '.tmp', f); }
+function saveJson(f, obj) {
+  if (f === SYNC_FILE && SYNC_FLUSH_DELAY_MS > 0) {
+    syncMemCache = obj;
+    scheduleSyncFlush();
+    return;
+  }
+  fs.writeFileSync(f + '.tmp', JSON.stringify(obj));
+  fs.renameSync(f + '.tmp', f);
+}
 const REPORT_RETENTION_MS = 3 * 365 * 24 * 60 * 60 * 1000;
 function loadReports() {
   const all = loadJson(REPORTS_FILE, { seq: 0, items: [] });
@@ -1000,7 +1538,8 @@ setInterval(() => {
   try { loadReports(); } catch (e) { console.error('report retention cleanup failed:', e.message); }
 }, 24 * 60 * 60 * 1000).unref();
 function authUser(req) {
-  const userId = verifyToken((req.headers['authorization'] || '').replace('Bearer ', ''));
+  const { token } = extractAuthToken(req);
+  const userId = verifyToken(token);
   if (!userId) return null;
   const u = loadUsers().users.find(x => x.id === userId) || null;
   if (u) touchLastSeen(u);
@@ -1053,10 +1592,18 @@ function sanitizeHiddenContinue(raw) {
 }
 function syncResponse(entry) {
   return {
-    progress: Object.values(entry.progress || {}).slice(-5000),
+    progress: Object.values(entry.progress || {}).slice(-5000).map(({ ranking, ...progress }) => progress),
     favorites: Object.values(entry.favorites || {}).slice(-2000),
     hiddenContinue: entry.hiddenContinue || {},
   };
+}
+function pruneObjectByTimestamp(obj, maxKeys, getTs) {
+  const keys = Object.keys(obj);
+  if (keys.length <= maxKeys) return;
+  keys.sort((a, b) => getTs(obj[a]) - getTs(obj[b]));
+  for (let i = 0; i < keys.length - maxKeys; i++) {
+    delete obj[keys[i]];
+  }
 }
 async function handleSync(req, res) {
   const user = authUser(req);
@@ -1070,16 +1617,30 @@ async function handleSync(req, res) {
   };
   if (req.method === 'GET') return jsonRes(res, 200, syncResponse(readEntry(loadJson(SYNC_FILE, { users: {} }))));
   if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
-  if (tooMany(userHits, 'sync:' + user.id, 120, 60 * 60 * 1000)) return jsonRes(res, 429, { error: 'rate limit' });
+  if (tooMany(userActionHits, 'sync:' + user.id, 120, 60 * 60 * 1000)) return jsonRes(res, 429, { error: 'rate limit' });
   const body = await readBody(req);
   // Снапшот берём ПОСЛЕ await: взятый до него затирал бы записи параллельных
   // синхронизаций других аккаунтов целиком (lost update по всему файлу).
   const all = loadJson(SYNC_FILE, { users: {} });
   const entry = readEntry(all);
+  const nowMs = Date.now();
+  if (nowMs - (entry.rankingSamplesPrunedAt || 0) >= DAY_MS) {
+    for (const progress of Object.values(entry.progress)) {
+      if (progress?.ranking) {
+        progress.ranking.watchSamples = recentWatchSamples(progress.ranking, nowMs);
+      }
+    }
+    entry.rankingSamplesPrunedAt = nowMs;
+  }
+  // Сохраняем уже выполненные условия для старых записей до их первого обновления.
+  const previousAchievementCount = entry.earnedAchievements?.length || 0;
+  rememberAchievements(entry, calculateUserStats(user.id, entry, { nowMs }));
   for (const raw of Array.isArray(body && body.progress) ? body.progress.slice(0, 5000) : []) {
     const item = sanitizeSyncProgress(raw); if (!item) continue;
     const key = item.animeId + ':' + item.episode, old = entry.progress[key];
-    if (!old || Number(item.updatedAt) >= Number(old.updatedAt || 0)) entry.progress[key] = item;
+    if (!old || Number(item.updatedAt) >= Number(old.updatedAt || 0)) {
+      entry.progress[key] = { ...item, ranking: mergeEpisodeRanking(old, item, nowMs) };
+    }
   }
   for (const raw of Array.isArray(body && body.favorites) ? body.favorites.slice(0, 2000) : []) {
     const item = sanitizeSyncFavorite(raw); if (!item) continue;
@@ -1091,10 +1652,15 @@ async function handleSync(req, res) {
     const prev = Number(entry.hiddenContinue[k] || 0);
     if (ts >= prev) entry.hiddenContinue[k] = ts;
   }
+  pruneObjectByTimestamp(entry.progress, 5000, v => Number(v && v.updatedAt) || 0);
+  pruneObjectByTimestamp(entry.favorites, 2000, v => Number(v && v.updatedAt) || 0);
+  pruneObjectByTimestamp(entry.hiddenContinue, 2000, v => Number(v) || 0);
+  const computed = calculateUserStats(user.id, entry, { nowMs });
+  rememberAchievements(entry, computed);
   all.users[user.id] = entry;
   saveJson(SYNC_FILE, all);
+  if (entry.earnedAchievements.length > previousAchievementCount) flushSyncStore();
   // Держим stats в users.json синхронными с истиной из sync.json.
-  const computed = calculateUserStats(user.id, entry);
   const usersDb = loadUsers();
   const u = usersDb.users.find(x => x.id === user.id);
   if (u) {
@@ -1106,38 +1672,190 @@ async function handleSync(req, res) {
     };
     saveUsers(usersDb);
   }
-  leaderboardCache = { exp: 0, data: null };
+  clearLeaderboardCache();
   return jsonRes(res, 200, syncResponse(entry));
 }
 
-// ===== Статистика просмотров, ранги и Таблица лидеров =====
+// ===== Статистика просмотров, ранги, достижения и Таблица лидеров =====
+const MAX_DAILY_RANK_EPISODES = 40;
+const DAY_MS = 86400_000;
+const RANKING_WINDOW_MS = 30 * DAY_MS;
+const MSK_OFFSET_MS = 3 * 60 * 60 * 1000;
+
 function getLevelInfo(episodesCount) {
-  if (episodesCount >= 500) return { level: 6, title: 'Легенда', badge: '⚡💎', nextTarget: null };
-  if (episodesCount >= 300) return { level: 5, title: 'Сенсей', badge: '👑', nextTarget: 500 };
-  if (episodesCount >= 150) return { level: 4, title: 'Отаку', badge: '⭐', nextTarget: 300 };
-  if (episodesCount >= 50)  return { level: 3, title: 'Анимешник', badge: '🔥', nextTarget: 150 };
-  if (episodesCount >= 10)  return { level: 2, title: 'Любитель', badge: '🍿', nextTarget: 50 };
-  return { level: 1, title: 'Новичок', badge: '🌱', nextTarget: 10 };
+  if (episodesCount >= 500) return { level: 6, title: 'Легенда', badge: '⚡💎', minTarget: 500, nextTarget: null };
+  if (episodesCount >= 300) return { level: 5, title: 'Сенсей', badge: '👑', minTarget: 300, nextTarget: 500 };
+  if (episodesCount >= 150) return { level: 4, title: 'Отаку', badge: '⭐', minTarget: 150, nextTarget: 300 };
+  if (episodesCount >= 50)  return { level: 3, title: 'Анимешник', badge: '🔥', minTarget: 50, nextTarget: 150 };
+  if (episodesCount >= 10)  return { level: 2, title: 'Любитель', badge: '🍿', minTarget: 10, nextTarget: 50 };
+  return { level: 1, title: 'Новичок', badge: '🌱', minTarget: 0, nextTarget: 10 };
 }
 
-function calculateUserStats(userId, syncEntry) {
-  const progressItems = Object.values(syncEntry && syncEntry.progress || {});
-  const favoriteItems = Object.values(syncEntry && syncEntry.favorites || {});
+function mskDayKey(ts) {
+  const d = new Date(Number(ts) + MSK_OFFSET_MS);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
 
-  let watchedEpisodesCount = 0;
+function mskHour(ts) {
+  return new Date(Number(ts) + MSK_OFFSET_MS).getUTCHours();
+}
+
+function dayKeyToEpochDays(dayKey) {
+  const [y, m, d] = dayKey.split('-').map(Number);
+  return Math.floor(Date.UTC(y, m - 1, d) / 86400000);
+}
+
+function computeStreaks(dayKeys, nowMs = Date.now()) {
+  if (!dayKeys || dayKeys.length === 0) return { streakDays: 0, bestStreakDays: 0 };
+  const sortedEpochDays = Array.from(new Set(dayKeys.map(dayKeyToEpochDays))).sort((a, b) => a - b);
+  let best = 1;
+  let run = 1;
+  for (let i = 1; i < sortedEpochDays.length; i++) {
+    if (sortedEpochDays[i] === sortedEpochDays[i - 1] + 1) {
+      run++;
+      if (run > best) best = run;
+    } else {
+      run = 1;
+    }
+  }
+  const todayEpoch = dayKeyToEpochDays(mskDayKey(nowMs));
+  const lastEpoch = sortedEpochDays[sortedEpochDays.length - 1];
+  let current = 0;
+  if (lastEpoch >= todayEpoch - 1) {
+    current = 1;
+    for (let i = sortedEpochDays.length - 2; i >= 0; i--) {
+      if (sortedEpochDays[i] === sortedEpochDays[i + 1] - 1) current++;
+      else break;
+    }
+  }
+  return { streakDays: current, bestStreakDays: best };
+}
+
+/**
+ * Мягкая антинакрутка: серия засчитывается, если у неё есть реальный прогресс или длительность
+ * (>= 1 мин и >= 80% просмотра, либо watched=true при positionMs >= 60с / durationMs >= 60с).
+ * Отсекает пустой спам вида { watched: true, positionMs: 0, durationMs: 0 } и ролики короче минуты.
+ */
+function isCredibleWatchedEpisode(p) {
+  if (!p || p.deleted) return false;
+  const pos = Number(p.positionMs) || 0;
+  const dur = Number(p.durationMs) || 0;
+  if (dur > 0 && dur < 60_000) return false;
+  if (dur >= 60_000 && pos >= 0.8 * dur) return true;
+  if (p.watched === true) {
+    return pos >= 60_000 || dur >= 60_000;
+  }
+  return false;
+}
+
+function episodeWatchMs(progress) {
+  if (!progress || progress.deleted) return 0;
+  const position = Math.max(0, Number(progress.positionMs) || 0);
+  const duration = Math.max(0, Number(progress.durationMs) || 0);
+  return Math.min(position, duration || 7200_000);
+}
+
+function episodeRanking(progress) {
+  if (progress?.ranking) return progress.ranking;
+  // У старых записей известна только дата последнего сохранения.
+  const at = Number(progress?.updatedAt) || 0;
+  const watchMs = episodeWatchMs(progress);
+  return {
+    completedAt: isCredibleWatchedEpisode(progress) ? at : null,
+    watchMs,
+    watchSamples: watchMs && at > 0 ? [[at, watchMs]] : [],
+  };
+}
+
+function recentWatchSamples(ranking, nowMs) {
+  return ranking.watchSamples.filter(([stamp]) => stamp >= nowMs - RANKING_WINDOW_MS);
+}
+
+function mergeEpisodeRanking(previous, progress, nowMs) {
+  const ranking = episodeRanking(previous);
+  const at = Math.min(nowMs, progress.updatedAt);
+  const watchMs = Math.max(ranking.watchMs, episodeWatchMs(progress));
+  const watchSamples = recentWatchSamples(ranking, nowMs);
+  if (watchMs > ranking.watchMs && at >= nowMs - RANKING_WINDOW_MS) {
+    watchSamples.push([at, watchMs - ranking.watchMs]);
+  }
+  return {
+    completedAt: ranking.completedAt ?? (isCredibleWatchedEpisode(progress) ? at : null),
+    watchMs,
+    watchSamples,
+  };
+}
+
+function normalizeLeaderboardPeriod(raw) {
+  if (raw === 'week' || raw === 'month') return raw;
+  return 'all';
+}
+
+function calculateUserStats(userId, syncEntry, options = {}) {
+  const period = normalizeLeaderboardPeriod(options.period);
+  const nowMs = options.nowMs || Date.now();
+  const cutoffMs = period === 'week'
+    ? nowMs - 7 * DAY_MS
+    : period === 'month'
+      ? nowMs - RANKING_WINDOW_MS
+      : 0;
+
+  const progressItems = Object.values((syncEntry && syncEntry.progress) || {});
+  const favoriteItems = Object.values((syncEntry && syncEntry.favorites) || {});
+
   let totalWatchMs = 0;
   const startedSet = new Set();
+  const dailyCounts = new Map();
+  const periodDailyCounts = new Map();
+  let nightEpisodesCount = 0;
+  let periodWatchMs = 0;
+
   for (const p of progressItems) {
-    if (p && !p.deleted) {
-      startedSet.add(p.animeId);
-      if (p.watched === true || (p.durationMs > 0 && p.positionMs >= 0.8 * p.durationMs)) {
-        watchedEpisodesCount++;
+    if (!p) continue;
+    if (!p.deleted) startedSet.add(p.animeId);
+    const { completedAt, watchMs, watchSamples } = episodeRanking(p);
+    totalWatchMs += watchMs;
+    if (cutoffMs) {
+      for (const [at, delta] of watchSamples) {
+        if (at >= cutoffMs && at <= nowMs) periodWatchMs += delta;
       }
-      if (p.positionMs > 0) {
-        totalWatchMs += Math.min(p.positionMs, p.durationMs || p.positionMs);
+    }
+    if (completedAt != null) {
+      const dayKey = completedAt > 0 ? mskDayKey(completedAt) : 'legacy';
+      dailyCounts.set(dayKey, (dailyCounts.get(dayKey) || 0) + 1);
+      if (completedAt > 0) {
+        const hour = mskHour(completedAt);
+        if (hour >= 1 && hour < 5) nightEpisodesCount++;
+      }
+      if (cutoffMs && completedAt >= cutoffMs && completedAt <= nowMs) {
+        periodDailyCounts.set(dayKey, (periodDailyCounts.get(dayKey) || 0) + 1);
       }
     }
   }
+
+  // Суточный лимит против массовой накрутки (не больше 40 серий в зачёт за одни сутки).
+  let allTimeEpisodesWatched = 0;
+  let maxEpisodesInSingleDay = 0;
+  const realDayKeys = [];
+  for (const [dayKey, count] of dailyCounts.entries()) {
+    const capped = Math.min(count, MAX_DAILY_RANK_EPISODES);
+    allTimeEpisodesWatched += capped;
+    if (dayKey !== 'legacy') {
+      realDayKeys.push(dayKey);
+      if (capped > maxEpisodesInSingleDay) maxEpisodesInSingleDay = capped;
+    }
+  }
+
+  let periodEpisodesWatched = 0;
+  for (const count of periodDailyCounts.values()) {
+    periodEpisodesWatched += Math.min(count, MAX_DAILY_RANK_EPISODES);
+  }
+
+  const episodesWatched = period === 'all' ? allTimeEpisodesWatched : periodEpisodesWatched;
+  const effectiveWatchMs = period === 'all' ? totalWatchMs : periodWatchMs;
 
   let completedTitlesCount = 0;
   let favoritesCount = 0;
@@ -1150,27 +1868,126 @@ function calculateUserStats(userId, syncEntry) {
     }
   }
 
-  const watchMinutes = Math.round(totalWatchMs / 60000);
+  const watchMinutes = Math.round(effectiveWatchMs / 60000);
   const watchHours = +(watchMinutes / 60).toFixed(1);
-  const levelInfo = getLevelInfo(watchedEpisodesCount);
+  const allTimeWatchHours = +(Math.round(totalWatchMs / 60000) / 60).toFixed(1);
+  const levelInfo = getLevelInfo(allTimeEpisodesWatched);
+  const { streakDays, bestStreakDays } = computeStreaks(realDayKeys, nowMs);
 
   return {
-    episodesWatched: watchedEpisodesCount,
+    episodesWatched,
+    allTimeEpisodesWatched,
     watchMinutes,
     watchHours,
+    allTimeWatchHours,
+    allTimeWatchMs: totalWatchMs,
     startedTitles: startedSet.size,
     completedTitles: completedTitlesCount,
     favoritesCount,
     level: levelInfo.level,
     levelTitle: levelInfo.title,
     badge: levelInfo.badge,
+    currentLevelMin: levelInfo.minTarget,
     nextTarget: levelInfo.nextTarget,
+    streakDays,
+    bestStreakDays,
+    maxEpisodesInSingleDay,
+    nightEpisodesCount,
   };
 }
 
-let leaderboardCache = { exp: 0, data: null };
+function computeUserAchievements(stats, extras = {}, earned = []) {
+  const ep = stats.allTimeEpisodesWatched != null ? stats.allTimeEpisodesWatched : (stats.episodesWatched || 0);
+  const hours = Math.floor(stats.allTimeWatchMs / 3600_000);
+  const completed = stats.completedTitles || 0;
+  const favs = stats.favoritesCount || 0;
+  const bestStreak = stats.bestStreakDays || 0;
+  const maxDay = stats.maxEpisodesInSingleDay || 0;
+  const night = stats.nightEpisodesCount || 0;
+  const commentsCount = extras.commentsCount || 0;
+  const ratingsCount = extras.ratingsCount || 0;
+  const allTimeRank = extras.allTimeRank || 0;
 
-function generateLeaderboard() {
+  const defs = [
+    { id: 'first_episode', title: 'Первая серия', description: 'Досмотреть первую серию до конца', category: 'watch', rarity: 'common', icon: 'play', value: ep, target: 1 },
+    { id: 'episodes_25', title: 'Втянулся', description: 'Посмотреть 25 серий аниме', category: 'watch', rarity: 'common', icon: 'flame', value: ep, target: 25 },
+    { id: 'episodes_100', title: 'Сотня серий', description: 'Посмотреть 100 серий аниме', category: 'watch', rarity: 'rare', icon: 'star', value: ep, target: 100 },
+    { id: 'episodes_500', title: 'Живая легенда', description: 'Посмотреть 500 серий аниме', category: 'watch', rarity: 'legendary', icon: 'crown', value: ep, target: 500 },
+    { id: 'watch_hours_50', title: '50 часов в эфире', description: 'Набрать 50 часов просмотра', category: 'watch', rarity: 'rare', icon: 'clock', value: hours, target: 50 },
+    { id: 'marathon_day', title: 'Марафонец', description: 'Посмотреть 5+ серий за один день', category: 'watch', rarity: 'rare', icon: 'bolt', value: maxDay, target: 5 },
+    { id: 'night_owl', title: 'Ночной дозор', description: 'Досмотреть серию ночью (01:00–05:00 МСК)', category: 'watch', rarity: 'rare', icon: 'moon', value: night, target: 1 },
+    { id: 'streak_3', title: 'В ритме', description: 'Смотреть аниме 3 дня подряд', category: 'watch', rarity: 'common', icon: 'streak', value: bestStreak, target: 3 },
+    { id: 'streak_7', title: 'Неделя без пауз', description: 'Смотреть аниме 7 дней подряд', category: 'watch', rarity: 'epic', icon: 'streak', value: bestStreak, target: 7 },
+    { id: 'streak_30', title: 'Железный ритм', description: 'Смотреть аниме 30 дней подряд', category: 'watch', rarity: 'legendary', icon: 'streak', value: bestStreak, target: 30 },
+    { id: 'first_completed', title: 'Первый финал', description: 'Завершить первый тайтл в «Моё»', category: 'collection', rarity: 'common', icon: 'check', value: completed, target: 1 },
+    { id: 'completed_10', title: 'Мастер финалов', description: 'Завершить 10 тайтлов', category: 'collection', rarity: 'epic', icon: 'trophy', value: completed, target: 10 },
+    { id: 'collector_25', title: 'Коллекционер', description: 'Собрать 25 тайтлов в «Моё»', category: 'collection', rarity: 'rare', icon: 'bookmark', value: favs, target: 25 },
+    { id: 'first_comment', title: 'Голос зала', description: 'Оставить первый комментарий', category: 'social', rarity: 'common', icon: 'chat', value: commentsCount, target: 1 },
+    { id: 'critic_10', title: 'Критик', description: 'Оценить 10 разных тайтлов', category: 'social', rarity: 'rare', icon: 'heart', value: ratingsCount, target: 10 },
+    { id: 'top_10', title: 'Элита AniPulse', description: 'Войти в Топ-10 зрителей (от 10 серий)', category: 'loyalty', rarity: 'epic', icon: 'medal', value: (allTimeRank > 0 && allTimeRank <= 10 && ep >= 10) ? 1 : 0, target: 1 },
+  ];
+
+  const achievements = defs.map(d => ({
+    id: d.id,
+    title: d.title,
+    description: d.description,
+    category: d.category,
+    rarity: d.rarity,
+    icon: d.icon,
+    progress: earned.includes(d.id) ? d.target : Math.min(d.value, d.target),
+    target: d.target,
+    unlocked: earned.includes(d.id) || d.value >= d.target,
+  }));
+  const achievementsUnlocked = achievements.filter(a => a.unlocked).length;
+  return { achievements, achievementsUnlocked, achievementsTotal: achievements.length };
+}
+
+function rememberAchievements(entry, stats, extras) {
+  const earned = entry.earnedAchievements || [];
+  const result = computeUserAchievements(stats, extras, earned);
+  entry.earnedAchievements = result.achievements.filter(a => a.unlocked).map(a => a.id);
+  return result;
+}
+
+function achievementSnapshot(syncDb, userId, stats, extras) {
+  syncDb.users ||= {};
+  const entry = syncDb.users[userId] || {};
+  const previousCount = entry.earnedAchievements?.length || 0;
+  const result = rememberAchievements(entry, stats, extras);
+  if (entry.earnedAchievements.length > previousCount) {
+    syncDb.users[userId] = entry;
+    saveJson(SYNC_FILE, syncDb);
+    flushSyncStore();
+  }
+  return result;
+}
+
+function rememberAchievement(userId, id) {
+  const syncDb = loadJson(SYNC_FILE, { users: {} });
+  const entry = syncDb.users[userId] ||= {};
+  const earned = entry.earnedAchievements ||= [];
+  if (earned.includes(id)) return;
+  earned.push(id);
+  saveJson(SYNC_FILE, syncDb);
+  flushSyncStore();
+}
+
+function countUserSocialActivity(userId, commentsMap, ratingsMap) {
+  const comments = commentsMap || loadJson(COMMENTS_FILE, {});
+  const ratings = ratingsMap || loadJson(RATINGS_FILE, {});
+  const commentsCount = Object.values(comments).reduce((a, list) => a + list.filter(c => c.userId === userId).length, 0);
+  const ratingsCount = Object.values(ratings).filter(v => v[userId] != null).length;
+  return { commentsCount, ratingsCount };
+}
+
+let leaderboardCache = { all: { exp: 0, data: null }, month: { exp: 0, data: null }, week: { exp: 0, data: null } };
+
+function clearLeaderboardCache() {
+  leaderboardCache = { all: { exp: 0, data: null }, month: { exp: 0, data: null }, week: { exp: 0, data: null } };
+}
+
+function generateLeaderboard(period = 'all') {
+  const p = normalizeLeaderboardPeriod(period);
   const syncDb = loadJson(SYNC_FILE, { users: {} });
   const usersDb = loadUsers().users || [];
   const userMap = new Map();
@@ -1184,8 +2001,8 @@ function generateLeaderboard() {
   for (const [userIdStr, entry] of Object.entries(syncDb.users || {})) {
     const user = userMap.get(userIdStr);
     if (!user) continue;
-    const stats = calculateUserStats(user.id, entry);
-    if (stats.episodesWatched > 0 || stats.watchMinutes > 0) {
+    const stats = calculateUserStats(user.id, entry, { period: p });
+    if (stats.episodesWatched > 0 || (p === 'all' && stats.watchMinutes > 0)) {
       const av = avatarOf(user);
       list.push({
         userId: user.id,
@@ -1200,6 +2017,7 @@ function generateLeaderboard() {
         level: stats.level,
         levelTitle: stats.levelTitle,
         badge: stats.badge,
+        streakDays: stats.streakDays,
       });
     }
   }
@@ -1213,13 +2031,15 @@ function generateLeaderboard() {
   return list;
 }
 
-function getLeaderboardData() {
+function getLeaderboardData(period = 'all') {
+  const p = normalizeLeaderboardPeriod(period);
   const now = Date.now();
-  if (leaderboardCache.data && leaderboardCache.exp > now) {
-    return leaderboardCache.data;
+  const bucket = leaderboardCache[p];
+  if (bucket && bucket.data && bucket.exp > now) {
+    return bucket.data;
   }
-  const allRanked = generateLeaderboard();
-  leaderboardCache = {
+  const allRanked = generateLeaderboard(p);
+  leaderboardCache[p] = {
     exp: now + 60 * 1000,
     data: allRanked,
   };
@@ -1228,7 +2048,9 @@ function getLeaderboardData() {
 
 async function handleLeaderboard(req, res) {
   const currentUser = authUser(req);
-  const allRanked = getLeaderboardData();
+  const periodMatch = String(req.url || '').match(/[?&]period=(all|month|week)\b/);
+  const period = normalizeLeaderboardPeriod(periodMatch ? periodMatch[1] : 'all');
+  const allRanked = getLeaderboardData(period);
   const top50 = allRanked.slice(0, 50);
 
   let myRank = null;
@@ -1238,7 +2060,7 @@ async function handleLeaderboard(req, res) {
       myRank = found;
     } else {
       const syncDb = loadJson(SYNC_FILE, { users: {} });
-      const stats = calculateUserStats(currentUser.id, syncDb.users && syncDb.users[currentUser.id]);
+      const stats = calculateUserStats(currentUser.id, syncDb.users && syncDb.users[currentUser.id], { period });
       const av = avatarOf(currentUser);
       myRank = {
         rank: allRanked.length + 1,
@@ -1254,11 +2076,13 @@ async function handleLeaderboard(req, res) {
         level: stats.level,
         levelTitle: stats.levelTitle,
         badge: stats.badge,
+        streakDays: stats.streakDays,
       };
     }
   }
 
   return jsonRes(res, 200, {
+    period,
     leaderboard: top50,
     totalParticipants: allRanked.length,
     myRank,
@@ -1270,11 +2094,15 @@ async function handleMyStats(req, res) {
   if (!currentUser) return jsonRes(res, 401, { error: 'auth' });
   const syncDb = loadJson(SYNC_FILE, { users: {} });
   const entry = syncDb.users && syncDb.users[currentUser.id];
-  const stats = calculateUserStats(currentUser.id, entry);
-  const allRanked = getLeaderboardData();
+  const stats = calculateUserStats(currentUser.id, entry, { period: 'all' });
+  const allRanked = getLeaderboardData('all');
   const rankEntry = allRanked.find(x => x.userId === currentUser.id);
   const rank = rankEntry ? rankEntry.rank : (allRanked.length + 1);
   const av = avatarOf(currentUser);
+  const { commentsCount, ratingsCount } = countUserSocialActivity(currentUser.id);
+  const ach = achievementSnapshot(syncDb, currentUser.id, stats, {
+    commentsCount, ratingsCount, allTimeRank: rankEntry ? rankEntry.rank : 0,
+  });
 
   return jsonRes(res, 200, {
     userId: currentUser.id,
@@ -1284,7 +2112,10 @@ async function handleMyStats(req, res) {
     avatarCustom: av === -1,
     rank,
     totalParticipants: allRanked.length,
+    commentsCount,
+    ratingsCount,
     ...stats,
+    ...ach,
   });
 }
 
@@ -1360,6 +2191,7 @@ function deleteAccountData(user) {
   const sync = loadJson(SYNC_FILE, { users: {} });
   if (sync.users) delete sync.users[user.id];
   saveJson(SYNC_FILE, sync);
+  flushSyncStore();
   analyticsStore.anonymizeUser(ANALYTICS_FILE, user.id);
 
   const reports = loadReports();
@@ -1398,7 +2230,7 @@ function deleteAccountData(user) {
   }
   oauthStateSweepSave(oauth);
   lastSeenMem.delete(user.id);
-  for (const key of [...userHits.keys()]) if (key.endsWith(':' + user.id)) userHits.delete(key);
+  for (const key of [...userActionHits.keys()]) if (key.endsWith(':' + user.id)) userActionHits.delete(key);
 
   // Save the account removal last. If cleanup of any auxiliary store fails, the
   // token remains usable so the user can retry instead of being left half-deleted.
@@ -1514,7 +2346,7 @@ async function handleDm(req, res) {
   }
   if (req.method === 'GET') {
     const all = loadJson(DM_FILE, { seq: 0, threads: {}, lastRead: {} });
-    const withNick = decodeURIComponent(String((req.url.match(/[?&]with=([^&]+)/) || [])[1] || ''));
+    const withNick = safeDecodeURIComponent((req.url.match(/[?&]with=([^&]+)/) || [])[1] || '');
     const other = loadUsers().users.find(u => u.nick && u.nick.toLowerCase() === withNick.toLowerCase());
     if (!other) return jsonRes(res, 404, { error: 'Пользователь не найден' });
     if (blockedEither(blocksDb(), user.id, other.id)) return jsonRes(res, 403, { error: 'Переписка недоступна: один из вас заблокировал другого' });
@@ -1535,7 +2367,7 @@ async function handleDm(req, res) {
     if (!toNick || !text) return jsonRes(res, 400, { error: 'Пустое сообщение' });
     if (hasViolence(text)) return jsonRes(res, 400, { error: 'Сообщение нарушает правила и не отправлено' });
     text = filterProfanity(text);
-    if (tooMany(userHits, 'dm:' + user.id, 10, 60 * 1000)) return jsonRes(res, 429, { error: 'Не так быстро — до 10 ЛС в минуту' });
+    if (tooMany(userActionHits, 'dm:' + user.id, 10, 60 * 1000)) return jsonRes(res, 429, { error: 'Не так быстро — до 10 ЛС в минуту' });
     const other = loadUsers().users.find(u => u.nick && u.nick.toLowerCase() === toNick.toLowerCase());
     if (!other) return jsonRes(res, 404, { error: 'Пользователь не найден' });
     if (other.id === user.id) return jsonRes(res, 400, { error: 'Нельзя писать себе' });
@@ -1611,8 +2443,10 @@ function publicUser(u, { showPresence = false, syncDb = null } = {}) {
 }
 
 async function handleUserCard(req, res) {
-  let nick = '';
-  try { nick = decodeURIComponent(String((req.url.match(/[?&]nick=([^&]+)/) || [])[1] || '')); } catch (_) { nick = ''; }
+  if (tooMany(proxyIpHits, 'user-card:' + clientIp(req), 60, 60 * 1000)) {
+    return jsonRes(res, 429, { error: 'rate limit' });
+  }
+  const nick = safeDecodeURIComponent((req.url.match(/[?&]nick=([^&]+)/) || [])[1] || '');
   if (!nick) return jsonRes(res, 404, { error: 'Пользователь не найден' });
   const db = loadUsers();
   const u = db.users.find(x => x.nick && x.nick.toLowerCase() === nick.toLowerCase());
@@ -1641,11 +2475,6 @@ async function handleUserCard(req, res) {
   }
   const syncDb = loadJson(SYNC_FILE, { users: {} });
   const out = publicUser(u, { showPresence: !!me && (me.id === u.id || areFriends), syncDb });
-  // активность в соцчасти
-  const comments = loadJson(COMMENTS_FILE, {});
-  out.commentsCount = Object.values(comments).reduce((a, list) => a + list.filter(c => c.userId === u.id).length, 0);
-  const ratings = loadJson(RATINGS_FILE, {});
-  out.ratingsCount = Object.values(ratings).filter(v => v[u.id] != null).length;
   // отношения с запрашивающим
   if (me && me.id !== u.id) {
     const fdb = friendsDb();
@@ -1656,7 +2485,23 @@ async function handleUserCard(req, res) {
     out.blocked = false;
     out.blockedByTarget = false;
   } else if (me) out.friendState = 'self';
-  return jsonRes(res, 200, out);
+  if (out.restricted) return jsonRes(res, 200, out);
+
+  const activity = countUserSocialActivity(u.id);
+  const stats = calculateUserStats(u.id, syncDb.users?.[u.id]);
+  const rank = getLeaderboardData('all').find(x => x.userId === u.id)?.rank || 0;
+  const achievements = computeUserAchievements(stats, { ...activity, allTimeRank: rank }, syncDb.users?.[u.id]?.earnedAchievements || []);
+  return jsonRes(res, 200, {
+    ...out,
+    ...activity,
+    level: stats.level,
+    levelTitle: stats.levelTitle,
+    badge: stats.badge,
+    rank,
+    streakDays: stats.streakDays,
+    bestStreakDays: stats.bestStreakDays,
+    ...achievements,
+  });
 }
 
 async function handleProfileUpdate(req, res) {
@@ -1664,22 +2509,20 @@ async function handleProfileUpdate(req, res) {
   if (!user) return jsonRes(res, 401, { error: 'auth' });
   if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
   if (isBanned(user)) return jsonRes(res, 403, { error: banMessage(user) });
-  if (tooMany(userHits, 'profile:' + user.id, 20, 60 * 1000)) return jsonRes(res, 429, { error: 'rate limit' });
+  if (tooMany(userActionHits, 'profile:' + user.id, 20, 60 * 1000)) return jsonRes(res, 429, { error: 'rate limit' });
   const b = await readBody(req);
   const db = loadUsers();
   const u = db.users.find(x => x.id === user.id);
   if (!u) return jsonRes(res, 404, { error: 'user' });
-  if (b && typeof b.bio === 'string') u.bio = sanitizeText(b.bio, 200);
-  if (b && typeof b.favoriteGenre === 'string') u.favoriteGenre = sanitizeText(b.favoriteGenre, 40);
-  if (b && b.stats && typeof b.stats === 'object') {
-    const clientStats = {
-      watchedEpisodes: Math.min(1_000_000, Math.max(0, Math.trunc(Number(b.stats.watchedEpisodes) || 0))),
-      watchMinutes: Math.min(10_000_000, Math.max(0, Math.trunc(Number(b.stats.watchMinutes) || 0))),
-      startedTitles: Math.min(100_000, Math.max(0, Math.trunc(Number(b.stats.startedTitles) || 0))),
-      favoritesCount: Math.min(100_000, Math.max(0, Math.trunc(Number(b.stats.favoritesCount) || 0))),
-    };
-    u.stats = syncStatsForUser(user.id, clientStats);
+  if (b && typeof b.bio === 'string') {
+    if (user.emailVerified === false) {
+      return jsonRes(res, 403, { error: 'Подтвердите почту, чтобы редактировать описание профиля' });
+    }
+    u.bio = sanitizeText(b.bio, 200);
   }
+  if (b && typeof b.favoriteGenre === 'string') u.favoriteGenre = sanitizeText(b.favoriteGenre, 40);
+  const derivedStats = syncStatsForUser(user.id, null);
+  if (derivedStats) u.stats = derivedStats;
   saveUsers(db);
   return jsonRes(res, 200, { ok: true });
 }
@@ -1737,7 +2580,7 @@ async function handleFriends(req, res) {
         return jsonRes(res, 200, { state: 'friends' });
       }
       if (!theirs.incoming.includes(user.id)) {
-        if (tooMany(userHits, 'fr:' + user.id, 10, 60 * 1000)) return jsonRes(res, 429, { error: 'Не так быстро' });
+        if (tooMany(userActionHits, 'fr:' + user.id, 10, 60 * 1000)) return jsonRes(res, 429, { error: 'Не так быстро' });
         theirs.incoming.push(user.id);
         saveJson(FRIENDS_FILE, fdb);
         addNotification(other.id, {
@@ -1816,8 +2659,9 @@ function removeReportedContent(report) {
   }
   if (report.type === 'comment') {
     const animeId = String(report.animeId || '');
+    if (!isSafeCommentKey(animeId)) return 0;
     const all = loadJson(COMMENTS_FILE, {});
-    const list = all[animeId] || [];
+    const list = commentList(all, animeId);
     all[animeId] = list.filter(c => c.id !== targetId);
     saveJson(COMMENTS_FILE, all);
     return list.length - all[animeId].length;
@@ -1864,6 +2708,7 @@ function banReportedUser(report, bannedUntil) {
   if (target.admin) return { error: 'Нельзя забанить администратора' };
   target.bannedUntil = Math.max(Number(target.bannedUntil) || 0, bannedUntil);
   saveUsers(db);
+  clearLeaderboardCache();
   const notifications = loadJson(NOTIF_FILE, { seq: 0, byUser: {} });
   const existing = notifications.byUser[target.id] || [];
   if (!existing.some(n => n.moderationReportId === report.id)) {
@@ -1875,6 +2720,23 @@ function banReportedUser(report, bannedUntil) {
     });
   }
   return { bannedUntil: target.bannedUntil };
+}
+
+const ADMIN_AUDIT_FILE = dataPath('admin-audit.jsonl');
+const ADMIN_AUDIT_MAX_BYTES = 5 * 1024 * 1024;
+function appendAdminAudit(actorId, action, target, details = {}) {
+  try {
+    try {
+      const stat = fs.statSync(ADMIN_AUDIT_FILE);
+      if (stat.size >= ADMIN_AUDIT_MAX_BYTES) {
+        fs.renameSync(ADMIN_AUDIT_FILE, ADMIN_AUDIT_FILE + '.1');
+      }
+    } catch (_) {}
+    const line = JSON.stringify({ ts: Date.now(), actorId, action, target, ...details }) + '\n';
+    fs.appendFileSync(ADMIN_AUDIT_FILE, line, { mode: 0o600 });
+  } catch (e) {
+    console.error('admin audit write failed:', e.message);
+  }
 }
 
 async function handleAdmin(req, res) {
@@ -1963,6 +2825,7 @@ async function handleAdmin(req, res) {
       completedAt: report.resolvedAt,
     };
     saveJson(REPORTS_FILE, all);
+    appendAdminAudit(user.id, `report.${decisionName}`, String(report.id), { removed, bannedUntil });
     return jsonRes(res, 200, { ok: true, removed, bannedUntil });
   }
   if (req.url.startsWith('/alapi/admin/reports/resolve')) {
@@ -1973,6 +2836,7 @@ async function handleAdmin(req, res) {
     report.resolvedAt = Date.now(); report.resolvedBy = user.nick;
     report.resolution = sanitizeText(b && b.resolution, 300);
     saveJson(REPORTS_FILE, all);
+    appendAdminAudit(user.id, `report.resolve.${report.status}`, String(report.id));
     return jsonRes(res, 200, { ok: true });
   }
   if (req.url.startsWith('/alapi/admin/delete-chat')) {
@@ -1981,16 +2845,21 @@ async function handleAdmin(req, res) {
     const before = chat.messages.length;
     chat.messages = chat.messages.filter(m => m.id !== id);
     saveJson(CHAT_FILE, chat);
-    return jsonRes(res, 200, { removed: before - chat.messages.length });
+    const removed = before - chat.messages.length;
+    appendAdminAudit(user.id, 'delete-chat', String(id), { removed });
+    return jsonRes(res, 200, { removed });
   }
   if (req.url.startsWith('/alapi/admin/delete-comment')) {
     const animeId = String((b && b.animeId) || '');
+    if (!isSafeCommentKey(animeId)) return jsonRes(res, 400, { error: 'animeId required' });
     const id = Number(b && b.id) || 0;
     const all = loadJson(COMMENTS_FILE, {});
-    const list = all[animeId] || [];
+    const list = commentList(all, animeId);
     all[animeId] = list.filter(c => c.id !== id);
     saveJson(COMMENTS_FILE, all);
-    return jsonRes(res, 200, { removed: list.length - all[animeId].length });
+    const removed = list.length - all[animeId].length;
+    appendAdminAudit(user.id, 'delete-comment', `${animeId}:${id}`, { removed });
+    return jsonRes(res, 200, { removed });
   }
   if (req.url.startsWith('/alapi/admin/ban')) {
     const nick = sanitizeText(b && b.nick, 24);
@@ -2001,7 +2870,9 @@ async function handleAdmin(req, res) {
     if (u.admin) return jsonRes(res, 400, { error: 'Нельзя банить админа' });
     u.bannedUntil = hours > 0 ? Date.now() + hours * 3600 * 1000 : 0;
     saveUsers(db);
+    clearLeaderboardCache();
     if (hours > 0) addNotification(u.id, { type: 'system', from: 'AniPulse', text: 'Вы заблокированы на ' + hours + ' ч за нарушение правил' });
+    appendAdminAudit(user.id, hours > 0 ? 'ban' : 'unban', String(u.id), { hours });
     return jsonRes(res, 200, { bannedUntil: u.bannedUntil });
   }
   jsonRes(res, 405, { error: 'method' });
@@ -2050,7 +2921,7 @@ async function handleChat(req, res) {
     if (!text) return jsonRes(res, 400, { error: 'Пустое сообщение' });
     if (hasViolence(text)) return jsonRes(res, 400, { error: 'Сообщение нарушает правила и не отправлено' });
     text = filterProfanity(text);
-    if (tooMany(userHits, 'chat:' + user.id, 5, 60 * 1000)) return jsonRes(res, 429, { error: 'Не так быстро — до 5 сообщений в минуту' });
+    if (tooMany(userActionHits, 'chat:' + user.id, 5, 60 * 1000)) return jsonRes(res, 429, { error: 'Не так быстро — до 5 сообщений в минуту' });
     const chat = loadJson(CHAT_FILE, { seq: 0, messages: [] });
     const msg = { id: ++chat.seq, userId: user.id, nick: user.nick, avatar: avatarOf(user), text, at: Date.now() };
     const rid = Number(b && b.replyTo) || 0;
@@ -2079,31 +2950,78 @@ async function handleChat(req, res) {
 function isSafeCommentKey(id) {
   return /^[\w:.-]{1,40}$/.test(id) && !['__proto__', 'constructor', 'prototype'].includes(id);
 }
+function isStrictCommentKey(id) {
+  return /^\d{1,7}(?::ep\d{1,5})?$/.test(id);
+}
 function commentList(all, id) {
   return Object.prototype.hasOwnProperty.call(all, id) && Array.isArray(all[id]) ? all[id] : [];
 }
+const userDailyKeys = new Map(); // `${userId}:${kind}:${day}` -> Set<string>
+function tooManyDailyUniqueKeys(userId, kind, key, limit = 200) {
+  const day = new Date().toISOString().slice(0, 10);
+  const bucketKey = `${userId}:${kind}:${day}`;
+  if (userDailyKeys.size > 5000) {
+    for (const k of userDailyKeys.keys()) {
+      if (!k.endsWith(':' + day)) userDailyKeys.delete(k);
+    }
+    if (userDailyKeys.size > 5000) {
+      const first = userDailyKeys.keys().next().value;
+      if (first !== undefined) userDailyKeys.delete(first);
+    }
+  }
+  let set = userDailyKeys.get(bucketKey);
+  if (!set) {
+    set = new Set();
+    userDailyKeys.set(bucketKey, set);
+  }
+  if (set.has(key)) return false;
+  if (set.size >= limit) return true;
+  set.add(key);
+  return false;
+}
 async function handleComments(req, res) {
-  const animeId = decodeURIComponent(String((req.url.match(/[?&]animeId=([\w:.%-]+)/) || [])[1] || ''));
+  const animeId = safeDecodeURIComponent((req.url.match(/[?&]animeId=([\w:.%-]+)/) || [])[1] || '');
   if (req.method === 'GET') {
     if (!animeId) return jsonRes(res, 400, { error: 'animeId required' });
     const all = loadJson(COMMENTS_FILE, {});
     const avByNick = {};
+    const rankById = new Map();
+    for (const r of getLeaderboardData('all')) {
+      rankById.set(r.userId, r);
+    }
     for (const u of loadUsers().users) {
-      if (u.nick) avByNick[u.nick.toLowerCase()] = { avatar: avatarOf(u), avatarRev: u.avatarRev || 0, userId: u.id };
+      if (u.nick) {
+        const rk = rankById.get(u.id);
+        const lv = rk
+          ? { level: rk.level, levelTitle: rk.levelTitle, badge: rk.badge }
+          : getLevelInfo((u.stats && u.stats.watchedEpisodes) || 0);
+        avByNick[u.nick.toLowerCase()] = {
+          avatar: avatarOf(u),
+          avatarRev: u.avatarRev || 0,
+          userId: u.id,
+          level: lv.level,
+          levelTitle: lv.levelTitle || lv.title,
+          badge: lv.badge,
+        };
+      }
     }
     const viewer = authUser(req);
     const hidden = viewer ? bilateralHiddenIds(blocksDb(), viewer.id) : new Set();
     const list = commentList(all, animeId);
     // userId нужен Android-клиенту как ключ кеша аватарки; он и так публичен в
     // карточке профиля, поэтому отдаём его как есть.
-    const out = list.filter(c => !hidden.has(Number(c.userId))).slice(-100).map(({ userId, ...rest }) => ({
-      ...rest,
-      userId,
-      avatar: avByNick[String(rest.nick || '').toLowerCase()] !== undefined
-        ? avByNick[String(rest.nick || '').toLowerCase()].avatar
-        : (rest.avatar || 0),
-      avatarRev: avByNick[String(rest.nick || '').toLowerCase()]?.avatarRev || 0,
-    }));
+    const out = list.filter(c => !hidden.has(Number(c.userId))).slice(-100).map(({ userId, ...rest }) => {
+      const info = avByNick[String(rest.nick || '').toLowerCase()];
+      return {
+        ...rest,
+        userId,
+        avatar: info !== undefined ? info.avatar : (rest.avatar || 0),
+        avatarRev: info?.avatarRev || 0,
+        level: info?.level || 1,
+        levelTitle: info?.levelTitle || 'Новичок',
+        badge: info?.badge || '🌱',
+      };
+    });
     return jsonRes(res, 200, out);
   }
   if (req.method === 'POST') {
@@ -2113,14 +3031,14 @@ async function handleComments(req, res) {
     if (isBanned(user)) return jsonRes(res, 403, { error: banMessage(user) });
     const b = await readBody(req);
     const id = String((b && b.animeId) || '').slice(0, 40);
-    // Ключ хранилища — только безопасный идентификатор: `__proto__` и подобные
-    // ломали запись в общий объект комментариев.
-    if (!isSafeCommentKey(id)) return jsonRes(res, 400, { error: 'Некорректный тайтл' });
+    // Ключ хранилища — только строгий идентификатор тайтла/серии.
+    if (!isSafeCommentKey(id) || !isStrictCommentKey(id)) return jsonRes(res, 400, { error: 'Некорректный тайтл' });
     let text = sanitizeText(b && b.text, 1000);
     if (!id || !text) return jsonRes(res, 400, { error: 'Пустой комментарий' });
     if (hasViolence(text)) return jsonRes(res, 400, { error: 'Комментарий нарушает правила и не отправлен' });
     text = filterProfanity(text);
-    if (tooMany(userHits, 'cm:' + user.id, 3, 60 * 1000)) return jsonRes(res, 429, { error: 'Не так быстро — до 3 комментариев в минуту' });
+    if (tooMany(userActionHits, 'cm:' + user.id, 3, 60 * 1000)) return jsonRes(res, 429, { error: 'Не так быстро — до 3 комментариев в минуту' });
+    if (tooManyDailyUniqueKeys(user.id, 'cm', id, 200)) return jsonRes(res, 429, { error: 'Достигнут суточный лимит уникальных тайтлов' });
     const all = loadJson(COMMENTS_FILE, {});
     const list = commentList(all, id);
     const cm = { id: Date.now() + Math.floor(Math.random() * 1000), userId: user.id, nick: user.nick, avatar: avatarOf(user), text, at: Date.now() };
@@ -2128,8 +3046,13 @@ async function handleComments(req, res) {
     list.push(cm);
     all[id] = list.slice(-300);
     saveJson(COMMENTS_FILE, all);
+    rememberAchievement(user.id, 'first_comment');
     notifyMentions(text, user, "comment:" + id);
-    return jsonRes(res, 200, cm);
+    const rk = getLeaderboardData('all').find(x => x.userId === user.id);
+    const lv = rk
+      ? { level: rk.level, levelTitle: rk.levelTitle, badge: rk.badge }
+      : getLevelInfo((user.stats && user.stats.watchedEpisodes) || 0);
+    return jsonRes(res, 200, { ...cm, level: lv.level, levelTitle: lv.levelTitle || lv.title, badge: lv.badge });
   }
   if (req.method === 'DELETE') {
     const user = authUser(req);
@@ -2147,8 +3070,8 @@ async function handleComments(req, res) {
 async function handleRating(req, res) {
   // Батч для бейджей на постерах: GET /alapi/ratings?ids=1,2,3 -> { id: {avg,count} }
   if (req.method === "GET" && req.url.startsWith("/alapi/ratings")) {
-    const ids = decodeURIComponent(String((req.url.match(/[?&]ids=([^&]+)/) || [])[1] || ""))
-      .split(",").map(x => x.trim()).filter(x => x && !isNaN(x)).slice(0, 100);
+    const ids = safeDecodeURIComponent((req.url.match(/[?&]ids=([^&]+)/) || [])[1] || "")
+      .split(",").map(x => x.trim()).filter(x => /^\d{1,7}$/.test(x)).slice(0, 100);
     const all = loadJson(RATINGS_FILE, {});
     const out = {};
     for (const id of ids) {
@@ -2177,16 +3100,20 @@ async function handleRating(req, res) {
     if (!user) return jsonRes(res, 401, { error: 'Войдите, чтобы оценивать' });
     if (user.emailVerified === false) return jsonRes(res, 403, { error: 'Подтвердите почту' });
     if (isBanned(user)) return jsonRes(res, 403, { error: banMessage(user) });
-    if (tooMany(userHits, 'rating:' + user.id, 30, 60 * 1000)) return jsonRes(res, 429, { error: 'rate limit' });
+    if (tooMany(userActionHits, 'rating:' + user.id, 30, 60 * 1000)) return jsonRes(res, 429, { error: 'rate limit' });
     const b = await readBody(req);
     const id = String((b && b.animeId) || '');
     const score = Number(b && b.score);
-    if (!/^\d{1,12}$/.test(id) || !Number.isInteger(score) || !(score >= 1 && score <= 10)) return jsonRes(res, 400, { error: 'Оценка 1-10' });
+    if (!/^\d{1,7}$/.test(id) || !Number.isInteger(score) || !(score >= 1 && score <= 10)) return jsonRes(res, 400, { error: 'Оценка 1-10' });
+    if (tooManyDailyUniqueKeys(user.id, 'rating', id, 200)) return jsonRes(res, 429, { error: 'Достигнут суточный лимит оценок' });
     const all = loadJson(RATINGS_FILE, {});
     const votes = all[id] || {};
     votes[user.id] = Math.round(score);
     all[id] = votes;
     saveJson(RATINGS_FILE, all);
+    if (Object.values(all).filter(v => v[user.id] != null).length >= 10) {
+      rememberAchievement(user.id, 'critic_10');
+    }
     const vals = Object.values(votes);
     return jsonRes(res, 200, { avg: Math.round(vals.reduce((a, b) => a + b, 0) / vals.length * 10) / 10, count: vals.length, my: votes[user.id] });
   }
@@ -2258,8 +3185,10 @@ function reportSnapshot(type, targetId, animeId, reporterId) {
     return loadJson(CHAT_FILE, { messages: [] }).messages.find(m => m.id === Number(targetId)) || null;
   }
   if (type === 'comment') {
+    const key = String(animeId || '');
+    if (!isSafeCommentKey(key)) return null;
     const all = loadJson(COMMENTS_FILE, {});
-    return (all[String(animeId || '')] || []).find(m => m.id === Number(targetId)) || null;
+    return commentList(all, key).find(m => m.id === Number(targetId)) || null;
   }
   if (type === 'dm') {
     const all = loadJson(DM_FILE, { threads: {} });
@@ -2311,17 +3240,30 @@ async function handleModeration(req, res) {
     return jsonRes(res, 200, { blocked: block });
   }
   if (req.url.startsWith('/alapi/reports')) {
-    if (tooMany(userHits, 'report:' + user.id, 10, 24 * 60 * 60 * 1000)) {
+    if (user.emailVerified === false) {
+      return jsonRes(res, 403, { error: 'Подтвердите почту, чтобы отправлять жалобы' });
+    }
+    if (tooMany(userActionHits, 'report:' + user.id, 10, 24 * 60 * 60 * 1000)) {
       return jsonRes(res, 429, { error: 'Не более 10 жалоб в сутки' });
     }
     const type = String((b && b.type) || '');
     if (!['chat', 'comment', 'dm', 'profile'].includes(type)) return jsonRes(res, 400, { error: 'Неверный тип жалобы' });
     const targetId = String((b && b.targetId) || '');
+    const cleanAnimeId = sanitizeText(b && b.animeId, 40);
     const snapshot = reportSnapshot(type, targetId, b && b.animeId, user.id);
     if (!snapshot) return jsonRes(res, 404, { error: 'Объект жалобы не найден' });
     const reason = sanitizeText(b && b.reason, 80);
     if (!reason) return jsonRes(res, 400, { error: 'Укажите причину' });
     const all = loadReports();
+    if (all.items.some(r =>
+      r.status === 'open' &&
+      r.reporterId === user.id &&
+      r.type === type &&
+      r.targetId === targetId &&
+      String(r.animeId || '') === cleanAnimeId
+    )) {
+      return jsonRes(res, 409, { error: 'Вы уже отправили жалобу на этот объект' });
+    }
     const snapshotNick = type === 'profile'
       ? snapshot.nick
       : (snapshot.nick || snapshot.from);
@@ -2330,7 +3272,7 @@ async function handleModeration(req, res) {
     const report = {
       id: ++all.seq, reporterId: user.id, reporterNick: user.nick, type,
       targetId, targetNick: sanitizeText(snapshotNick, 24), targetUserId,
-      animeId: sanitizeText(b && b.animeId, 40), reason,
+      animeId: cleanAnimeId, reason,
       details: sanitizeText(b && b.details, 500), snapshot: evidence, status: 'open', createdAt: Date.now(),
     };
     all.items.push(report); all.items = all.items.slice(-2000); saveJson(REPORTS_FILE, all);
@@ -2347,7 +3289,7 @@ async function handleAvatarUpload(req, res) {
   if (!user) return jsonRes(res, 401, { error: 'Не авторизован' });
   if (user.emailVerified === false) return jsonRes(res, 403, { error: 'Подтвердите почту: Профиль → код из письма' });
   if (isBanned(user)) return jsonRes(res, 403, { error: banMessage(user) });
-  if (tooMany(userHits, 'av:' + user.id, 5, 60 * 1000)) return jsonRes(res, 429, { error: 'Не так быстро' });
+  if (tooMany(userActionHits, 'av:' + user.id, 5, 60 * 1000)) return jsonRes(res, 429, { error: 'Не так быстро' });
   const b = await readBody(req, AVATAR_MAX_B64 + 4096);
   const b64 = b && typeof b.image === 'string' ? b.image : null;
   if (!b64 || b64.length > AVATAR_MAX_B64) return jsonRes(res, 400, { error: 'Картинка не больше 300КБ' });
@@ -2373,7 +3315,7 @@ async function handleAvatarUpload(req, res) {
 }
 
 function handleAvatarImg(req, res) {
-  const nick = decodeURIComponent(String((req.url.match(/[?&]nick=([^&]+)/) || [])[1] || ''));
+  const nick = safeDecodeURIComponent((req.url.match(/[?&]nick=([^&]+)/) || [])[1] || '');
   const u = loadUsers().users.find(x => x.nick && x.nick.toLowerCase() === nick.toLowerCase());
   if (!u || !u.customAvatar || isBanned(u)) { res.writeHead(404); return res.end('no avatar'); }
   let buf;
@@ -2391,17 +3333,63 @@ const OAUTH_REDIRECT_BASE = 'https://anipulsetv.ru/alapi/auth';
 // (деплой) раньше стирал их — если вкладка авторизации VK была открыта до рестарта,
 // колбэк приходил с валидным кодом, но неизвестным state («Ссылка устарела»).
 const OAUTH_STATE_FILE = dataPath('oauth-state.json');
+const MAX_OAUTH_ENTRIES = 1000;
+let _oauthCache = null; // { key, db }
 function oauthStateAll() {
+  let stat;
+  try { stat = fs.statSync(OAUTH_STATE_FILE); } catch (_) {
+    return { pkce: {}, yandex: {}, codes: {} };
+  }
+  const key = `${stat.mtimeMs}:${stat.size}`;
+  if (_oauthCache && _oauthCache.key === key) return structuredClone(_oauthCache.db);
   const all = loadJson(OAUTH_STATE_FILE, { pkce: {}, yandex: {}, codes: {} });
   all.pkce = all.pkce || {}; all.yandex = all.yandex || {}; all.codes = all.codes || {};
-  return all;
+  _oauthCache = { key, db: all };
+  return structuredClone(all);
 }
 function oauthStateSweepSave(all) {
   const now = Date.now();
-  for (const k of Object.keys(all.pkce)) if (all.pkce[k].exp < now) delete all.pkce[k];
-  for (const k of Object.keys(all.yandex)) if (all.yandex[k].exp < now) delete all.yandex[k];
-  for (const k of Object.keys(all.codes || {})) if (all.codes[k].exp < now) delete all.codes[k];
+  for (const bucket of ['pkce', 'yandex', 'codes']) {
+    const map = all[bucket] || (all[bucket] = {});
+    for (const k of Object.keys(map)) {
+      if (!map[k] || map[k].exp < now) delete map[k];
+    }
+    const keys = Object.keys(map);
+    if (keys.length > MAX_OAUTH_ENTRIES) {
+      keys.sort((a, b) => (Number(map[a] && map[a].exp) || 0) - (Number(map[b] && map[b].exp) || 0));
+      for (let i = 0; i < keys.length - MAX_OAUTH_ENTRIES; i++) {
+        delete map[keys[i]];
+      }
+    }
+  }
   saveJson(OAUTH_STATE_FILE, all);
+  let stat;
+  try { stat = fs.statSync(OAUTH_STATE_FILE); } catch (_) {}
+  _oauthCache = stat ? { key: `${stat.mtimeMs}:${stat.size}`, db: structuredClone(all) } : null;
+}
+function isValidOAuthInitState(s) {
+  return s === '' ||
+    s === 'web' ||
+    s === 'consent.2026-07-22' ||
+    s === 'web.consent.2026-07-22' ||
+    /^(web\.)?link\.[A-Za-z0-9_-]{40,128}$/.test(s);
+}
+function setOAuthBindCookie(req, res, secret) {
+  const securePart = isHttpsRequest(req) ? '; Secure' : '';
+  appendSetCookie(res, `${oauthBindCookieName(req)}=${secret}; HttpOnly${securePart}; SameSite=Lax; Path=/; Max-Age=600`);
+}
+function clearOAuthBindCookie(req, res) {
+  const securePart = isHttpsRequest(req) ? '; Secure' : '';
+  appendSetCookie(res, `${oauthBindCookieName(req)}=; HttpOnly${securePart}; SameSite=Lax; Path=/; Max-Age=0`);
+}
+function verifyOAuthBindCookie(req, savedBindHash) {
+  if (!savedBindHash) return true;
+  const cookies = parseCookies(req);
+  const secret = cookies['__Host-oauth_bind'] || cookies['oauth_bind'] || '';
+  if (!secret) return false;
+  const gotHash = crypto.createHash('sha256').update(secret).digest('hex');
+  const a = Buffer.from(gotHash), b = Buffer.from(String(savedBindHash));
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 function oauthCodeKey(code) { return crypto.createHash('sha256').update(String(code)).digest('hex'); }
 function createOAuthCode(type, value, ttlMs = 60 * 1000) {
@@ -2428,7 +3416,7 @@ function uniqueNick(db, base) {
   while (db.users.some(u => u.nick.toLowerCase() === candidate.toLowerCase())) candidate = nick + (++i);
   return candidate;
 }
-function socialLogin(provider, extId, displayName, res, state) {
+async function socialLogin(provider, extId, displayName, res, state) {
   const db = loadUsers();
   // Источник входа: веб (state 'web'/'web.<...>') → редирект на сайт; иначе deep link Android.
   let web = false, realState = state || '';
@@ -2439,11 +3427,34 @@ function socialLogin(provider, extId, displayName, res, state) {
     const linkGrant = consumeOAuthCode(realState.slice(5), 'link');
     const userId = linkGrant && linkGrant.userId;
     const u = userId && db.users.find(x => x.id === userId);
-    if (u) {
-      u.linked = u.linked || {}; u.linked[provider] = String(extId); saveUsers(db);
-      const loc = web ? 'https://anipulsetv.ru/profile?linked=' + provider : 'https://anipulsetv.ru/auth/android-callback?linked=' + provider;
-      res.writeHead(302, { Location: loc }); return res.end();
+    if (!u) {
+      if (web) {
+        res.writeHead(302, { Location: 'https://anipulsetv.ru/profile?error=link_expired' });
+        return res.end();
+      }
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      return res.end('Ссылка привязки устарела или уже использована.');
     }
+    if (u.emailVerified === false) {
+      if (web) {
+        res.writeHead(302, { Location: 'https://anipulsetv.ru/profile?error=email_unverified' });
+        return res.end();
+      }
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      return res.end('Подтвердите почту перед привязкой соцсети.');
+    }
+    const conflict = db.users.find(x => x.id !== u.id && x.linked && x.linked[provider] === String(extId));
+    if (conflict) {
+      if (web) {
+        res.writeHead(302, { Location: 'https://anipulsetv.ru/profile?error=already_linked' });
+        return res.end();
+      }
+      res.writeHead(409, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      return res.end('Этот аккаунт соцсети уже привязан к другому профилю.');
+    }
+    u.linked = u.linked || {}; u.linked[provider] = String(extId); saveUsers(db);
+    const loc = web ? 'https://anipulsetv.ru/profile?linked=' + provider : 'https://anipulsetv.ru/auth/android-callback?linked=' + provider;
+    res.writeHead(302, { Location: loc }); return res.end();
   }
   let user = db.users.find(u => u.linked && u.linked[provider] === String(extId));
   if (!user) {
@@ -2452,11 +3463,12 @@ function socialLogin(provider, extId, displayName, res, state) {
       return res.end('Для создания аккаунта вернитесь в AniPulse и примите условия и согласие на обработку данных.');
     }
     const now = Date.now();
+    const passHash = await hashPassword(crypto.randomBytes(16).toString('hex'));
     user = {
       id: ++db.seq,
       nick: uniqueNick(db, displayName),
       email: provider + '_' + extId + '@social.anipulse',
-      pass: hashPassword(crypto.randomBytes(16).toString('hex')),
+      pass: passHash,
       linked: {}, createdAt: now,
       termsAcceptedAt: now, termsVersion: '2026-07-22',
       privacyConsentAt: now, privacyConsentVersion: '2026-07-22',
@@ -2489,17 +3501,38 @@ async function handleOAuthYandex(req, res, isCallback) {
     if (!cfg.client_id) { res.writeHead(503); return res.end('yandex oauth not configured'); }
     const q = new URL('http://x' + req.url).searchParams;
     if (!isCallback) {
+      if (tooMany(oauthIpHits, 'oauth-init:' + clientIp(req), 15, 60 * 1000)) {
+        res.writeHead(429); return res.end('rate limit');
+      }
+      const rawState = q.get('state') || '';
+      if (!isValidOAuthInitState(rawState)) {
+        res.writeHead(400); return res.end('invalid state');
+      }
+      const isWeb = rawState === 'web' || rawState.startsWith('web.');
+      let bindHash = null;
+      if (isWeb) {
+        const bindSecret = crypto.randomBytes(24).toString('base64url');
+        bindHash = crypto.createHash('sha256').update(bindSecret).digest('hex');
+        setOAuthBindCookie(req, res, bindSecret);
+      }
       const nonce = crypto.randomBytes(16).toString('hex');
-      yandexStateStore.set(nonce, { linkState: q.get('state') || '', exp: Date.now() + 10 * 60 * 1000 });
+      yandexStateStore.set(nonce, { linkState: rawState, bindHash, exp: Date.now() + 10 * 60 * 1000 });
       const url = 'https://oauth.yandex.ru/authorize?response_type=code&client_id=' + cfg.client_id +
         '&redirect_uri=' + encodeURIComponent(OAUTH_REDIRECT_BASE + '/yandex/callback') +
         '&state=' + encodeURIComponent(nonce);
       res.writeHead(302, { Location: url }); return res.end();
     }
+    if (tooMany(oauthIpHits, 'oauth-cb:' + clientIp(req), 20, 60 * 1000)) {
+      res.writeHead(429); return res.end('rate limit');
+    }
+    clearOAuthBindCookie(req, res);
     const code = q.get('code'), nonce = q.get('state') || '';
     const saved = yandexStateStore.get(nonce);
     if (!code || !saved) { res.writeHead(400); return res.end('no code/state'); }
     yandexStateStore.delete(nonce);
+    if (!verifyOAuthBindCookie(req, saved.bindHash)) {
+      res.writeHead(400); return res.end('invalid oauth binding');
+    }
     const body = 'grant_type=authorization_code&code=' + encodeURIComponent(code) +
       '&client_id=' + cfg.client_id + '&client_secret=' + cfg.client_secret;
     const tokenResp = JSON.parse((await fetchFollow('https://oauth.yandex.ru/token', { method: 'POST', body })).body.toString());
@@ -2508,7 +3541,7 @@ async function handleOAuthYandex(req, res, isCallback) {
       headers: { 'Authorization': 'OAuth ' + tokenResp.access_token },
     })).body.toString());
     if (!info.id) { res.writeHead(502); return res.end('yandex info error'); }
-    socialLogin('yandex', info.id, info.display_name || info.real_name || info.login, res, saved.linkState);
+    await socialLogin('yandex', info.id, info.display_name || info.real_name || info.login, res, saved.linkState);
   } catch (e) { console.error('oauth error:', e.message); res.writeHead(502); res.end('oauth error'); }
 }
 async function handleOAuthVk(req, res, isCallback) {
@@ -2517,25 +3550,42 @@ async function handleOAuthVk(req, res, isCallback) {
     if (!cfg.client_id) { res.writeHead(503); return res.end('vk oauth not configured'); }
     const q = new URL('http://x' + req.url).searchParams;
     if (!isCallback) {
+      if (tooMany(oauthIpHits, 'oauth-init:' + clientIp(req), 15, 60 * 1000)) {
+        res.writeHead(429); return res.end('rate limit');
+      }
+      const rawState = q.get('state') || '';
+      if (!isValidOAuthInitState(rawState)) {
+        res.writeHead(400); return res.end('invalid state');
+      }
+      const isWeb = rawState === 'web' || rawState.startsWith('web.');
+      let bindHash = null;
+      if (isWeb) {
+        const bindSecret = crypto.randomBytes(24).toString('base64url');
+        bindHash = crypto.createHash('sha256').update(bindSecret).digest('hex');
+        setOAuthBindCookie(req, res, bindSecret);
+      }
       const verifier = crypto.randomBytes(32).toString('base64url');
       const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
       const state = crypto.randomBytes(16).toString('hex');
       // Код привязки хранится только на сервере и не отправляется OAuth-провайдеру.
-      pkceStore.set(state, { verifier, link: q.get('state') || '', exp: Date.now() + 10 * 60 * 1000 });
+      pkceStore.set(state, { verifier, link: rawState, bindHash, exp: Date.now() + 10 * 60 * 1000 });
       const url = 'https://id.vk.com/authorize?response_type=code&client_id=' + cfg.client_id +
         '&redirect_uri=' + encodeURIComponent(OAUTH_REDIRECT_BASE + '/vk/callback') +
         '&state=' + encodeURIComponent(state) +
         '&code_challenge=' + challenge + '&code_challenge_method=s256&scope=vkid.personal_info';
       res.writeHead(302, { Location: url }); return res.end();
     }
+    if (tooMany(oauthIpHits, 'oauth-cb:' + clientIp(req), 20, 60 * 1000)) {
+      res.writeHead(429); return res.end('rate limit');
+    }
+    clearOAuthBindCookie(req, res);
     const code = q.get('code'), state = q.get('state') || '', deviceId = q.get('device_id') || '';
     const saved = pkceStore.get(state);
     if (!code || !saved) {
-      // Диагностика в journal (без секретов): что именно пришло от VK.
+      // Диагностика в journal (без секретов и активных state).
       console.error('vk callback rejected:', JSON.stringify({
         hasCode: !!code, hasState: !!state, knownState: !!saved,
-        gotState: state.slice(0, 16),
-        stored: Object.keys(oauthStateAll().pkce).map(k => k.slice(0, 16)),
+        storedCount: Object.keys(oauthStateAll().pkce).length,
         vkError: q.get('error'), vkErrorDesc: q.get('error_description'),
       }));
       const human = q.get('error')
@@ -2547,6 +3597,10 @@ async function handleOAuthVk(req, res, isCallback) {
       return res.end(human);
     }
     pkceStore.delete(state);
+    if (!verifyOAuthBindCookie(req, saved.bindHash)) {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end('invalid oauth binding');
+    }
     const body = 'grant_type=authorization_code&code=' + encodeURIComponent(code) +
       '&code_verifier=' + saved.verifier + '&client_id=' + cfg.client_id +
       '&device_id=' + encodeURIComponent(deviceId) + '&state=' + encodeURIComponent(state) +
@@ -2560,7 +3614,7 @@ async function handleOAuthVk(req, res, isCallback) {
     const u = infoResp.user || {};
     if (!u.user_id) { res.writeHead(502); return res.end('vk info error'); }
     const linkState = saved.link || ''; // из своего хранилища, не из эха VK
-    socialLogin('vk', u.user_id, [u.first_name, u.last_name].filter(Boolean).join(' '), res, linkState);
+    await socialLogin('vk', u.user_id, [u.first_name, u.last_name].filter(Boolean).join(' '), res, linkState);
   } catch (e) { console.error('oauth error:', e.message); res.writeHead(502); res.end('oauth error'); }
 }
 
@@ -2578,7 +3632,8 @@ function legalCfg() {
 function legalAddressText(cfg) {
   const address = String(cfg.operatorAddress || '').trim();
   if (!address || address === 'НЕ ЗАПОЛНЕНО') return '';
-  return ` Адрес: ${address}.${cfg.operatorInn ? ` ИНН: ${cfg.operatorInn}.` : ''}`;
+  const inn = String(cfg.operatorInn || '').trim();
+  return ` Адрес: ${escapeHtml(address)}.${inn ? ` ИНН: ${escapeHtml(inn)}.` : ''}`;
 }
 
 function handleLegalInfo(res) {
@@ -2598,7 +3653,7 @@ function handleLegalInfo(res) {
 function legalPage(title, bodyHtml) {
   return `<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${title} — AniPulse</title>
+<title>${escapeHtml(title)} — AniPulse</title>
 <style>
   body{background:#0C0C12;color:#F2F0F7;font-family:-apple-system,Segoe UI,Roboto,sans-serif;
     max-width:720px;margin:0 auto;padding:32px 20px 64px;line-height:1.6;}
@@ -2617,10 +3672,13 @@ ${bodyHtml}
 }
 
 function handlePrivacyPage(res) {
-  const cfg = legalCfg(), contact = cfg.contact || LEGAL_CONTACT;
+  const cfg = legalCfg();
+  const operatorName = escapeHtml(cfg.operatorName || 'Ившин Максим Сергеевич');
+  const serverCountry = escapeHtml(cfg.serverCountry || 'Российская Федерация');
+  const contact = escapeHtml(cfg.contact || LEGAL_CONTACT);
   const html = legalPage('Политика конфиденциальности', `
 <h2>1. Оператор</h2>
-<p>Оператор персональных данных: <b>${cfg.operatorName}</b>.${legalAddressText(cfg)} Контакт: <a href="mailto:${contact}">${contact}</a>.</p>
+<p>Оператор персональных данных: <b>${operatorName}</b>.${legalAddressText(cfg)} Контакт: <a href="mailto:${contact}">${contact}</a>.</p>
 <h2>Какие данные мы собираем</h2>
 <p>При регистрации: ник, почта, пароль (хранится только в виде необратимого хеша scrypt — мы никогда не видим и не храним пароль в открытом виде). При входе через VK/Яндекс — идентификатор вашего аккаунта в этом сервисе, без пароля.</p>
 <p>По желанию: аватар (готовый пресет или загруженное и обрезанное пользователем изображение), короткое «о себе», любимый жанр.</p>
@@ -2648,7 +3706,7 @@ function handlePrivacyPage(res) {
 <p>Правовые основания: отдельное согласие пользователя, исполнение пользовательского соглашения и законный интерес в защите сервиса от злоупотреблений.</p>
 <p>При прямом обращении к каталогу, CDN или источнику видео соответствующий сервис технически получает ваш IP-адрес и стандартные сетевые данные запроса. Для Kodik такая передача может осуществляться в Нидерланды. AniPulse не передаёт этим сервисам ваш ник, почту, сообщения или токен входа. Трансграничное воспроизведение допускается только после выполнения применимых требований законодательства и получения необходимого согласия пользователя.</p>
 <h2>Хранение и безопасность</h2>
-<p>Основная база данных находится в стране: ${cfg.serverCountry}. Пароли хешируются scrypt, токены можно отозвать, а локальный токен хранится в защищённом хранилище Android.</p>
+<p>Основная база данных находится в стране: ${serverCountry}. Пароли хешируются scrypt, токены можно отозвать, а локальный токен хранится в защищённом хранилище Android.</p>
 <h2>Сроки хранения</h2>
 <ul><li>аккаунт и профиль — до удаления аккаунта;</li><li>комментарии и оценки — до удаления автором, лимита хранилища или аккаунта;</li><li>псевдонимизированные события статистики — до удаления аккаунта или достижения цели обработки;</li><li>жалобы и решения модерации — до 3 лет после удаления связи с аккаунтом;</li><li>технические журналы защиты — не более 30 дней.</li></ul>
 <h2>Ваши права</h2>
@@ -2667,8 +3725,10 @@ function sendLegalPage(res, title, body) {
 }
 
 function handleTermsPage(res) {
-  const cfg = legalCfg(), contact = cfg.contact || LEGAL_CONTACT;
-  sendLegalPage(res, 'Пользовательское соглашение', `<h2>1. Общие условия</h2><p>AniPulse — онлайн-сервис ${cfg.operatorName}. Создавая аккаунт, вы принимаете эти условия. Сервис предназначен для лиц старше 18 лет.</p><h2>2. Аккаунт</h2><p>Вы отвечаете за сохранность доступа и действия в аккаунте. Аккаунт можно удалить в приложении.</p><h2>3. Пользовательский контент</h2><p>Пользователь сохраняет права на свои комментарии и даёт сервису неисключительное право показывать их в AniPulse. Встроенные чат, личные сообщения и друзья отключены. Запрещены угрозы, травля, спам, мошенничество, ненависть, порнография и нарушение чужих прав. Детали: <a href="/community-rules">Правила сообщества</a>.</p><h2>4. Модерация</h2><p>Мы можем скрыть или удалить комментарий, ограничить или заблокировать аккаунт при нарушениях. Жалобы подаются из меню комментария или профиля.</p><h2>5. Рекомендации</h2><p>Правила формирования блока «Для вас» опубликованы отдельно: <a href="/recommendations-rules">Правила рекомендательных технологий</a>.</p><h2>6. Доступность сервиса</h2><p>Функции могут развиваться и меняться, а доступность материалов зависит от внешних источников. Мы не гарантируем бесперебойную работу.</p><h2>7. Контакт</h2><p><a href="mailto:${contact}">${contact}</a></p>`);
+  const cfg = legalCfg();
+  const operatorName = escapeHtml(cfg.operatorName || 'Ившин Максим Сергеевич');
+  const contact = escapeHtml(cfg.contact || LEGAL_CONTACT);
+  sendLegalPage(res, 'Пользовательское соглашение', `<h2>1. Общие условия</h2><p>AniPulse — онлайн-сервис ${operatorName} (веб-версия, Android и Android TV). Создавая аккаунт, вы принимаете эти условия. Отдельные материалы каталога могут иметь возрастную маркировку вплоть до 18+. Добровольная поддержка проекта возможна через сервис CloudTips и не даёт привилегий или платных подписок.</p><h2>2. Аккаунт</h2><p>Вы отвечаете за сохранность доступа и действия в аккаунте. Аккаунт можно удалить в приложении.</p><h2>3. Пользовательский контент</h2><p>Пользователь сохраняет права на свои комментарии и даёт сервису неисключительное право показывать их в AniPulse. Встроенные чат, личные сообщения и друзья отключены. Запрещены угрозы, травля, спам, мошенничество, ненависть, порнография и нарушение чужих прав. Детали: <a href="/community-rules">Правила сообщества</a>.</p><h2>4. Модерация</h2><p>Мы можем скрыть или удалить комментарий, ограничить или заблокировать аккаунт при нарушениях. Жалобы подаются из меню комментария или профиля.</p><h2>5. Рекомендации</h2><p>Правила формирования блока «Для вас» опубликованы отдельно: <a href="/recommendations-rules">Правила рекомендательных технологий</a>.</p><h2>6. Доступность сервиса</h2><p>Функции могут развиваться и меняться, а доступность материалов зависит от внешних источников. Мы не гарантируем бесперебойную работу.</p><h2>7. Контакт</h2><p><a href="mailto:${contact}">${contact}</a></p>`);
 }
 
 function handleCommunityRulesPage(res) {
@@ -2676,16 +3736,19 @@ function handleCommunityRulesPage(res) {
 }
 
 function handleConsentPage(res) {
-  const cfg = legalCfg(), contact = cfg.contact || LEGAL_CONTACT;
-  sendLegalPage(res, 'Согласие на обработку персональных данных', `<p>Я свободно, своей волей и в своём интересе даю ${cfg.operatorName}${legalAddressText(cfg)}, согласие на автоматизированную обработку моих данных: ника, email, ID аккаунта, аватара, профиля, оценок, списков, прогресса просмотра, псевдонимизированной технической статистики, комментариев, жалоб и технических данных.</p><p>Цели: создание и защита аккаунта, синхронизация, публикация комментариев, учёт оценок, формирование публичного рейтинга пользователей (таблицы лидеров и публичной карточки профиля по нику без раскрытия email), модерация, уведомления и техническая поддержка. Действия: сбор, запись, хранение, уточнение, использование, передача указанным в политике обработчикам, блокирование, удаление и уничтожение.</p><p>При отдельном выборе источника Kodik пользовательское устройство может передать IP-адрес и стандартные технические сведения сетевого запроса CDN, расположенному в Нидерландах, исключительно для доставки выбранного видеопотока. Ник, email, комментарии и токен AniPulse не передаются.</p><p>Согласие действует до удаления аккаунта или отзыва согласия. Отозвать его можно письмом на <a href="mailto:${contact}">${contact}</a> или удалением аккаунта. <a href="/privacy">Полная политика</a>.</p>`);
+  const cfg = legalCfg();
+  const operatorName = escapeHtml(cfg.operatorName || 'Ившин Максим Сергеевич');
+  const contact = escapeHtml(cfg.contact || LEGAL_CONTACT);
+  sendLegalPage(res, 'Согласие на обработку персональных данных', `<p>Я свободно, своей волей и в своём интересе даю ${operatorName}${legalAddressText(cfg)}, согласие на автоматизированную обработку моих данных: ника, email, ID аккаунта, аватара, профиля, оценок, списков, прогресса просмотра, псевдонимизированной технической статистики, комментариев, жалоб и технических данных.</p><p>Цели: создание и защита аккаунта, синхронизация, публикация комментариев, учёт оценок, формирование публичного рейтинга пользователей (таблицы лидеров и публичной карточки профиля по нику без раскрытия email), модерация, уведомления и техническая поддержка. Действия: сбор, запись, хранение, уточнение, использование, передача указанным в политике обработчикам, блокирование, удаление и уничтожение.</p><p>При отдельном выборе источника Kodik пользовательское устройство может передать IP-адрес и стандартные технические сведения сетевого запроса CDN, расположенному в Нидерландах, исключительно для доставки выбранного видеопотока. Ник, email, комментарии и токен AniPulse не передаются.</p><p>Согласие действует до удаления аккаунта или отзыва согласия. Отозвать его можно письмом на <a href="mailto:${contact}">${contact}</a> или удалением аккаунта. <a href="/privacy">Полная политика</a>.</p>`);
 }
 
 function handleRecommendationsRulesPage(res) {
-  const contact = legalCfg().contact || LEGAL_CONTACT;
+  const contact = escapeHtml(legalCfg().contact || LEGAL_CONTACT);
   sendLegalPage(res, 'Правила рекомендательных технологий', `<h2>Как формируется блок «Для вас»</h2><p>AniPulse подбирает тайтлы автоматически на основании выбранных пользователем жанров, списка «Моё», статусов, оценок и истории просмотра. Также учитываются общая популярность и рейтинг тайтлов. Рекомендации не используются для рекламы и не основаны на чувствительных персональных данных.</p><h2>Как изменить рекомендации</h2><p>Пользователь может изменить рекомендации, обновив любимый жанр, оценки и статусы в списке «Моё», удалив отдельные записи прогресса либо аккаунт целиком. При отсутствии достаточной истории показываются общие популярные тайтлы.</p><h2>Обращения</h2><p>Сообщить о неподходящей рекомендации или запросить сведения о правилах их формирования можно по адресу <a href="mailto:${contact}">${contact}</a>.</p>`);
 }
 
 function handleRightHoldersPage(res) {
+  const contact = escapeHtml(legalCfg().contact || LEGAL_CONTACT);
   const html = legalPage('Для правообладателей', `
 <h2>О сервисе</h2>
 <p>AniPulse — каталог и агрегатор ссылок на аниме. Мы не храним и не размещаем видеофайлы на своих серверах: воспроизведение происходит через сторонние источники (Kodik, AniLibria), уже находящиеся в открытом доступе в интернете. Описания и метаданные тайтлов берутся из открытого каталога Shikimori.</p>
@@ -2698,7 +3761,7 @@ function handleRightHoldersPage(res) {
 </ul>
 <p>Мы оперативно рассмотрим обращение и, при обоснованности претензии, уберём тайтл или конкретный источник озвучки из нашего каталога. Обратите внимание: мы можем убрать ссылку/привязку в нашем приложении, но не можем удалить сам видеофайл — он размещён на стороннем сервисе (Kodik/AniLibria), и для полного удаления также нужно обращаться напрямую к ним.</p>
 <h2>Контакты</h2>
-<p><a href="mailto:${LEGAL_CONTACT}">${LEGAL_CONTACT}</a></p>
+<p><a href="mailto:${contact}">${contact}</a></p>
 `);
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
   res.end(html);
@@ -2709,7 +3772,7 @@ function handleRightHoldersPage(res) {
 // лог в journal, сервер живёт дальше.
 const server = http.createServer((req, res) => {
   route(req, res).catch((e) => {
-    console.error('handler error:', req.url, e);
+    console.error('handler error:', String(req.url || '').split('?', 1)[0], e);
     try {
       if (!res.headersSent) jsonRes(res, 500, { error: 'Внутренняя ошибка сервера' });
       else res.end();
@@ -2718,20 +3781,30 @@ const server = http.createServer((req, res) => {
 });
 async function route(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-  // CORS для веб-клиента (anipulsetv.ru + локальная разработка): браузерные fetch
-  // из веб-версии иначе режутся. Разрешаем только наши источники, не «*».
+  res.setHeader('Vary', 'Origin');
+  // CORS для веб-клиента (anipulsetv.ru + локальная разработка при ANIPULSE_DEV_CORS=1).
   const origin = req.headers['origin'] || '';
-  if (/^https:\/\/(www\.)?anipulsetv\.ru$/.test(origin) || /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin)) {
+  if (isAllowedOrigin(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
-    res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-AniPulse-Client');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Expose-Headers', 'X-Session-Cookie');
     res.setHeader('Access-Control-Max-Age', '86400');
   }
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
+  const reqPath = String(req.url || '').split('?', 1)[0];
+  if (/^\/alapi\/(?:auth\/|profile(?:$|\/)|sync(?:$|\/)|stats\/|admin\/|reports(?:$|\/)|blocks(?:$|\/))/.test(reqPath)) {
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  }
+  if (['POST', 'PUT', 'DELETE', 'PATCH'].includes(req.method) && extractAuthToken(req).viaCookie) {
+    if (!isAllowedOrigin(origin)) {
+      return jsonRes(res, 403, { error: 'csrf' });
+    }
+  }
   if (req.url === '/.well-known/assetlinks.json') {
+    res.setHeader('Cache-Control', 'public, max-age=3600');
     return jsonRes(res, 200, [{
       relation: ['delegate_permission/common.handle_all_urls'],
       target: {
@@ -2746,7 +3819,8 @@ async function route(req, res) {
   if (req.url === '/community-rules') return handleCommunityRulesPage(res);
   if (req.url === '/personal-data-consent') return handleConsentPage(res);
   if (req.url === '/recommendations-rules') return handleRecommendationsRulesPage(res);
-  if (req.url === '/for-right-holders' || req.url === '/rightholders') return handleRightHoldersPage(res);
+  if (req.url === '/for-right-holders') { res.writeHead(308, { Location: '/rightholders' }); return res.end(); }
+  if (req.url === '/rightholders') return handleRightHoldersPage(res);
   if (req.url === '/alapi/legal') return handleLegalInfo(res);
   if (req.url.startsWith('/auth/android-callback')) {
     const html = legalPage('Возврат в приложение', '<h2>Вернитесь в AniPulse</h2><p>Если приложение не открылось автоматически, установите актуальную версию приложения и повторите вход.</p>');
@@ -2755,6 +3829,9 @@ async function route(req, res) {
   }
   const dubsM = req.url.match(/^\/alapi\/kodik-dubs\?shikimoriId=(\d+)/);
   if (dubsM) {
+    if (tooMany(proxyIpHits, 'kodik-dubs:' + clientIp(req), 60, 60_000)) {
+      return jsonRes(res, 429, { error: 'rate limit' });
+    }
     if (BLOCKED_ANIME_IDS.has(Number(dubsM[1]))) {
       res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
       return res.end(JSON.stringify({ error: 'not found' }));
@@ -2762,9 +3839,23 @@ async function route(req, res) {
     return handleKodikDubs(dubsM[1], res);
   }
   const findM = req.url.match(/^\/alapi\/kodik-find\?shikimoriId=(\d+)/);
-  if (findM) return handleKodikFind(findM[1], res);
+  if (findM) {
+    if (tooMany(proxyIpHits, 'kodik-find:' + clientIp(req), 60, 60_000)) {
+      return jsonRes(res, 429, { error: 'rate limit' });
+    }
+    if (BLOCKED_ANIME_IDS.has(Number(findM[1]))) {
+      res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+      return res.end(JSON.stringify({ error: 'not found' }));
+    }
+    return handleKodikFind(findM[1], res);
+  }
   const kodikM = req.url.match(/^\/alapi\/kodik\?link=([^&]+)(?:&episode=(\d+))?/);
-  if (kodikM) return handleKodik(decodeURIComponent(kodikM[1]), kodikM[2], res);
+  if (kodikM) {
+    if (tooMany(proxyIpHits, 'kodik:' + clientIp(req), 40, 60_000)) {
+      return jsonRes(res, 429, { error: 'rate limit' });
+    }
+    return handleKodik(safeDecodeURIComponent(kodikM[1]), kodikM[2], res);
+  }
   if (req.url.startsWith('/alapi/bugreport')) return handleBugReport(req, res);
   if (req.url.startsWith('/alapi/analytics/heartbeat')) return handleAnalyticsHeartbeat(req, res);
   if (req.url.startsWith('/alapi/admin/')) return handleAdmin(req, res);
@@ -2794,28 +3885,51 @@ async function route(req, res) {
   const authM = req.url.match(/^\/alapi\/auth\/([a-z-]+)/);
   if (authM) return handleAuth(req, res, authM[1]);
   if (req.url.startsWith('/alapi/app-version')) return handleAppVersion(res);
-  if (req.url.startsWith('/alapi/apk')) return handleApkDownload(req, res);
+  if (req.url.startsWith('/alapi/apk')) {
+    if (tooMany(proxyIpHits, 'apk:' + clientIp(req), 10, 60_000)) {
+      return jsonRes(res, 429, { error: 'rate limit' });
+    }
+    return handleApkDownload(req, res);
+  }
   if (req.url.startsWith('/alapi/anilibria-updates')) return handleAnilibriaUpdates(res);
   const poster = req.url.match(/^\/alapi\/poster\/(\d+)/);
-  if (poster) return handlePoster(poster[1], res);
+  if (poster) {
+    if (tooMany(proxyIpHits, 'poster:' + clientIp(req), 90, 60_000)) {
+      return jsonRes(res, 429, { error: 'rate limit' });
+    }
+    if (BLOCKED_ANIME_IDS.has(Number(poster[1]))) {
+      res.writeHead(404); return res.end('no poster');
+    }
+    return handlePoster(poster[1], res);
+  }
 
   const m = req.url.match(/^\/alapi\/([a-z0-9]+)\/(.*)$/);
   if (!m) { res.writeHead(404); return res.end('not found'); }
   const alias = m[1];
   const base = UPSTREAMS[alias];
   if (!base) { res.writeHead(404); return res.end('unknown source'); }
-  const target = base + '/' + m[2];
+  let normalizedUrl;
+  try {
+    normalizedUrl = new URL(base + '/' + m[2]);
+  } catch (_) {
+    res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    return res.end(JSON.stringify({ error: 'invalid proxy target' }));
+  }
+  const target = normalizedUrl.toString();
   const policy = publicProxyPolicy(alias, target);
   if (!policy) {
     res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
     return res.end(JSON.stringify({ error: 'proxy route is not allowed' }));
   }
-  if (tooMany(ipHits, `proxy:${clientIp(req)}`, 300, 60_000)) {
+  const isDirectLoopback = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket?.remoteAddress)
+    && !req.headers['x-forwarded-for'];
+  const proxyLimit = isDirectLoopback ? 1200 : 300;
+  if (tooMany(proxyIpHits, `proxy:${clientIp(req)}`, proxyLimit, 60_000)) {
     res.writeHead(429, { 'Content-Type': 'application/json; charset=utf-8', 'Retry-After': '60' });
     return res.end(JSON.stringify({ error: 'too many proxy requests' }));
   }
   if (alias === 'shikimori') {
-    const detail = String(m[2]).match(/^api\/animes\/(\d+)(?:\/.*)?$/);
+    const detail = normalizedUrl.pathname.match(/^\/api\/animes\/(\d+)(?:\/.*)?$/);
     if (detail && BLOCKED_ANIME_IDS.has(Number(detail[1]))) {
       res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
       return res.end(JSON.stringify({ error: 'not found' }));
@@ -2872,7 +3986,7 @@ async function route(req, res) {
         body = r.body;
       }
       if (alias === 'shikimori' && policy.kind === 'json') {
-        const filtered = filterBlockedAnimePayload('/' + m[2], body);
+        const filtered = filterBlockedAnimePayload(normalizedUrl.pathname, body);
         if (filtered) return { ok: true, body: filtered, ctype: 'application/json; charset=utf-8', noStore: true };
       }
       const now = Date.now();

@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import android.util.Log
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.anipulse.app.BuildConfig
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.security.GeneralSecurityException
 import javax.inject.Inject
@@ -31,9 +32,24 @@ class SettingsStore @Inject constructor(
     private val prefs: SharedPreferences
     private val isEncrypted: Boolean
 
-    // При откате на обычные SharedPreferences токен держим только в памяти.
+    // При откате на обычные SharedPreferences чувствительные данные держим только в памяти.
     @Volatile
     private var memoryAuthToken: String? = null
+
+    @Volatile
+    private var memoryAuthEmail: String? = null
+
+    @Volatile
+    private var memoryDbPassphrase: String? = null
+
+    @Volatile
+    private var pendingRekeyFromPassphrase: String? = null
+
+    fun consumePendingRekeyPassphrase(): String? {
+        val value = pendingRekeyFromPassphrase
+        pendingRekeyFromPassphrase = null
+        return value
+    }
 
     init {
         val opened = openPreferences(context)
@@ -47,19 +63,31 @@ class SettingsStore @Inject constructor(
                 migratePlaintextPreferences(context, encrypted)
                 return encrypted to true
             }
-            .onFailure { Log.w(TAG, "Не удалось открыть шифрованное хранилище, пересоздаю", it) }
+            .onFailure { if (BuildConfig.DEBUG) Log.w(TAG, "Не удалось открыть шифрованное хранилище, пересоздаю", it) }
 
-        // Вторая попытка: удаляем повреждённый файл и создаём заново.
+        // Вторая попытка: удаляем мастер-ключ из AndroidKeyStore, повреждённый файл и создаём заново.
         runCatching {
+            runCatching {
+                val keyStore = java.security.KeyStore.getInstance("AndroidKeyStore")
+                keyStore.load(null)
+                if (keyStore.containsAlias(MasterKey.DEFAULT_MASTER_KEY_ALIAS)) {
+                    keyStore.deleteEntry(MasterKey.DEFAULT_MASTER_KEY_ALIAS)
+                }
+            }
             context.deleteSharedPreferences(ENCRYPTED_PREFS_FILE_NAME)
             createEncrypted(context)
-        }.onSuccess { return it to true }
-            .onFailure { Log.e(TAG, "Шифрованное хранилище недоступно, работаю без него", it) }
+        }.onSuccess {
+            migratePlaintextPreferences(context, it)
+            return it to true
+        }.onFailure { if (BuildConfig.DEBUG) Log.e(TAG, "Шифрованное хранилище недоступно, работаю без него", it) }
 
         val fallback = context.getSharedPreferences(PREFS_FILE_NAME, Context.MODE_PRIVATE)
-        // Токен в незашифрованном виде не храним ни при каких условиях.
+        // Чувствительные данные в незашифрованном виде не храним ни при каких условиях.
         val hadToken = !fallback.getString("auth_token", null).isNullOrBlank()
-        val editor = fallback.edit().remove("auth_token")
+        val editor = fallback.edit()
+            .remove("auth_token")
+            .remove("auth_email")
+            .remove("db_passphrase")
         if (hadToken) editor.putBoolean(KEY_REAUTH_NOTICE, true)
         editor.apply()
         return fallback to false
@@ -84,13 +112,18 @@ class SettingsStore @Inject constructor(
      * Токен намеренно НЕ переносится: он уже лежал открытым текстом и мог быть скомпрометирован,
      * поэтому дешевле попросить войти заново, чем тащить потенциально утёкшее значение дальше.
      */
+    @SuppressLint("ApplySharedPref")
     private fun migratePlaintextPreferences(context: Context, target: SharedPreferences) {
         val legacy = context.getSharedPreferences(PREFS_FILE_NAME, Context.MODE_PRIVATE)
         if (legacy.all.isEmpty()) return
         runCatching {
+            val legacyDbPassphrase = legacy.getString("db_passphrase", null)?.takeIf { it.isNotBlank() }
+            if (legacyDbPassphrase != null) {
+                pendingRekeyFromPassphrase = legacyDbPassphrase
+            }
             val editor = target.edit()
             for ((key, value) in legacy.all) {
-                if (key == "auth_token") continue
+                if (key == "auth_token" || key == "auth_email" || key == "db_passphrase") continue
                 when (value) {
                     is Boolean -> editor.putBoolean(key, value)
                     is Int -> editor.putInt(key, value)
@@ -106,10 +139,10 @@ class SettingsStore @Inject constructor(
             if (!legacy.getString("auth_token", null).isNullOrBlank()) {
                 editor.putBoolean(KEY_REAUTH_NOTICE, true)
             }
-            editor.apply()
+            editor.commit()
             context.deleteSharedPreferences(PREFS_FILE_NAME)
-            Log.i(TAG, "Настройки перенесены в шифрованное хранилище")
-        }.onFailure { Log.w(TAG, "Перенос настроек не удался", it) }
+            if (BuildConfig.DEBUG) Log.i(TAG, "Настройки перенесены в шифрованное хранилище")
+        }.onFailure { if (BuildConfig.DEBUG) Log.w(TAG, "Перенос настроек не удался", it) }
     }
 
     var autoSkipOpening: Boolean
@@ -162,16 +195,33 @@ class SettingsStore @Inject constructor(
         set(v) = prefs.edit().putString("auth_nick", v).apply()
 
     var authEmail: String?
-        get() = prefs.getString("auth_email", null)
-        set(v) = prefs.edit().putString("auth_email", v).apply()
+        get() = if (isEncrypted) prefs.getString("auth_email", null) else memoryAuthEmail
+        set(v) {
+            if (isEncrypted) {
+                prefs.edit().putString("auth_email", v).apply()
+            } else {
+                memoryAuthEmail = v
+                prefs.edit().remove("auth_email").apply()
+            }
+        }
 
     val databasePassphrase: String
         @Synchronized
         @SuppressLint("ApplySharedPref")
         get() {
+            if (!isEncrypted) {
+                memoryDbPassphrase?.let { return it }
+                val random = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+                val generated = android.util.Base64.encodeToString(random, android.util.Base64.NO_WRAP)
+                random.fill(0)
+                memoryDbPassphrase = generated
+                prefs.edit().remove("db_passphrase").apply()
+                return generated
+            }
             prefs.getString("db_passphrase", null)?.let { return it }
             val random = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
             val generated = android.util.Base64.encodeToString(random, android.util.Base64.NO_WRAP)
+            random.fill(0)
             prefs.edit()
                 .putString("db_passphrase", generated)
                 .commit() // именно commit: если процесс упадёт до записи, база станет нечитаемой
@@ -186,14 +236,31 @@ class SettingsStore @Inject constructor(
         get() = prefs.getBoolean(KEY_REAUTH_NOTICE, false)
         set(v) = prefs.edit().putBoolean(KEY_REAUTH_NOTICE, v).apply()
 
+    /** Временная метка старта OAuth-авторизации для проверки актуальности callback. */
+    var pendingOAuthAtMs: Long
+        get() = prefs.getLong("pending_oauth_at_ms", 0L)
+        set(v) = prefs.edit().putLong("pending_oauth_at_ms", v).apply()
+
+    /** Состояние уведомлений о вышедших сериях в шифрованном хранилище. */
+    var notifyStateJson: String?
+        get() = prefs.getString("notify_state_json", null)
+        set(v) {
+            if (v == null) prefs.edit().remove("notify_state_json").apply()
+            else prefs.edit().putString("notify_state_json", v).apply()
+        }
+
     /** Полный сброс данных аккаунта на устройстве. Настройки просмотра не трогаем. */
+    @SuppressLint("ApplySharedPref")
     fun clearAuth() {
+        memoryAuthToken = null
+        memoryAuthEmail = null
         prefs.edit()
             .remove("auth_token")
             .remove("auth_nick")
             .remove("auth_email")
             .remove("auth_admin")
-            .apply()
+            .remove("pending_oauth_at_ms")
+            .commit()
     }
 
     /** Админ-роль (кэш из /auth/me; управляет пунктами модерации в UI). */

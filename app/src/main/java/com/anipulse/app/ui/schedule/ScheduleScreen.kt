@@ -48,9 +48,17 @@ import com.anipulse.app.data.shikimori.posterPreviewOf
 @Composable
 fun ScheduleScreen(
     onTitleClick: (Long) -> Unit,
+    requestedTab: Int? = null,
+    onConsumeRequestedTab: () -> Unit = {},
     viewModel: ScheduleViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
+    androidx.compose.runtime.LaunchedEffect(requestedTab) {
+        requestedTab?.let {
+            viewModel.setTab(it)
+            onConsumeRequestedTab()
+        }
+    }
 
     val adaptive = com.anipulse.app.ui.common.rememberAdaptiveLayout()
 
@@ -183,21 +191,20 @@ private fun ScheduleList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> U
                     ) {
                         Text(
                             text = viewModel.timeOf(e) ?: "--:--",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.width(60.dp),
                             textAlign = TextAlign.Center
                         )
                         Surface(
                             modifier = Modifier
                                 .weight(1f)
-                                .tvFocusHighlight(RoundedCornerShape(16.dp), scaleFocused = 1.02f)
-                                .clip(RoundedCornerShape(16.dp))
+                                .tvFocusHighlight(RoundedCornerShape(8.dp), scaleFocused = 1f)
+                                .clip(RoundedCornerShape(8.dp))
                                 .clickable { onTitleClick(e.anime.id) },
-                            color = MaterialTheme.colorScheme.surface,
-                            shadowElevation = 2.dp,
-                            shape = RoundedCornerShape(16.dp)
+                            color = MaterialTheme.colorScheme.background,
+                            shape = RoundedCornerShape(8.dp)
                         ) {
                             Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 val sharedTransitionScope = com.anipulse.app.ui.LocalSharedTransitionScope.current
@@ -209,9 +216,9 @@ private fun ScheduleList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> U
                                         .build(),
                                     contentDescription = null,
                                     modifier = Modifier
-                                        .size(width = 60.dp, height = 80.dp)
+                                        .size(width = 38.dp, height = 54.dp)
                                         
-                                        .clip(RoundedCornerShape(12.dp)),
+                                        .clip(RoundedCornerShape(6.dp)),
                                     contentScale = ContentScale.Crop,
                                 )
                                 Column(Modifier.padding(start = 12.dp).weight(1f)) {
@@ -222,23 +229,15 @@ private fun ScheduleList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> U
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    Spacer(Modifier.height(8.dp))
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
-                                        shape = RoundedCornerShape(6.dp)
-                                    ) {
-                                        Text(
-                                            "Серия ${e.nextEpisode}",
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
+                                    Spacer(Modifier.height(3.dp))
+                                    Text("Серия ${e.nextEpisode}", style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
                     }
+                    androidx.compose.material3.HorizontalDivider(
+                        Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
                 }
                 item { Spacer(Modifier.height(24.dp)) }
             }
@@ -256,11 +255,12 @@ private fun ScheduleSegment(label: String, selected: Boolean, modifier: Modifier
                 borderColor = if (selected) Color.White else Color(0xFFFF4D8D),
             )
             .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) Color(0xFFFF3F83) else Color.Transparent)
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
+        Text(label, color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
     }
 }
 

@@ -1,6 +1,7 @@
 package com.anipulse.app.data.video
 
 import com.anipulse.app.data.Api
+import com.anipulse.app.data.download.HlsPlaylist
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -40,7 +41,9 @@ class KodikSource @Inject constructor(
         val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return@withContext null
         val quality = obj.entries.mapNotNull { (q, v) ->
             val n = q.toIntOrNull() ?: return@mapNotNull null
-            n to v.jsonPrimitive.content
+            val safeUrl = runCatching { HlsPlaylist.requireHttpsUrl(v.jsonPrimitive.content) }.getOrNull()
+                ?: return@mapNotNull null
+            n to safeUrl
         }.toMap()
         if (quality.isEmpty()) null else EpisodeStream(byQuality = quality)
     }

@@ -1,14 +1,18 @@
 package com.anipulse.app.ui.profile
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.anipulse.app.data.DeleteAccountRequest
 import com.anipulse.app.data.GatewayApi
 import com.anipulse.app.data.LoginRequest
 import com.anipulse.app.data.RegisterRequest
 import com.anipulse.app.data.SettingsStore
+import com.anipulse.app.data.UnlinkRequest
 import com.anipulse.app.data.db.FavoriteDao
 import com.anipulse.app.data.db.ProgressDao
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -58,12 +62,21 @@ data class ProfileState(
     val analytics: com.anipulse.app.data.AdminAnalytics? = null,
     val analyticsBusy: Boolean = false,
     val rank: Int = 0,
+    val rankedEpisodes: Int? = null,
     val totalParticipants: Int = 0,
     val level: Int = 1,
     val levelTitle: String = "Новичок",
-    val badge: String = "🥉",
+    val badge: String = "🌱",
+    val currentLevelMin: Int = 0,
     val nextTarget: Int? = 10,
+    val streakDays: Int = 0,
+    val bestStreakDays: Int = 0,
+    val achievements: List<com.anipulse.app.data.AchievementDto> = emptyList(),
+    val achievementsUnlocked: Int = 0,
+    val achievementsTotal: Int = 0,
+    val leaderboardPeriod: String = "all",
     val leaderboard: List<com.anipulse.app.data.LeaderboardEntry> = emptyList(),
+    val leaderboardMyRank: com.anipulse.app.data.LeaderboardEntry? = null,
     val leaderboardBusy: Boolean = false,
     val leaderboardError: String? = null,
     val showLeaderboardDialog: Boolean = false,
@@ -71,6 +84,7 @@ data class ProfileState(
 
 @HiltViewModel
 class ProfileViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val db: com.anipulse.app.data.db.AppDatabase,
     private val progressDao: ProgressDao,
     private val favoriteDao: FavoriteDao,
@@ -94,10 +108,13 @@ class ProfileViewModel @Inject constructor(
         )
     )
     val state: StateFlow<ProfileState> = _state.asStateFlow()
+    private val rankings = ProfileRankings(viewModelScope, _state, { settings.authToken }, gateway::myStats, gateway::leaderboard)
 
     init {
         viewModelScope.launch {
+            val token = settings.authToken
             runCatching { syncRepository.syncAll() }
+            if (settings.authToken != token) return@launch
             refresh()
             syncStatsToServer()
             refreshStatsAndLeaderboard()
@@ -216,14 +233,18 @@ class ProfileViewModel @Inject constructor(
     }
 
     fun logout() {
+        rankings.cancel()
         settings.clearAuth()
         settings.avatarId = 0
         settings.episodeNotifyIds = emptySet()
+        settings.clearRecentSearches()
+        settings.notifyStateJson = null
+        runCatching { context.deleteSharedPreferences("anipulse_notify_state") }
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             runCatching { db.clearAllTables() }
         }
         _state.update {
-            it.copy(
+            it.clearRankings().copy(
                 watchedEpisodes = 0,
                 watchTimeMs = 0,
                 startedTitles = 0,
@@ -250,11 +271,6 @@ class ProfileViewModel @Inject constructor(
                 profileSaveMessage = null,
                 admin = false,
                 analytics = null,
-                rank = 0,
-                level = 1,
-                levelTitle = "Новичок",
-                badge = "🥉",
-                nextTarget = 10,
             )
         }
     }
@@ -270,18 +286,67 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
-    fun deleteAccount() {
+    fun deleteAccount(password: String? = null, onSuccess: () -> Unit = {}) {
         val token = settings.authToken ?: return
         _state.update { it.copy(authBusy = true, authError = null) }
         viewModelScope.launch {
-            runCatching { gateway.deleteAccount("Bearer $token") }
-                .onSuccess { logout() }
+            runCatching {
+                gateway.deleteAccount(
+                    "Bearer $token",
+                    DeleteAccountRequest(
+                        confirm = "DELETE",
+                        password = password?.takeIf { it.isNotBlank() },
+                    ),
+                )
+            }
+                .onSuccess {
+                    logout()
+                    onSuccess()
+                }
                 .onFailure { e ->
                     val msg = (e as? retrofit2.HttpException)?.response()?.errorBody()?.string()
                         ?.let { body -> Regex("\"error\":\"([^\"]+)\"").find(body)?.groupValues?.get(1) }
                     _state.update { it.copy(authBusy = false, authError = msg ?: "Не удалось удалить аккаунт") }
                 }
         }
+    }
+
+    fun unlinkOAuth(provider: String, password: String? = null, onSuccess: () -> Unit = {}) {
+        val token = settings.authToken ?: return
+        _state.update { it.copy(authBusy = true, authError = null) }
+        viewModelScope.launch {
+            runCatching {
+                gateway.unlinkOAuth(
+                    "Bearer $token",
+                    UnlinkRequest(
+                        provider = provider,
+                        password = password?.takeIf { it.isNotBlank() },
+                    ),
+                )
+            }.onSuccess { resp ->
+                if (!resp.error.isNullOrBlank()) {
+                    _state.update { it.copy(authBusy = false, authError = resp.error) }
+                } else {
+                    _state.update {
+                        it.copy(
+                            authBusy = false,
+                            authError = null,
+                            linked = resp.linked ?: it.linked.filterNot { p -> p == provider },
+                        )
+                    }
+                    refreshMe()
+                    onSuccess()
+                }
+            }.onFailure { e ->
+                val msg = (e as? retrofit2.HttpException)?.response()?.errorBody()?.string()
+                    ?.let { body -> Regex("\"error\":\"([^\"]+)\"").find(body)?.groupValues?.get(1) }
+                _state.update { it.copy(authBusy = false, authError = msg ?: "Не удалось отвязать сервис") }
+            }
+        }
+    }
+
+    fun markOAuthStarted() {
+        settings.pendingOAuthAtMs = System.currentTimeMillis()
     }
 
     /** Отзыв токенов на всех устройствах (сервер повышает версию токена), затем локальный выход. */
@@ -545,6 +610,7 @@ class ProfileViewModel @Inject constructor(
 
     fun refresh() {
         viewModelScope.launch {
+            val token = settings.authToken
             val watchedEpisodes = runCatching { progressDao.watchedEpisodes() }.getOrDefault(0)
             val watchTimeMs = runCatching { progressDao.totalWatchTimeMs() }.getOrDefault(0L)
             val startedTitles = runCatching { progressDao.startedTitles() }.getOrDefault(0)
@@ -552,6 +618,7 @@ class ProfileViewModel @Inject constructor(
             val watchingTitles = runCatching { favoriteDao.countByStatus("watching") }.getOrDefault(0)
             val plannedTitles = runCatching { favoriteDao.countByStatus("planned") }.getOrDefault(0)
             val completedTitles = runCatching { favoriteDao.countByStatus("completed") }.getOrDefault(0)
+            if (settings.authToken != token) return@launch
             _state.update {
                 it.copy(
                     watchedEpisodes = watchedEpisodes,
@@ -566,61 +633,18 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
-    fun refreshStatsAndLeaderboard() {
-        viewModelScope.launch {
-            _state.update { it.copy(leaderboardBusy = true, leaderboardError = null) }
-            val token = settings.authToken
-            val bearer = token?.let { "Bearer $it" }
-            runCatching {
-                gateway.leaderboard(bearer)
-            }.onSuccess { res ->
-                _state.update { state ->
-                    val my = res.myRank
-                    val localWatched = state.watchedEpisodes
-                    val localLevel = when {
-                        localWatched >= 500 -> Triple(6, "Легенда", "⚡💎")
-                        localWatched >= 300 -> Triple(5, "Сенсей", "👑")
-                        localWatched >= 150 -> Triple(4, "Отаку", "⭐")
-                        localWatched >= 50 -> Triple(3, "Анимешник", "🔥")
-                        localWatched >= 10 -> Triple(2, "Любитель", "🍿")
-                        else -> Triple(1, "Новичок", "🌱")
-                    }
-                    state.copy(
-                        leaderboard = res.leaderboard,
-                        totalParticipants = res.totalParticipants,
-                        rank = my?.rank ?: state.rank,
-                        level = my?.level ?: localLevel.first,
-                        levelTitle = my?.levelTitle ?: localLevel.second,
-                        badge = my?.badge ?: localLevel.third,
-                        leaderboardBusy = false
-                    )
-                }
-            }.onFailure { err ->
-                _state.update { state ->
-                    val localWatched = state.watchedEpisodes
-                    val localLevel = when {
-                        localWatched >= 500 -> Triple(6, "Легенда", "⚡💎")
-                        localWatched >= 300 -> Triple(5, "Сенсей", "👑")
-                        localWatched >= 150 -> Triple(4, "Отаку", "⭐")
-                        localWatched >= 50 -> Triple(3, "Анимешник", "🔥")
-                        localWatched >= 10 -> Triple(2, "Любитель", "🍿")
-                        else -> Triple(1, "Новичок", "🌱")
-                    }
-                    state.copy(
-                        level = localLevel.first,
-                        levelTitle = localLevel.second,
-                        badge = localLevel.third,
-                        leaderboardBusy = false,
-                        leaderboardError = err.message
-                    )
-                }
-            }
-        }
+    fun refreshStatsAndLeaderboard(period: String = _state.value.leaderboardPeriod) {
+        rankings.refresh(period)
     }
 
-    fun toggleLeaderboard(show: Boolean) {
+    fun setLeaderboardPeriod(period: String) {
+        if (period == _state.value.leaderboardPeriod) return
+        refreshStatsAndLeaderboard(period)
+    }
+
+    fun toggleLeaderboard(show: Boolean, period: String = _state.value.leaderboardPeriod) {
         _state.update { it.copy(showLeaderboardDialog = show) }
-        if (show) refreshStatsAndLeaderboard()
+        if (show) refreshStatsAndLeaderboard(period)
     }
 
     fun setAutoSkipOpening(v: Boolean) { settings.autoSkipOpening = v; _state.update { it.copy(autoSkipOpening = v) } }

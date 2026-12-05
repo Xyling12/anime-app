@@ -41,9 +41,11 @@ object CrashReporter {
     private val installed = AtomicBoolean(false)
     private val json = Json { ignoreUnknownKeys = true }
 
-    private val bearerRegex = Regex("""(?i)Bearer\s+[A-Za-z0-9._\-]+""")
+    private val bearerRegex = Regex("""(?i)Bearer\s+[A-Za-z0-9._\-+/=]+""")
     private val jwtRegex = Regex("""eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+""")
+    private val aniPulseTokenRegex = Regex("""\b\d+\.\d{12,14}\.[0-9a-fA-F]{64}\b""")
     private val secretParamRegex = Regex("""(?i)(token|code|password|pass|secret|auth)=([^\s&]+)""")
+    private val jsonSecretRegex = Regex("""(?i)"(token|password|pass|secret|code|authorization|cookie)"\s*:\s*"[^"]*"""")
 
     fun install(context: Context) {
         if (!installed.compareAndSet(false, true)) return
@@ -122,7 +124,9 @@ object CrashReporter {
     internal fun redactSensitive(raw: String): String = raw
         .replace(bearerRegex, "Bearer [REDACTED]")
         .replace(jwtRegex, "[JWT]")
+        .replace(aniPulseTokenRegex, "[ANIPULSE_TOKEN]")
         .replace(secretParamRegex) { m -> "${m.groupValues[1]}=[REDACTED]" }
+        .replace(jsonSecretRegex) { m -> "\"${m.groupValues[1]}\":\"[REDACTED]\"" }
 
     internal fun saveToFile(file: File, record: CrashRecord) {
         file.parentFile?.mkdirs()

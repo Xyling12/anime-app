@@ -56,7 +56,13 @@ before(async () => {
   baseUrl = `http://127.0.0.1:${p}`;
   gateway = spawn(process.execPath, [path.join(root, 'server', 'gateway.js')], {
     cwd: root,
-    env: { ...process.env, ANIPULSE_DATA_DIR: data, ANIPULSE_PORT: String(p), KODIK_TOKEN: 'test' },
+    env: {
+      ...process.env,
+      ANIPULSE_DATA_DIR: data,
+      ANIPULSE_PORT: String(p),
+      KODIK_TOKEN: 'test',
+      ANIPULSE_SYNC_WRITE_DELAY_MS: '0',
+    },
   });
 
   await new Promise((resolve, reject) => {
@@ -175,4 +181,186 @@ test('leaderboard excludes timed-banned users and exposes avatar -1 with avatarR
   assert.equal(customRow.avatar, -1);
   assert.equal(customRow.avatarCustom, true);
   assert.equal(customRow.avatarRev, 3);
+});
+
+test('leaderboard supports week/month periods, daily spike cap, and rejects zero-progress watched spam', async () => {
+  const now = Date.now();
+  const oldTs = now - 45 * 86400_000;
+  const recentProgress = [];
+  // 50 серий в один день -> мягкий дневной лимит 40
+  for (let i = 1; i <= 50; i++) {
+    recentProgress.push({
+      animeId: 900,
+      episode: i,
+      positionMs: 1300_000,
+      durationMs: 1400_000,
+      watched: true,
+      updatedAt: now - 1000,
+    });
+  }
+  // 10 спам-записей без реальной длительности/прогресса -> должны игнорироваться
+  for (let i = 1; i <= 10; i++) {
+    recentProgress.push({
+      animeId: 901,
+      episode: i,
+      positionMs: 0,
+      durationMs: 0,
+      watched: true,
+      updatedAt: now - 500,
+    });
+  }
+  // 3 старые серии 45 дней назад -> попадают в all, но не в week/month
+  for (let i = 1; i <= 3; i++) {
+    recentProgress.push({
+      animeId: 902,
+      episode: i,
+      positionMs: 1200_000,
+      durationMs: 1400_000,
+      watched: true,
+      updatedAt: oldTs - i * 86400_000,
+    });
+  }
+  await api('/alapi/sync', 'POST', { progress: recentProgress }, tokenUser2);
+
+  const weekRes = await api('/alapi/leaderboard?period=week', 'GET', null, tokenUser2);
+  assert.equal(weekRes.status, 200);
+  assert.equal(weekRes.json.period, 'week');
+  const u2Week = weekRes.json.leaderboard.find(x => x.nick === 'CasualFan');
+  assert.ok(u2Week);
+  // 5 из первого теста + 50 новых в тот же день = 55 -> cap 40 за сутки
+  assert.equal(u2Week.episodesWatched, 40);
+
+  const allRes = await api('/alapi/leaderboard?period=all', 'GET', null, tokenUser2);
+  const u2All = allRes.json.leaderboard.find(x => x.nick === 'CasualFan');
+  assert.ok(u2All);
+  // 40 за сегодня + 3 старые серии в разные дни = 43
+  assert.equal(u2All.episodesWatched, 43);
+});
+
+test('stats/me, user card, and comments expose streaks, achievements, and author rank badge', async () => {
+  const now = Date.now();
+  // 3 дня подряд для TopWatcher (сегодня уже есть 15 серий -> добавляем вчера и позавчера)
+  await api('/alapi/sync', 'POST', {
+    progress: [
+      { animeId: 777, episode: 1, positionMs: 1400_000, durationMs: 1400_000, watched: true, updatedAt: now - 86400_000 },
+      { animeId: 777, episode: 2, positionMs: 1400_000, durationMs: 1400_000, watched: true, updatedAt: now - 2 * 86400_000 },
+    ],
+  }, tokenUser1);
+
+  const cmPost = await api('/alapi/comments', 'POST', { animeId: '52991', text: 'Отличная серия!' }, tokenUser1);
+  assert.equal(cmPost.status, 200);
+  assert.equal(cmPost.json.levelTitle, 'Любитель');
+  assert.equal(cmPost.json.badge, '🍿');
+
+  const cmGet = await api('/alapi/comments?animeId=52991', 'GET');
+  assert.equal(cmGet.status, 200);
+  assert.equal(cmGet.json[0].levelTitle, 'Любитель');
+  assert.equal(cmGet.json[0].badge, '🍿');
+
+  const statsRes = await api('/alapi/stats/me', 'GET', null, tokenUser1);
+  assert.equal(statsRes.status, 200);
+  assert.equal(statsRes.json.streakDays, 3);
+  assert.equal(statsRes.json.bestStreakDays, 3);
+  assert.equal(statsRes.json.currentLevelMin, 10);
+  assert.equal(statsRes.json.nextTarget, 50);
+  assert.ok(Array.isArray(statsRes.json.achievements));
+  assert.equal(statsRes.json.achievementsTotal, 16);
+  const byId = Object.fromEntries(statsRes.json.achievements.map(a => [a.id, a]));
+  assert.equal(byId.first_episode.unlocked, true);
+  assert.equal(byId.marathon_day.unlocked, true);
+  assert.equal(byId.streak_3.unlocked, true);
+  assert.equal(byId.first_completed.unlocked, true);
+  assert.equal(byId.first_comment.unlocked, true);
+  assert.equal(byId.top_10.unlocked, true);
+
+  const cardRes = await api('/alapi/user?nick=TopWatcher', 'GET', null, tokenUser2);
+  assert.equal(cardRes.status, 200);
+  assert.equal(cardRes.json.levelTitle, 'Любитель');
+  assert.equal(cardRes.json.badge, '🍿');
+  assert.equal(cardRes.json.streakDays, 3);
+  assert.ok(cardRes.json.achievementsUnlocked >= 6);
+  assert.equal(cardRes.json.achievementsTotal, 16);
+});
+
+test('rewatching legacy episodes preserves their completion dates, streak and awards', async () => {
+  const syncPath = path.join(data, 'sync.json');
+  const db = JSON.parse(fs.readFileSync(syncPath, 'utf8'));
+  const progress = db.users['1'].progress;
+  const middle = new Date(Date.now() - 15 * 86400_000);
+  middle.setUTCHours(0, 0, 0, 0); // 03:00 МСК
+  for (let episode = 1; episode <= 3; episode++) {
+    progress['1000:' + episode] = {
+      animeId: 1000, episode, positionMs: 1200_000, durationMs: 1200_000, watched: true,
+      updatedAt: middle.getTime() + (episode - 2) * 86400_000,
+    };
+  }
+  // Убираем серии из первого сценария со стриком, чтобы он не влиял на результат.
+  delete progress['777:1'];
+  delete progress['777:2'];
+  db.users['1'].earnedAchievements = [];
+  fs.writeFileSync(syncPath, JSON.stringify(db));
+
+  const before = (await api('/alapi/stats/me', 'GET', null, tokenUser1)).json;
+  const weekBefore = (await api('/alapi/leaderboard?period=week', 'GET', null, tokenUser1)).json.myRank;
+  const replay = {
+    ...progress['1000:2'], updatedAt: Date.now(), positionMs: 0, watched: false,
+    ranking: { completedAt: Date.now(), watchMs: 999_999_999 },
+  };
+  const synced = await api('/alapi/sync', 'POST', { progress: [replay] }, tokenUser1);
+  assert.equal(synced.status, 200);
+  const syncedEpisode = synced.json.progress.find(p => p.animeId === 1000 && p.episode === 2);
+  assert.equal(syncedEpisode.positionMs, 0);
+  assert.equal(syncedEpisode.ranking, undefined);
+  const after = (await api('/alapi/stats/me', 'GET', null, tokenUser1)).json;
+  const weekAfter = (await api('/alapi/leaderboard?period=week', 'GET', null, tokenUser1)).json.myRank;
+  assert.equal(before.bestStreakDays, 3);
+  assert.equal(after.bestStreakDays, 3);
+  assert.equal(after.episodesWatched, before.episodesWatched);
+  assert.equal(after.watchMinutes, before.watchMinutes);
+  assert.equal(weekAfter.episodesWatched, weekBefore.episodesWatched);
+  assert.equal(weekAfter.watchMinutes, weekBefore.watchMinutes);
+  for (const id of ['streak_3', 'night_owl']) {
+    assert.equal(after.achievements.find(a => a.id === id).unlocked, true);
+  }
+});
+
+test('period ratings include only newly recorded watch time and deduplicate sync retries', async () => {
+  const now = Date.now();
+  const weekBefore = (await api('/alapi/leaderboard?period=week', 'GET', null, tokenUser2)).json.myRank;
+  const monthBefore = (await api('/alapi/leaderboard?period=month', 'GET', null, tokenUser2)).json.myRank;
+  const partial = { animeId: 1001, episode: 1, durationMs: 1200_000, positionMs: 600_000, updatedAt: now - 14 * 86400_000 };
+  const finished = { ...partial, positionMs: 1200_000, watched: true, updatedAt: now - 86400_000 };
+  for (const item of [partial, finished, partial, finished, { ...finished, updatedAt: now, deleted: true }]) {
+    assert.equal((await api('/alapi/sync', 'POST', { progress: [item] }, tokenUser2)).status, 200);
+  }
+  const week = (await api('/alapi/leaderboard?period=week', 'GET', null, tokenUser2)).json.myRank;
+  const month = (await api('/alapi/leaderboard?period=month', 'GET', null, tokenUser2)).json.myRank;
+  assert.equal(week.watchMinutes - weekBefore.watchMinutes, 10);
+  assert.equal(month.watchMinutes - monthBefore.watchMinutes, 20);
+  assert.equal(week.episodesWatched - weekBefore.episodesWatched, 1);
+  assert.equal(month.episodesWatched - monthBefore.episodesWatched, 1);
+});
+
+test('earned collection achievement survives removing a title from the collection', async () => {
+  await api('/alapi/sync', 'POST', {
+    favorites: [{ animeId: 101, status: 'completed', deleted: true, updatedAt: Date.now() }],
+  }, tokenUser1);
+  const { json } = await api('/alapi/stats/me', 'GET', null, tokenUser1);
+  assert.equal(json.completedTitles, 0);
+  assert.equal(json.achievements.find(a => a.id === 'first_completed').unlocked, true);
+});
+
+test('restricted public cards omit progress and achievements for guests and signed-in viewers', async () => {
+  for (const token of [null, tokenUser1]) {
+    const { status, json } = await api('/alapi/user?nick=BannedUser', 'GET', null, token);
+    assert.equal(status, 200);
+    assert.equal(json.restricted, true);
+    assert.equal(json.stats, null);
+    for (const field of [
+      'rank', 'level', 'levelTitle', 'badge', 'streakDays', 'bestStreakDays',
+      'achievements', 'achievementsUnlocked', 'achievementsTotal', 'commentsCount', 'ratingsCount',
+    ]) {
+      assert.equal(Object.hasOwn(json, field), false, field);
+    }
+  }
 });

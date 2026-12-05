@@ -114,6 +114,23 @@ data class ChatMessage(
     val replyTo: ChatReply? = null,
     /** Комментарий-спойлер: клиент блюрит до тапа. */
     val spoiler: Boolean = false,
+    val level: Int = 1,
+    val levelTitle: String = "",
+    val badge: String = "",
+)
+
+/** Достижение пользователя (единый контракт с сайтом и gateway.js). */
+@Serializable
+data class AchievementDto(
+    val id: String = "",
+    val title: String = "",
+    val description: String = "",
+    val category: String = "watch",
+    val rarity: String = "common",
+    val icon: String = "star",
+    val progress: Int = 0,
+    val target: Int = 1,
+    val unlocked: Boolean = false,
 )
 
 /** Цитата, на которую отвечает сообщение. */
@@ -218,6 +235,15 @@ data class UserCard(
     val stats: UserStats? = null,
     val commentsCount: Int = 0,
     val ratingsCount: Int = 0,
+    val level: Int = 1,
+    val levelTitle: String = "",
+    val badge: String = "",
+    val rank: Int = 0,
+    val streakDays: Int = 0,
+    val bestStreakDays: Int = 0,
+    val achievements: List<AchievementDto> = emptyList(),
+    val achievementsUnlocked: Int = 0,
+    val achievementsTotal: Int = 0,
     val friendState: String? = null,
     val blocked: Boolean = false,
     val blockedByTarget: Boolean = false,
@@ -314,7 +340,17 @@ data class SyncPayload(
 )
 
 @Serializable
-data class DeleteAccountRequest(val confirm: String = "DELETE")
+data class DeleteAccountRequest(val confirm: String = "DELETE", val password: String? = null)
+
+@Serializable
+data class UnlinkRequest(val provider: String, val password: String? = null)
+
+@Serializable
+data class UnlinkResponse(
+    val ok: Boolean = false,
+    val linked: List<String>? = null,
+    val error: String? = null,
+)
 
 @Serializable
 data class ModerationSnapshot(
@@ -565,6 +601,12 @@ interface GatewayApi {
         @retrofit2.http.Body body: DeleteAccountRequest = DeleteAccountRequest(),
     ): kotlinx.serialization.json.JsonObject
 
+    @retrofit2.http.POST("auth/unlink")
+    suspend fun unlinkOAuth(
+        @retrofit2.http.Header("Authorization") bearer: String,
+        @retrofit2.http.Body body: UnlinkRequest,
+    ): UnlinkResponse
+
     @retrofit2.http.POST("analytics/heartbeat")
     suspend fun analyticsHeartbeat(
         @retrofit2.http.Header("Authorization") bearer: String?,
@@ -609,6 +651,7 @@ interface GatewayApi {
     @GET("leaderboard")
     suspend fun leaderboard(
         @retrofit2.http.Header("Authorization") bearer: String? = null,
+        @retrofit2.http.Query("period") period: String = "all",
     ): LeaderboardResponse
 
     @GET("stats/me")
@@ -623,6 +666,7 @@ data class LeaderboardEntry(
     val userId: Long = 0,
     val nick: String = "",
     val avatar: Int = 0,
+    val avatarRev: Int = 0,
     val avatarCustom: Boolean = false,
     val episodesWatched: Int = 0,
     val watchHours: Double = 0.0,
@@ -630,11 +674,13 @@ data class LeaderboardEntry(
     val completedTitles: Int = 0,
     val level: Int = 1,
     val levelTitle: String = "Новичок",
-    val badge: String = "🥉",
+    val badge: String = "🌱",
+    val streakDays: Int = 0,
 )
 
 @Serializable
 data class LeaderboardResponse(
+    val period: String = "all",
     val leaderboard: List<LeaderboardEntry> = emptyList(),
     val totalParticipants: Int = 0,
     val myRank: LeaderboardEntry? = null,
@@ -645,6 +691,7 @@ data class UserStatsDto(
     val userId: Long = 0,
     val nick: String = "",
     val avatar: Int = 0,
+    val avatarRev: Int = 0,
     val avatarCustom: Boolean = false,
     val rank: Int = 0,
     val totalParticipants: Int = 0,
@@ -654,7 +701,13 @@ data class UserStatsDto(
     val completedTitles: Int = 0,
     val level: Int = 1,
     val levelTitle: String = "Новичок",
-    val badge: String = "🥉",
+    val badge: String = "🌱",
+    val currentLevelMin: Int = 0,
     val nextTarget: Int? = null,
+    val streakDays: Int = 0,
+    val bestStreakDays: Int = 0,
+    val achievements: List<AchievementDto> = emptyList(),
+    val achievementsUnlocked: Int = 0,
+    val achievementsTotal: Int = 0,
 )
 

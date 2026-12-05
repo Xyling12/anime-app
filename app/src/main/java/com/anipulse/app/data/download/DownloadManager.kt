@@ -30,6 +30,7 @@ import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.ResponseBody
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -119,7 +120,9 @@ class DownloadManager @Inject constructor(
 
     fun getLocalFile(animeId: Long, episode: Int): File? {
         val item = _downloadedList.value.find { it.animeId == animeId && it.episode == episode } ?: return null
-        val file = File(downloadsDir, item.fileName)
+        val rootCanonical = runCatching { downloadsDir.canonicalPath }.getOrNull() ?: return null
+        val file = runCatching { File(downloadsDir, item.fileName).canonicalFile }.getOrNull() ?: return null
+        if (!file.path.startsWith(rootCanonical + File.separator)) return null
         return if (isPlayable(file)) file else null
     }
 
@@ -265,6 +268,10 @@ class DownloadManager @Inject constructor(
         onProgressPercent: suspend (Int) -> Unit,
     ): Boolean {
         val key = animeId to episode
+        if (availableBytes() < LOW_SPACE_BYTES) {
+            removeActiveAndSyncState(key, DownloadState.Error(animeId, episode, "Не хватает места на устройстве"))
+            return false
+        }
         updateActiveProgress(key, 0)
         val baseName = "${animeId}_ep${episode}_${System.currentTimeMillis()}"
         val partFile = File(downloadsDir, "$baseName.part")
@@ -336,25 +343,65 @@ class DownloadManager @Inject constructor(
                 copyWithProgress(body, out, onProgress)
                 return "mp4"
             }
-            body.string()
+            readBoundedBytes(body, MAX_PLAYLIST_BYTES, "Плейлист слишком большой").toString(Charsets.UTF_8)
         }
 
         var media = HlsPlaylist.parse(playlist, safeUrl)
         if (media is HlsPlaylist.Parsed.Master) {
             val variantUrl = media.variantUrl
-            media = HlsPlaylist.parse(String(fetch(variantUrl), Charsets.UTF_8), variantUrl)
+            val variantText = String(
+                fetch(variantUrl, MAX_PLAYLIST_BYTES, "Плейлист слишком большой"),
+                Charsets.UTF_8,
+            )
+            media = HlsPlaylist.parse(variantText, variantUrl)
         }
         if (media !is HlsPlaylist.Parsed.Media) {
             throw HlsPlaylist.UnsupportedPlaylistException("Не удалось разобрать плейлист серии")
         }
 
         val parts = listOfNotNull(media.initSegment) + media.segments
+        if (media.segments.size > MAX_SEGMENTS || parts.size > MAX_SEGMENTS + 1) {
+            throw HlsPlaylist.UnsupportedPlaylistException("Плейлист содержит слишком много фрагментов")
+        }
+        if (availableBytes() < LOW_SPACE_BYTES) {
+            throw IOException("Не хватает места на устройстве")
+        }
         parts.forEachIndexed { i, partUrl ->
-            out.write(fetch(partUrl))
+            if (i > 0 && i % 50 == 0 && availableBytes() < LOW_SPACE_BYTES) {
+                throw IOException("Не хватает места на устройстве")
+            }
+            out.write(fetch(partUrl, MAX_SEGMENT_BYTES, "Фрагмент видео слишком большой"))
             onProgress((i + 1) * 100 / parts.size)
         }
         // С #EXT-X-MAP кусочки — фрагменты MP4, без него — MPEG-TS.
         return if (media.initSegment != null) "mp4" else "ts"
+    }
+
+    private suspend fun readBoundedBytes(
+        body: ResponseBody,
+        maxBytes: Int,
+        overflowMessage: String,
+    ): ByteArray {
+        val contentLength = body.contentLength()
+        if (contentLength > maxBytes) {
+            throw HlsPlaylist.UnsupportedPlaylistException(overflowMessage)
+        }
+        val out = ByteArrayOutputStream(contentLength.takeIf { it > 0 }?.toInt() ?: 16 * 1024)
+        body.byteStream().use { input ->
+            val buffer = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                coroutineContext.ensureActive()
+                val read = input.read(buffer)
+                if (read == -1) break
+                total += read
+                if (total > maxBytes) {
+                    throw HlsPlaylist.UnsupportedPlaylistException(overflowMessage)
+                }
+                out.write(buffer, 0, read)
+            }
+        }
+        return out.toByteArray()
     }
 
     private suspend fun copyWithProgress(body: ResponseBody, out: OutputStream, onProgress: suspend (Int) -> Unit) {
@@ -377,7 +424,11 @@ class DownloadManager @Inject constructor(
      * Кусочек целиком в память (1–2 МБ), и только потом в файл: при обрыве на
      * середине повтор не допишет в склейку половину кусочка дважды.
      */
-    private suspend fun fetch(url: String): ByteArray {
+    private suspend fun fetch(
+        url: String,
+        maxBytes: Int = MAX_SEGMENT_BYTES,
+        overflowMessage: String = "Фрагмент видео слишком большой",
+    ): ByteArray {
         val safeUrl = HlsPlaylist.requireHttpsUrl(url)
         var lastError: IOException? = null
         repeat(FETCH_ATTEMPTS) { attempt ->
@@ -385,7 +436,8 @@ class DownloadManager @Inject constructor(
             try {
                 downloadClient.newCall(Request.Builder().url(safeUrl).build()).execute().use { response ->
                     if (!response.isSuccessful) throw HttpStatusException(response.code)
-                    return response.body?.bytes() ?: throw IOException("Пустой ответ сервера")
+                    val body = response.body ?: throw IOException("Пустой ответ сервера")
+                    return readBoundedBytes(body, maxBytes, overflowMessage)
                 }
             } catch (e: IOException) {
                 // 4xx, кроме 429, повтором не лечится — ссылка недействительна.
@@ -454,6 +506,9 @@ class DownloadManager @Inject constructor(
         const val RETRY_DELAY_MS = 1_000L
         const val LOW_SPACE_BYTES = 50L * 1024 * 1024
         const val MAX_CONCURRENT_DOWNLOADS = 2
+        const val MAX_PLAYLIST_BYTES = 2 * 1024 * 1024
+        const val MAX_SEGMENTS = 2_000
+        const val MAX_SEGMENT_BYTES = 25 * 1024 * 1024
 
         fun workName(animeId: Long, episode: Int): String = "download_${animeId}_ep${episode}"
     }

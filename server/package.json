@@ -1,0 +1,8 @@
+{
+  "name": "anipulse-server",
+  "version": "1.1.2",
+  "private": true,
+  "dependencies": {
+    "nodemailer": "^6.10.0"
+  }
+}

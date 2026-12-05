@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -54,6 +56,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -71,9 +76,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -136,9 +139,22 @@ fun TitleScreen(
     onPlay: () -> Unit,
     onOpenTitle: (Long) -> Unit = {},
     onGenreClick: (Long) -> Unit = {},
+    resumeEpisode: Int = 0,
     viewModel: TitleViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
+    var resumePending by androidx.compose.runtime.saveable.rememberSaveable(resumeEpisode) { mutableStateOf(resumeEpisode > 0) }
+    LaunchedEffect(resumeEpisode) {
+        if (resumeEpisode > 0) resumePending = true
+    }
+    val readyToResume = !state.isLoading && !state.loadingDubs && state.dubs.isNotEmpty()
+    LaunchedEffect(resumePending, readyToResume) {
+        if (resumePending && readyToResume) {
+            resumePending = false
+            viewModel.prepareSession(resumeEpisode.coerceIn(1, viewModel.episodeCount().coerceAtLeast(1)))
+            onPlay()
+        }
+    }
     // Итог загрузки серии: шторка серии к этому моменту уже закрыта, поэтому тост.
     val toastContext = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(state.downloadMessage) {
@@ -153,6 +169,8 @@ fun TitleScreen(
     // Поиск/фильтр серий. Запрос («12», «12-15», «12..24», «12, 20») и фильтр по статусу суммируются.
     var episodeQuery by remember { mutableStateOf("") }
     var episodeFilter by remember { mutableStateOf(EpisodeFilter.ALL) }
+    var allEpisodes by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var previousVoice by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     commentProfileNick?.let { nick ->
         com.anipulse.app.ui.common.UserCardSheet(
             nick = nick,
@@ -224,19 +242,9 @@ fun TitleScreen(
             val d = state.details
             val displayTitle = d?.russian?.ifBlank { null } ?: d?.name
             val adaptive = com.anipulse.app.ui.common.rememberAdaptiveLayout()
-            val isTablet = adaptive.widthClass != com.anipulse.app.ui.common.WidthClass.COMPACT
-            val contentWidth = Modifier.widthIn(max = 920.dp).fillMaxWidth()
-            val heroHeight = if (isTablet) 380.dp else 340.dp
-            val heroMeta = d?.let {
-                listOfNotNull(
-                    it.score?.takeIf { s -> s != "0.0" }?.let { s -> "Shikimori ★ $s" },
-                    it.airedOn?.take(4),
-                    it.episodes.takeIf { ep -> ep > 0 }?.let { ep -> "Эп: $ep" },
-                    it.duration.takeIf { dur -> dur > 0 }?.let { dur -> "$dur мин." },
-                    it.studios.map { st -> st.name }.filter { n -> n.isNotBlank() }.take(2).takeIf { l -> l.isNotEmpty() }?.joinToString(", "),
-                    it.kind?.uppercase(),
-                ).joinToString(" • ")
-            }.orEmpty()
+            val wide = adaptive.widthClass != com.anipulse.app.ui.common.WidthClass.COMPACT
+            val contentWidth = Modifier.widthIn(max = 1120.dp).fillMaxWidth()
+            val statusOptions = listOf("watching" to "Смотрю", "planned" to "В планах", "completed" to "Просмотрено")
             val posterRequest = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
                 .data(posterOf(animeId, d?.image))
                 .memoryCacheKey("poster_$animeId")
@@ -248,149 +256,110 @@ fun TitleScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 item {
-                    Box(Modifier.fillMaxWidth().height(heroHeight)) {
-                        if (isTablet) {
-                            AsyncImage(
-                                model = posterRequest,
-                                contentDescription = null,
-                                modifier = Modifier.fillMaxSize().blur(22.dp),
-                                contentScale = ContentScale.Crop,
-                                alpha = 0.34f,
-                            )
-                            Box(
-                                Modifier.fillMaxSize().background(
-                                    Brush.verticalGradient(
-                                        listOf(
-                                            Color(0x9909090F),
-                                            Color(0xCC09090F),
-                                            MaterialTheme.colorScheme.background,
-                                        ),
-                                    ),
-                                ),
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .then(contentWidth)
-                                    .padding(top = 72.dp, start = 20.dp, end = 20.dp, bottom = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(22.dp),
-                                verticalAlignment = Alignment.Bottom,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .height(276.dp)
-                                        .aspectRatio(0.7f)
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                                ) {
-                                    AsyncImage(
-                                        model = posterRequest,
-                                        contentDescription = displayTitle,
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentScale = ContentScale.Crop,
-                                    )
-                                    if (d != null) {
-                                        com.anipulse.app.ui.common.AgeRatingBadge(
-                                            modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
-                                            rating = d.rating,
-                                        )
+                    Column(contentWidth.padding(horizontal = 16.dp, vertical = 7.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.tvFocusHighlight(CircleShape),
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (d != null) {
+                            if (d.status == "ongoing") {
+                                IconButton(onClick = viewModel::toggleEpisodeNotification, modifier = Modifier.tvFocusHighlight(CircleShape)) {
+                                    Icon(if (state.episodeNotifyEnabled) Icons.Filled.Notifications else Icons.Filled.NotificationsNone,
+                                        contentDescription = "Уведомлять о новых сериях",
+                                        tint = if (state.episodeNotifyEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                                }
+                            }
+                            IconButton(onClick = viewModel::toggleFavorite, modifier = Modifier.tvFocusHighlight(CircleShape)) {
+                                Icon(if (state.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                    contentDescription = if (state.isFavorite) "Удалить из избранного" else "Добавить в избранное",
+                                    tint = if (state.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                            }
+                        }
+                        }
+                        if (d != null) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                d.score?.takeIf { (it.toDoubleOrNull() ?: 0.0) > 0 }?.let {
+                                    Text("★ $it Shikimori", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
+                                }
+                                state.ratingAvg?.let {
+                                    Text("♥ $it AniPulse · ${state.ratingCount} оценок", style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                        }
+                        Text(displayTitle.orEmpty(), style = if (wide) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.SemiBold)
+                        if (d != null && d.name != displayTitle) {
+                            Text(d.name, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (d != null) {
+                            Spacer(Modifier.height(14.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                Column(Modifier.width(if (wide) 198.dp else 132.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                    Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(12.dp))) {
+                                        AsyncImage(model = posterRequest, contentDescription = displayTitle,
+                                            modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                                        com.anipulse.app.ui.common.AgeRatingBadge(Modifier.align(Alignment.TopEnd).padding(6.dp), rating = d.rating)
+                                    }
+                                    if (state.dubs.isNotEmpty()) {
+                                        val (episode, position) = viewModel.resumeTarget()
+                                        val seconds = position / 1000
+                                        val seek = if (seconds > 0) " с %d:%02d".format(seconds / 60, seconds % 60) else ""
+                                        val shape = RoundedCornerShape(10.dp)
+                                        Surface(Modifier.fillMaxWidth().tvFocusHighlight(shape).clip(shape).clickable {
+                                            viewModel.prepareSession(episode, startOver = false)
+                                            onPlay()
+                                        }, color = Color(0xFFF1EAF2), contentColor = Color(0xFF271A28), shape = shape) {
+                                            Row(Modifier.heightIn(min = 50.dp).padding(horizontal = 7.dp, vertical = 6.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                Box(Modifier.size(24.dp).background(Color(0xFFF0CDDD), CircleShape), contentAlignment = Alignment.Center) {
+                                                    Icon(Icons.Filled.PlayArrow, null, Modifier.size(16.dp), tint = Color(0xFF75264C))
+                                                }
+                                                Column {
+                                                    Text(if (seconds > 0 || episode > 1) "Продолжить" else "Смотреть", style = MaterialTheme.typography.labelLarge)
+                                                    Text("Серия $episode$seek", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    TitleChoice(null, statusOptions.find { it.first == state.status }?.second ?: "В моё",
+                                        statusOptions.map { it.second } + listOfNotNull("Убрать из «Моё»".takeIf { state.status != "none" })) { index ->
+                                        val next = statusOptions.getOrNull(index)?.first ?: state.status
+                                        if (next != state.status || index == statusOptions.size) viewModel.setStatus(next)
                                     }
                                 }
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    if (d != null) {
-                                        Text(
-                                            text = displayTitle ?: "",
-                                            style = MaterialTheme.typography.headlineMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 3,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        if (heroMeta.isNotEmpty()) {
-                                            Text(
-                                                text = heroMeta,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    d.kind?.takeIf { it.isNotBlank() }?.let { TitleFact("Тип", if (it == "tv") "Сериал" else it.uppercase()) }
+                                    val statusLabel = when (d.status) {
+                                        "released" -> "Завершён"
+                                        "ongoing" -> "Сейчас выходит"
+                                        "anons" -> "Анонс"
+                                        else -> null
+                                    }
+                                    statusLabel?.let { TitleFact("Статус", it) }
+                                    if (d.episodes > 0) TitleFact("Эпизоды", listOfNotNull(d.episodes.toString(), d.duration.takeIf { it > 0 }?.let { "по $it мин" }).joinToString(" · "))
+                                    d.airedOn?.take(4)?.let { TitleFact("Выход", it) }
+                                    val studios = d.studios.map { it.name }.filter { it.isNotBlank() }
+                                    if (studios.isNotEmpty()) TitleFact("Студия", studios.joinToString(", "))
+                                    val lastPosition = viewModel.resumeTarget().second
+                                    if (lastPosition > 0) {
+                                        val (episode, position) = viewModel.resumeTarget()
+                                        val seconds = position / 1_000
+                                        val episodeProgress = state.progress[episode]
+                                        TitleFact("Ваш просмотр", "Серия $episode · %d:%02d".format(seconds / 60, seconds % 60))
+                                        if (episodeProgress != null && episodeProgress.durationMs > 0) {
+                                            LinearProgressIndicator(
+                                                progress = { (position.toFloat() / episodeProgress.durationMs).coerceIn(0f, 1f) },
+                                                modifier = Modifier.widthIn(max = 260.dp).fillMaxWidth().height(3.dp),
                                             )
                                         }
                                     }
                                 }
-                            }
-                        } else {
-                            AsyncImage(
-                                model = posterRequest,
-                                contentDescription = displayTitle,
-                                modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.Crop,
-                            )
-                            Box(
-                                Modifier.fillMaxSize().background(
-                                    Brush.verticalGradient(
-                                        listOf(Color.Transparent, MaterialTheme.colorScheme.background),
-                                        startY = 300f,
-                                    ),
-                                ),
-                            )
-                            if (d != null) {
-                                com.anipulse.app.ui.common.AgeRatingBadge(
-                                    modifier = Modifier.align(Alignment.TopStart).padding(top = 92.dp, start = 12.dp),
-                                    rating = d.rating,
-                                )
-                                Column(Modifier.align(Alignment.BottomStart).padding(16.dp)) {
-                                    Text(displayTitle ?: "", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                                    Text(
-                                        heroMeta,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
-                        IconButton(
-                            onClick = onBack,
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(top = 36.dp, start = 8.dp)
-                                .tvFocusHighlight(CircleShape)
-                                .clip(CircleShape)
-                                .background(Color(0x66000000)),
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад", tint = Color.White)
-                        }
-                        if (d != null) {
-                            if (d.status == "ongoing") {
-                                IconButton(
-                                    onClick = viewModel::toggleEpisodeNotification,
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(top = 36.dp, end = 60.dp)
-                                        .tvFocusHighlight(CircleShape)
-                                        .clip(CircleShape)
-                                        .background(Color(0x66000000)),
-                                ) {
-                                    Icon(
-                                        if (state.episodeNotifyEnabled) Icons.Filled.Notifications else Icons.Filled.NotificationsNone,
-                                        contentDescription = "Уведомлять о новых сериях",
-                                        tint = if (state.episodeNotifyEnabled) Color(0xFFFF4D8D) else Color.White,
-                                    )
-                                }
-                            }
-                            IconButton(
-                                onClick = viewModel::toggleFavorite,
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(top = 36.dp, end = 8.dp)
-                                    .tvFocusHighlight(CircleShape)
-                                    .clip(CircleShape)
-                                    .background(Color(0x66000000)),
-                            ) {
-                                Icon(
-                                    if (state.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                                    contentDescription = if (state.isFavorite) "Убрать из «Моё»" else "В «Моё»",
-                                    tint = if (state.isFavorite) Color(0xFFEF5350) else Color.White,
-                                )
                             }
                         }
                     }
@@ -438,7 +407,7 @@ fun TitleScreen(
                             var expanded by remember { mutableStateOf(false) }
                             Column(contentWidth.padding(horizontal = 16.dp, vertical = 8.dp)) {
                                 Text(
-                                    desc.replace(Regex("\\[[^]]*]"), ""),
+                                    desc.replace(Regex("\\[\\[([^]]+)]]"), "$1").replace(Regex("\\[[^]]*]"), ""),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = if (expanded) Int.MAX_VALUE else 4,
@@ -460,110 +429,19 @@ fun TitleScreen(
                         }
                     }
 
-                    // Большая кнопка «Смотреть/Продолжить» — без поиска серии в списке
-                    if (state.dubs.isNotEmpty()) {
-                        item {
-                            val (ep, posMs) = viewModel.resumeTarget()
-                            val sec = posMs / 1000
-                            Row(
-                                contentWidth
-                                    .padding(horizontal = 16.dp, vertical = 8.dp)
-                                    .tvFocusHighlight(RoundedCornerShape(50), borderColor = Color.White)
-                                    .clip(RoundedCornerShape(50))
-                                    .background(Brush.linearGradient(listOf(Color(0xFF7C4DFF), Color(0xFFFF4D8D))))
-                                    .clickable { viewModel.prepareSession(ep, startOver = false); onPlay() }
-                                    .padding(vertical = 14.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White)
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    if (sec > 0) "Продолжить · Серия $ep (%d:%02d)".format(sec / 60, sec % 60)
-                                    else "Смотреть · Серия $ep",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                        }
-                    }
-
-                // Статус в «Моё»: Смотрю / В планах / Просмотрено
-                item {
-                    Row(
-                        contentWidth.padding(horizontal = 16.dp, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        listOf("watching" to "Смотрю", "planned" to "В планах", "completed" to "Просмотрено").forEach { (key, label) ->
-                            FilterChip(
-                                selected = state.status == key,
-                                onClick = { viewModel.setStatus(key) },
-                                modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
-                                label = { Text(label, maxLines = 1, softWrap = false) },
-                            )
-                        }
-                    }
-                }
-
                 // Моя оценка (1–10) + рейтинг AniPulse
                 item {
                   Column(contentWidth) {
-                    Row(
-                        Modifier.fillMaxWidth().height(104.dp).padding(horizontal = 16.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Surface(
-                            Modifier.weight(1f).fillMaxHeight(),
-                            color = MaterialTheme.colorScheme.surface,
-                            shape = RoundedCornerShape(14.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        ) {
-                            Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.SpaceBetween) {
-                                Text("Рейтинг Shikimori", maxLines = 1, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text("★ ${d.score?.takeIf { it.toDoubleOrNull()?.let { value -> value > 0.0 } == true } ?: "—"}", maxLines = 1, style = MaterialTheme.typography.titleLarge, color = Color(0xFFFFD66B), fontWeight = FontWeight.Bold)
-                                Text("Оценка каталога", maxLines = 1, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                        Surface(
-                            Modifier.weight(1f).fillMaxHeight(),
-                            color = MaterialTheme.colorScheme.surface,
-                            shape = RoundedCornerShape(14.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        ) {
-                            Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.SpaceBetween) {
-                                Text("Рейтинг AniPulse", maxLines = 1, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text("♥ ${state.ratingAvg ?: "—"}", maxLines = 1, style = MaterialTheme.typography.titleLarge, color = Color(0xFFFF4D8D), fontWeight = FontWeight.Bold)
-                                Text("${state.ratingCount} оценок", maxLines = 1, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
                     Text("Моя оценка", Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     if (state.isLoggedIn) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            (1..10).forEach { score ->
-                                val selected = state.myRating != null && score <= state.myRating!!
-                                Box(
-                                    Modifier
-                                        .weight(1f)
-                                        .height(38.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(
-                                            if (selected) Color(0x55FF4D8D)
-                                            else MaterialTheme.colorScheme.surfaceVariant
-                                        )
-                                        .clickable(enabled = !state.ratingSending) { viewModel.rate(score) },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        "$score",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (selected) Color(0xFFFF4D8D) else MaterialTheme.colorScheme.onSurface,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                    )
-                                }
+                        Column(Modifier.padding(horizontal = 16.dp)) {
+                            val scores = (1..10).map(Int::toString)
+                            TitleChoice(null, state.myRating?.let { "$it из 10" } ?: "Поставить оценку",
+                                scores + listOfNotNull("Снять оценку".takeIf { state.myRating != null }),
+                                enabled = !state.ratingSending,
+                            ) { index ->
+                                val score = if (index < scores.size) index + 1 else state.myRating
+                                if (score != null) viewModel.rate(score)
                             }
                         }
                         // Сообщение об ошибке оценки (если есть). Покажем сразу под кнопками.
@@ -591,181 +469,51 @@ fun TitleScreen(
 
                 // Озвучки и субтитры
                 item {
-                  val voiceDubs = state.dubs.filter { it.type != DubType.SUB }
-                  val subDubs = state.dubs.filter { it.type == DubType.SUB }
-                  val hasBoth = voiceDubs.isNotEmpty() && subDubs.isNotEmpty()
-                  Column(contentWidth) {
-                    Text(
-                        if (subDubs.isNotEmpty()) "Озвучка и субтитры" else "Озвучка",
-                        Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    when {
-                        state.loadingDubs -> Row(Modifier.padding(16.dp)) {
-                            CircularProgressIndicator(Modifier.size(20.dp))
-                            Text("Ищем озвучки…", Modifier.padding(start = 12.dp))
-                        }
-                        state.dubs.isEmpty() -> Text(
-                            "Видео не найдено",
-                            Modifier.padding(horizontal = 16.dp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        hasBoth -> {
-                            Text(
-                                "Русская озвучка",
-                                Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                items(voiceDubs, key = { it.id }) { dub ->
-                                    FilterChip(
-                                        selected = state.selectedDub?.id == dub.id,
-                                        onClick = { viewModel.selectDub(dub) },
-                                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
-                                        label = { Text(dub.title) },
-                                    )
+                    val voices = state.dubs.filter { it.type != DubType.SUB }
+                    val subtitles = state.dubs.filter { it.type == DubType.SUB }
+                    val selected = state.selectedDub
+                    Column(contentWidth.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Озвучки и субтитры", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        when {
+                            state.loadingDubs -> Text("Ищем озвучки…")
+                            state.dubs.isEmpty() -> Text("Видео не найдено")
+                            else -> {
+                                val voiceChoice: @Composable (Modifier) -> Unit = { modifier ->
+                                    TitleChoice("Озвучка", selected?.takeUnless { it.type == DubType.SUB }?.title ?: "Оригинал",
+                                        voices.map { it.title }, enabled = voices.isNotEmpty(), modifier = modifier) {
+                                        viewModel.selectDub(voices[it])
+                                    }
                                 }
-                            }
-                            Text(
-                                "Оригинал + субтитры",
-                                Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 2.dp),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                items(subDubs, key = { it.id }) { dub ->
-                                    FilterChip(
-                                        selected = state.selectedDub?.id == dub.id,
-                                        onClick = { viewModel.selectDub(dub) },
-                                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
-                                        label = { Text(dub.title.removeSuffix(" (суб)")) },
-                                    )
+                                val subtitleChoice: @Composable (Modifier) -> Unit = { modifier ->
+                                    val off = listOfNotNull("Выключены".takeIf { voices.isNotEmpty() })
+                                    TitleChoice("Субтитры",
+                                        selected?.takeIf { it.type == DubType.SUB }?.title
+                                            ?: if (subtitles.isEmpty()) "Недоступны" else "Выключены",
+                                        off + subtitles.map { it.title }, enabled = subtitles.isNotEmpty(), modifier = modifier,
+                                    ) { index ->
+                                        val dub = if (index < off.size) {
+                                            voices.firstOrNull { it.id == previousVoice } ?: voices.first()
+                                        } else {
+                                            if (selected?.type == DubType.VOICE) previousVoice = selected.id
+                                            subtitles[index - off.size]
+                                        }
+                                        viewModel.selectDub(dub)
+                                    }
                                 }
-                            }
-                        }
-                        else -> LazyRow(
-                            contentPadding = PaddingValues(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            items(state.dubs, key = { it.id }) { dub ->
-                                FilterChip(
-                                    selected = state.selectedDub?.id == dub.id,
-                                    onClick = { viewModel.selectDub(dub) },
-                                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
-                                    label = { Text(dub.title) },
-                                )
+                                if (wide) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        voiceChoice(Modifier.weight(1f))
+                                        subtitleChoice(Modifier.weight(1f))
+                                    }
+                                } else {
+                                    voiceChoice(Modifier.fillMaxWidth())
+                                    subtitleChoice(Modifier.fillMaxWidth())
+                                }
                             }
                         }
                     }
-                  }
                 }
 
-                // «Порядок просмотра» — если у тайтла есть связанные (sequel/prequel/side_story/…).
-                if (state.related.isNotEmpty()) {
-                    item {
-                        Text(
-                            "Порядок просмотра",
-                            contentWidth.padding(horizontal = 16.dp, vertical = 8.dp),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    item {
-                        val currentId = viewModel.animeId
-                        val uniqueRelated = remember(state.related) {
-                            state.related.filter { it.anime != null }.distinctBy { it.anime!!.id }
-                        }
-                        LazyRow(
-                            modifier = contentWidth,
-                            contentPadding = PaddingValues(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            itemsIndexed(uniqueRelated, key = { _, n -> n.anime!!.id }) { idx, node ->
-                                val a = node.anime ?: return@itemsIndexed
-                                val isCurrent = a.id == currentId
-                                Column(
-                                    Modifier
-                                        .width(118.dp)
-                                        .tvFocusHighlight(RoundedCornerShape(12.dp))
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(
-                                            if (isCurrent) Color(0x33FF4D8D)
-                                            else MaterialTheme.colorScheme.surfaceVariant
-                                        )
-                                        .clickable(enabled = !isCurrent) { onOpenTitle(a.id) }
-                                        .padding(8.dp),
-                                ) {
-                                    val ctx = androidx.compose.ui.platform.LocalContext.current
-                                    Box(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .height(160.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(Color(0xFF15151F)),
-                                    ) {
-                                        val url = posterFor(a.id, a.image, isTablet)
-                                        AsyncImage(
-                                            model = coil.request.ImageRequest.Builder(ctx)
-                                                .data(url)
-                                                .crossfade(true)
-                                                .build(),
-                                            contentDescription = null,
-                                            modifier = Modifier.fillMaxSize(),
-                                            contentScale = ContentScale.Crop,
-                                        )
-                                        // Порядковый номер (по году выхода)
-                                        Box(
-                                            Modifier
-                                                .padding(4.dp)
-                                                .background(Color(0xCC000000), RoundedCornerShape(8.dp))
-                                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                                        ) {
-                                            Text(
-                                                "#${idx + 1}",
-                                                color = Color.White,
-                                                style = MaterialTheme.typography.labelSmall,
-                                            )
-                                        }
-                                    }
-                                    Spacer(Modifier.height(6.dp))
-                                    Text(
-                                        a.russian?.ifBlank { null } ?: a.name,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        listOfNotNull(
-                                            a.airedOn?.take(4),
-                                            node.relationLabel().takeIf { it.isNotEmpty() && !isCurrent },
-                                        ).joinToString(" · "),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (isCurrent) {
-                                        Text(
-                                            "Этот тайтл",
-                                            color = Color(0xFFFF4D8D),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
 
                 if (state.dubs.isNotEmpty()) {
@@ -825,19 +573,18 @@ fun TitleScreen(
                                 ),
                             )
                         }
-                        // Чипы фильтра по статусу
-                        Row(
+                        LazyRow(
                             Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                                .padding(vertical = 4.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            EpisodeFilter.values().forEach { f ->
-                                FilterChip(
+                            items(EpisodeFilter.entries, key = { it.name }) { f ->
+                                com.anipulse.app.ui.common.PillChip(
                                     selected = episodeFilter == f,
                                     onClick = { episodeFilter = if (episodeFilter == f) EpisodeFilter.ALL else f },
-                                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
-                                    label = { Text(f.label, maxLines = 1, softWrap = false) },
+                                    label = f.label,
                                 )
                             }
                         }
@@ -853,12 +600,16 @@ fun TitleScreen(
                             .filterValues { !it.watched && it.positionMs > 1000 }
                             .keys.sorted()
                     }
-                    val visible: List<Int> = if (episodeQuery.isBlank()) byStatus else {
+                    val matchingEpisodes: List<Int> = if (episodeQuery.isBlank()) byStatus else {
                         val wanted = parseEpisodeQuery(episodeQuery, total).toSet()
                         byStatus.filter { it in wanted }
                     }
+                    val previewCount = adaptive.episodeColumns
+                    val canCollapse = episodeQuery.isBlank() && episodeFilter == EpisodeFilter.ALL && total > previewCount
+                    val previewStart = (viewModel.resumeTarget().first - 1).coerceIn(0, (total - previewCount).coerceAtLeast(0))
+                    val visible = if (canCollapse && !allEpisodes) matchingEpisodes.drop(previewStart).take(previewCount) else matchingEpisodes
                     if (visible.isEmpty()) {
-                        item {
+                        if (!canCollapse || allEpisodes) item {
                             Text(
                                 "Серий не найдено",
                                 contentWidth.padding(16.dp),
@@ -891,12 +642,12 @@ fun TitleScreen(
                                     Box(
                                         Modifier
                                             .weight(1f)
-                                            .height(46.dp)
-                                            .tvFocusHighlight(RoundedCornerShape(10.dp), scaleFocused = 1.08f)
-                                            .clip(RoundedCornerShape(10.dp))
+                                            .height(if (com.anipulse.app.ui.common.rememberIsTv()) 46.dp else 42.dp)
+                                            .tvFocusHighlight(RoundedCornerShape(7.dp), scaleFocused = 1.04f)
+                                            .clip(RoundedCornerShape(7.dp))
                                             .background(
                                                 when {
-                                                    started -> Color(0x33FF4D8D)
+                                                    started || ep == viewModel.resumeTarget().first -> MaterialTheme.colorScheme.primaryContainer
                                                     watched -> Color(0x2266BB6A)
                                                     isDownloaded -> Color(0x220288D1)
                                                     else -> MaterialTheme.colorScheme.surfaceVariant
@@ -955,9 +706,115 @@ fun TitleScreen(
                                 repeat(episodeCols - rowEps.size) { Spacer(Modifier.weight(1f)) }
                             }
                         }
+                        if (canCollapse) item(key = "episode-list-toggle") {
+                            TextButton(
+                                onClick = { allEpisodes = !allEpisodes },
+                                modifier = contentWidth.padding(horizontal = 16.dp)
+                                    .tvFocusHighlight(RoundedCornerShape(8.dp), scaleFocused = 1f),
+                            ) {
+                                Text(if (allEpisodes) "Свернуть список" else "Все серии · $total")
+                            }
+                        }
                     }
                 } // End of if (state.dubs.isNotEmpty())
 
+                // «Порядок просмотра» — если у тайтла есть связанные (sequel/prequel/side_story/…).
+                if (!state.isLoading && d != null && state.related.isNotEmpty()) {
+                    item {
+                        Text(
+                            "Порядок просмотра",
+                            contentWidth.padding(horizontal = 16.dp, vertical = 8.dp),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    item {
+                        val currentId = viewModel.animeId
+                        val uniqueRelated = remember(state.related) {
+                            state.related.filter { it.anime != null }.distinctBy { it.anime!!.id }
+                        }
+                        LazyRow(
+                            modifier = contentWidth,
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            itemsIndexed(uniqueRelated, key = { _, n -> n.anime!!.id }) { idx, node ->
+                                val a = node.anime ?: return@itemsIndexed
+                                val isCurrent = a.id == currentId
+                                Column(
+                                    Modifier
+                                        .width(118.dp)
+                                        .tvFocusHighlight(RoundedCornerShape(12.dp))
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(
+                                            if (isCurrent) Color(0x33FF4D8D)
+                                            else MaterialTheme.colorScheme.surfaceVariant
+                                        )
+                                        .clickable(enabled = !isCurrent) { onOpenTitle(a.id) }
+                                        .padding(8.dp),
+                                ) {
+                                    val ctx = androidx.compose.ui.platform.LocalContext.current
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .height(160.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(Color(0xFF15151F)),
+                                    ) {
+                                        val url = posterFor(a.id, a.image, wide)
+                                        AsyncImage(
+                                            model = coil.request.ImageRequest.Builder(ctx)
+                                                .data(url)
+                                                .crossfade(true)
+                                                .build(),
+                                            contentDescription = null,
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentScale = ContentScale.Crop,
+                                        )
+                                        // Порядковый номер (по году выхода)
+                                        Box(
+                                            Modifier
+                                                .padding(4.dp)
+                                                .background(Color(0xCC000000), RoundedCornerShape(8.dp))
+                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        ) {
+                                            Text(
+                                                "#${idx + 1}",
+                                                color = Color.White,
+                                                style = MaterialTheme.typography.labelSmall,
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        a.russian?.ifBlank { null } ?: a.name,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        listOfNotNull(
+                                            a.airedOn?.take(4),
+                                            node.relationLabel().takeIf { it.isNotEmpty() && !isCurrent },
+                                        ).joinToString(" · "),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (isCurrent) {
+                                        Text(
+                                            "Этот тайтл",
+                                            color = Color(0xFFFF4D8D),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 // Комментарии
                 item {
                     Text(
@@ -1002,6 +859,17 @@ fun TitleScreen(
                                         if (!commentInput.contains(tag)) commentInput = tag + commentInput
                                     },
                                 )
+                                if (cm.levelTitle.isNotBlank()) {
+                                    Text(
+                                        text = if (cm.badge.isNotBlank()) "${cm.badge} ${cm.levelTitle}" else cm.levelTitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(MaterialTheme.colorScheme.surface)
+                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    )
+                                }
                                 if (cm.at > 0L) {
                                     val timeLabel = remember(cm.at) {
                                         val ms = if (cm.at < 10_000_000_000L) cm.at * 1000L else cm.at
@@ -1391,6 +1259,44 @@ private fun EpisodeBottomSheet(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun TitleFact(label: String, value: String) {
+    Column {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+private fun TitleChoice(
+    label: String?, value: String, options: List<String>, enabled: Boolean = true,
+    modifier: Modifier = Modifier, onSelect: (Int) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(8.dp)
+    Box(modifier) {
+        Surface(Modifier.fillMaxWidth().tvFocusHighlight(shape).clip(shape).clickable(enabled = enabled) { expanded = true },
+            shape = shape, color = MaterialTheme.colorScheme.surface,
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+            Row(Modifier.heightIn(min = 44.dp).padding(horizontal = 9.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (label != null) Text(label, style = MaterialTheme.typography.labelMedium)
+                Text(value, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = if (label == null) null else androidx.compose.ui.text.style.TextAlign.End)
+                Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEachIndexed { index, text ->
+                DropdownMenuItem(text = { Text(text) }, onClick = { expanded = false; onSelect(index) },
+                    modifier = Modifier.tvFocusHighlight(shape))
             }
         }
     }

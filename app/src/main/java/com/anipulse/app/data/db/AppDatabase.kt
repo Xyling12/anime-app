@@ -37,8 +37,10 @@ abstract class AppDatabase : RoomDatabase() {
             context: Context,
             passphrase: String,
             migrations: Array<Migration>,
+            pendingRekeyFromPassphrase: String? = null,
         ): AppDatabase {
             System.loadLibrary("sqlcipher")
+            DatabaseMigration.rekeyIfNeeded(context, DATABASE_NAME, pendingRekeyFromPassphrase, passphrase)
             DatabaseMigration.migratePlaintextIfNeeded(context, DATABASE_NAME, passphrase)
             return Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, DATABASE_NAME)
                 .openHelperFactory(SupportOpenHelperFactory(passphrase.toByteArray(Charsets.UTF_8)))

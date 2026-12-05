@@ -3,8 +3,8 @@ package com.anipulse.app.data.video
 import android.content.Context
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
-import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.FileDataSource
 import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
@@ -38,17 +38,18 @@ class VideoCache @Inject constructor(
     }
 
     fun mediaSourceFactory(isLocal: Boolean): MediaSource.Factory {
+        if (isLocal) {
+            return DefaultMediaSourceFactory(FileDataSource.Factory())
+        }
         val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent("AniPulse/${BuildConfig.VERSION_NAME} (Android)")
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(30_000)
             .setAllowCrossProtocolRedirects(false)
-        val upstream = DefaultDataSource.Factory(context, httpFactory)
-        if (isLocal) return DefaultMediaSourceFactory(upstream)
 
         val cached = CacheDataSource.Factory()
             .setCache(cache)
-            .setUpstreamDataSourceFactory(upstream)
+            .setUpstreamDataSourceFactory(httpFactory)
             .setCacheWriteDataSinkFactory(CacheDataSink.Factory().setCache(cache))
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         return DefaultMediaSourceFactory(cached)

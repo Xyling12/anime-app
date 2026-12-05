@@ -1,0 +1,10 @@
+AniPulse 1.1.2 — сайт, Android и Android TV
+
+• На странице аниме видно, на какой серии вы остановились. Озвучка и доступные субтитры теперь выбираются отдельно.
+• В таблице лидеров появились три периода: неделя, месяц и всё время. Достижения получили новые значки, а открытые награды сохраняются при изменении прогресса.
+• Исправили видимость данных закрытых профилей и проверку обновлений через RuStore.
+
+Сайт https://anipulsetv.ru
+APK https://anipulsetv.ru/alapi/apk
+RuStore https://www.rustore.ru/catalog/app/com.anipulse.app
+Android TV https://anipulsetv.ru/android-tv

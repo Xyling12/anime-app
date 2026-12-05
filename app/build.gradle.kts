@@ -1,3 +1,4 @@
+import java.io.File
 import java.util.Properties
 
 plugins {
@@ -13,10 +14,14 @@ plugins {
 // Если файла нет (например, у другого разработчика при сборке из публичных исходников),
 // release просто соберётся неподписанным — сборка не падает.
 val keystoreProperties = Properties()
-val keystorePropertiesFile = rootProject.file("keystore.properties")
+val keystorePropertiesFile = listOfNotNull(
+    System.getenv("ANIPULSE_KEYSTORE_PROPS")?.takeIf { it.isNotBlank() }?.let(::File),
+    File(System.getProperty("user.home"), ".secrets/anipulse/keystore.properties"),
+    rootProject.file("keystore.properties"),
+).firstOrNull { it.exists() } ?: rootProject.file("keystore.properties")
 val hasSigningConfig = keystorePropertiesFile.exists()
 if (hasSigningConfig) {
-    keystoreProperties.load(keystorePropertiesFile.inputStream())
+    keystorePropertiesFile.inputStream().use { keystoreProperties.load(it) }
 }
 
 android {
@@ -28,8 +33,8 @@ android {
         applicationId = "com.anipulse.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 33
-        versionName = "1.1.0"
+        versionCode = 35
+        versionName = "1.1.2"
 
         ndk {
             // Нативные библиотеки SQLCipher весят ~5 МБ на каждую архитектуру. x86 и x86_64
@@ -63,6 +68,7 @@ android {
                 storePassword = keystoreProperties.getProperty("storePassword")
                 keyAlias = keystoreProperties.getProperty("keyAlias")
                 keyPassword = keystoreProperties.getProperty("keyPassword")
+                enableV1Signing = false
             }
         }
     }
@@ -82,6 +88,11 @@ android {
             //
             // Строка формата "AA:BB:...", как её печатает keytool -list -v.
             val expectedFingerprint = keystoreProperties.getProperty("releaseCertSha256").orEmpty()
+            if (hasSigningConfig) {
+                require(expectedFingerprint.matches(Regex("^[0-9A-Fa-f:]{64,95}$"))) {
+                    "releaseCertSha256 missing or invalid in keystore.properties"
+                }
+            }
             buildConfigField("String", "RELEASE_CERT_SHA256", "\"$expectedFingerprint\"")
         }
         debug {
@@ -151,6 +162,7 @@ dependencies {
     implementation(libs.androidx.sqlite)
     implementation(libs.androidx.core.splashscreen)
     "rustoreImplementation"(libs.rustore.review)
+    "rustoreImplementation"(libs.rustore.appupdate)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

@@ -132,6 +132,8 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -450,10 +452,11 @@ private fun NativePlayer(
     var qualityMenu by remember { mutableStateOf(false) }
     var speedMenu by remember { mutableStateOf(false) }
     var settingsMenu by remember { mutableStateOf(false) }
+    var subtitleTracks by remember(exo) { mutableStateOf(exo.currentTracks) }
     var commentsMenu by remember { mutableStateOf(false) }
     var screenLocked by remember { mutableStateOf(false) }
     var unlockHintVisible by remember { mutableStateOf(false) }
-    // Масштаб кадра: 0 = Вписать, 1 = Заполнить (без чёрных полос), 2 = Растянуть
+    // Масштаб кадра: 0 = целиком, 1 = заполнить, 2 = растянуть.
     var resizeModeIndex by remember { mutableIntStateOf(0) }
     var resizeFeedback by remember { mutableStateOf<String?>(null) }
     // Таймер сна: > 0L — timestamp срабатывания, либо sleepAtEpisodeEnd = true («в конце серии»)
@@ -514,8 +517,19 @@ private fun NativePlayer(
         val resumeAt = if (sameEpisode && exo.currentMediaItem != null) exo.currentPosition else state.resumePositionMs
         loadedEpisode = state.episode
         loadedStreamKey = url
-        val isLocal = url.startsWith("file://") || url.startsWith("/")
-        exo.setMediaSource(videoCache.mediaSourceFactory(isLocal).createMediaSource(MediaItem.fromUri(url)))
+        val isLocal = s.isLocal
+        val mediaUri = if (isLocal) {
+            android.net.Uri.fromFile(java.io.File(url))
+        } else {
+            val safeUrl = runCatching { com.anipulse.app.data.download.HlsPlaylist.requireHttpsUrl(url) }.getOrNull()
+            if (safeUrl == null) {
+                exo.pause()
+                viewModel.reportPlaybackError("Небезопасная ссылка на видео")
+                return@LaunchedEffect
+            }
+            android.net.Uri.parse(safeUrl)
+        }
+        exo.setMediaSource(videoCache.mediaSourceFactory(isLocal).createMediaSource(MediaItem.fromUri(mediaUri)))
         exo.prepare()
         exo.setPlaybackSpeed(currentState.playbackSpeed)
         if (resumeAt > 1000) exo.seekTo(resumeAt)
@@ -545,6 +559,7 @@ private fun NativePlayer(
     DisposableEffect(exo) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
+            override fun onTracksChanged(tracks: Tracks) { subtitleTracks = tracks }
             override fun onPlayerError(error: PlaybackException) {
                 buffering = false
                 isPlaying = false
@@ -1133,19 +1148,14 @@ private fun NativePlayer(
                     Text(formatTime(durationMs), color = Color.White, style = MaterialTheme.typography.labelSmall)
                     IconButton(
                         onClick = {
-                            resizeModeIndex = (resizeModeIndex + 1) % 3
-                            resizeFeedback = when (resizeModeIndex) {
-                                1 -> "Масштаб: Заполнить"
-                                2 -> "Масштаб: Растянуть"
-                                else -> "Масштаб: Вписать"
-                            }
+                            settingsMenu = true
                             controlsVisible = true
                         },
                         modifier = Modifier.tvFocusHighlight(androidx.compose.foundation.shape.CircleShape),
                     ) {
                         Icon(
                             Icons.Filled.AspectRatio,
-                            contentDescription = "Масштаб экрана",
+                            contentDescription = "Размер видео",
                             tint = if (resizeModeIndex != 0) MaterialTheme.colorScheme.primary else Color.White,
                         )
                     }
@@ -1395,6 +1405,37 @@ private fun NativePlayer(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text("Настройки плеера", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Text("Размер видео", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                listOf("Показать целиком", "Заполнить экран", "Растянуть").forEachIndexed { index, label ->
+                    TextButton(onClick = {
+                        resizeModeIndex = index
+                        resizeFeedback = label
+                    }, modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp))) {
+                        Text(if (resizeModeIndex == index) "✓ $label" else label, color = Color.White)
+                    }
+                }
+                val captions = subtitleTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+                    .flatMap { group -> (0 until group.length).filter(group::isTrackSupported).map { group to it } }
+                if (captions.isNotEmpty()) {
+                    Text("Субтитры", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                    TextButton(onClick = {
+                        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                            .clearOverridesOfType(C.TRACK_TYPE_TEXT).setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+                    }, modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp))) {
+                        Text("Выключены", color = Color.White)
+                    }
+                    captions.forEach { (group, index) ->
+                        val format = group.getTrackFormat(index)
+                        val label = format.label ?: format.language ?: "Субтитры"
+                        TextButton(onClick = {
+                            exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index)).build()
+                        }, modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp))) {
+                            Text(if (group.isTrackSelected(index)) "✓ $label" else label, color = Color.White)
+                        }
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Автопропуск опенинга", color = Color.White, modifier = Modifier.width(200.dp))
                     Switch(
@@ -1665,13 +1706,74 @@ private fun WebPlayer(url: String) {
         factory = { ctx ->
             WebView(ctx).apply {
                 settings.javaScriptEnabled = true
+                settings.javaScriptCanOpenWindowsAutomatically = false
                 settings.domStorageEnabled = true
                 settings.mediaPlaybackRequiresUserGesture = false
                 settings.allowFileAccess = false
                 settings.allowContentAccess = false
+                @Suppress("DEPRECATION")
+                settings.allowFileAccessFromFileURLs = false
+                @Suppress("DEPRECATION")
+                settings.allowUniversalAccessFromFileURLs = false
+                @Suppress("DEPRECATION")
+                settings.setGeolocationEnabled(false)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    settings.safeBrowsingEnabled = true
+                }
                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 settings.setSupportMultipleWindows(false)
+                android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
                 tag = url
+                webChromeClient = object : android.webkit.WebChromeClient() {
+                    override fun onCreateWindow(
+                        view: WebView?,
+                        isDialog: Boolean,
+                        isUserGesture: Boolean,
+                        resultMsg: android.os.Message?,
+                    ): Boolean = false
+
+                    override fun onGeolocationPermissionsShowPrompt(
+                        origin: String?,
+                        callback: android.webkit.GeolocationPermissions.Callback?,
+                    ) {
+                        callback?.invoke(origin, false, false)
+                    }
+
+                    override fun onPermissionRequest(request: android.webkit.PermissionRequest?) {
+                        request?.deny()
+                    }
+
+                    override fun onJsAlert(
+                        view: WebView?,
+                        url: String?,
+                        message: String?,
+                        result: android.webkit.JsResult?,
+                    ): Boolean {
+                        result?.cancel()
+                        return true
+                    }
+
+                    override fun onJsConfirm(
+                        view: WebView?,
+                        url: String?,
+                        message: String?,
+                        result: android.webkit.JsResult?,
+                    ): Boolean {
+                        result?.cancel()
+                        return true
+                    }
+
+                    override fun onJsPrompt(
+                        view: WebView?,
+                        url: String?,
+                        message: String?,
+                        defaultValue: String?,
+                        result: android.webkit.JsPromptResult?,
+                    ): Boolean {
+                        result?.cancel()
+                        return true
+                    }
+                }
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(
                         view: WebView?,
@@ -1697,6 +1799,13 @@ private fun WebPlayer(url: String) {
             if (webViewRef === view) webViewRef = null
             view.onPause()
             view.stopLoading()
+            view.clearHistory()
+            view.clearCache(true)
+            runCatching {
+                android.webkit.WebStorage.getInstance().deleteAllData()
+                android.webkit.CookieManager.getInstance().removeAllCookies(null)
+                android.webkit.CookieManager.getInstance().flush()
+            }
             view.loadUrl("about:blank")
             view.destroy()
         },
