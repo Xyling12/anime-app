@@ -45,4 +45,5 @@ See [`CLAUDE.md`](CLAUDE.md) and [`docs/ANDROID_SECURITY.md`](docs/ANDROID_SECUR
 
 - Think and reason in English to save tokens; write all user-facing replies, plans, and summaries in Russian.
 - Comments, commit messages, and UI strings are in Russian; code identifiers are in English.
-- Prepare DTF devlogs and 4PDA topic updates in strict **No-Slop** Russian (concrete facts only, zero AI cliches or emoji spam) and always show a draft/preview before publishing.
+- Active release channels: **4PDA** (`showtopic=1130694`), **Telegram** (`@anipulsetv`, topic `⚡ Обновление`), **RuStore**, and **Яндекс ТВ** (`dialogs.yandex.ru/developer/tv-apps`). *(DTF is banned — skip DTF.)*
+- Always verify `versionCode` / `versionName` bump BEFORE building release APKs or drafting posts; write release notes in strict **No-Slop** Russian and show a preview before publishing.

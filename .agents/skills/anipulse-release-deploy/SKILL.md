@@ -9,7 +9,10 @@ description: >-
 
 # AniPulse Release, Deployment & Communications Runbook
 
-## 1. Four-Manifest Version Bump (Atomic Invariant)
+## 1. Version Check & Four-Manifest Bump (BEFORE Any Build or Post!)
+
+**CRITICAL RULE — NEVER SKIP:**
+Before building release APKs or preparing ANY release post (4PDA, Telegram, RuStore, Yandex TV), verify that `versionCode` and `versionName` have already been bumped above the last published release (check `CHANGELOG.md` and `server/app-version.json`). If they still match the previous release, STOP and ask the owner for explicit approval to bump `versionCode + 1` and `versionName` in `app/build.gradle.kts` FIRST.
 
 Whenever bumping the release version (`versionName` / `versionCode`), update **all 4 files together**:
 1. `e:\project\project\anime-app\app\build.gradle.kts` (`versionCode` and `versionName` — ask owner approval before modifying `app/build.gradle.kts` per security rules!)
@@ -51,12 +54,21 @@ Never edit files directly on the production server — commit to Git first, then
    - Pushing `master` to `origin` runs GitHub Actions `Build and Push Docker Image` (`pnpm run check` + BuildKit GHA cache -> GHCR) and triggers `Deploy to production` (`/usr/local/sbin/app-deploy` + `scripts/check-site.mjs` + `scripts/ping-indexnow.mjs`).
    - Manual live verification anytime: `npm run check:site` in `e:\project\project\anipulse-web`.
 
-## 4. Release Communications: DTF & 4PDA (Strict No-Slop)
+## 4. Release Distribution & Communications (Strict No-Slop)
 
-After every significant release, prepare **both** drafts and present them to the user for approval (**NEVER click Publish / Submit automatically**):
+*(DTF is banned — do NOT draft or attempt to publish on DTF.)*
+Active release channels — always show draft/preview first and **NEVER publish/submit without explicit owner confirmation**:
 
-1. **DTF Devlog**:
-   - First-person developer tone, concrete engineering details (what broke, how it was fixed, real numbers), mixed screenshots across Web Desktop, Android Smartphone, and Android TV.
-   - Zero AI clichés ("в современном мире", "рады представить", "новый уровень"), zero marketing fluff, zero emoji bullet lists.
-2. **4PDA Official Topic Update**:
-   - Structured 4PDA BBCode (`[b]`, `[spoiler=...]`, `[url=...]`), updated version header, concrete bullet changelog, fresh signed `AniPulse-<ver>-direct-release.apk`, and updated Phone/Web/TV screenshots.
+1. **4PDA Official Topic (`https://4pda.to/forum/index.php?showtopic=1130694`, post `#1`)**:
+   - Update version header (`Версия: X.Y.Z (сборка N)`), date, screenshots spoiler (`Скриншоты X.Y.Z`), changelog top block, and `Скачать` link to the fresh signed `AniPulse-X.Y.Z-direct-release.apk`.
+   - Move the previous release APK into `Спойлер (Прошлые версии)`.
+   - **Attachment hygiene**: ALWAYS delete unreferenced old screenshots from the attachment list before saving, otherwise 4PDA renders a stray «Прикреплённые изображения» block at the bottom of post `#1`.
+2. **Telegram Community (`@anipulsetv`, topic `⚡ Обновление`)**:
+   - **Closed topic trap**: Topic `⚡ Обновление` is kept closed (`REOPEN TOPIC`) so only admins post. Click `REOPEN TOPIC` BEFORE sending, and click `Close Topic` (`⋮` menu) AFTER both messages finish uploading.
+   - **Order & format**: Telegram cannot mix photos and `.apk` in one album. Always send (1) a 4-photo mixed album (Smartphone + Web + Android TV) with caption strictly `<= 1024` chars, followed immediately by (2) `AniPulse-X.Y.Z-direct-release.apk` as a Document (`File`).
+   - **Contenteditable trap**: Before pasting/typing caption into Telegram Web `.input-message-input`, always clear with `Control+a` + `Backspace` and assert `innerText.trim().length === 0`, then insert ONCE and assert `length <= 1020` before clicking Send/Save (never double-paste!).
+   - **Uploads staging**: `browser_sandbox/uploads/` is wiped at the end of every browser subagent turn — always re-copy all files before resuming a browser subagent that uploads files, and never run two uploading browser subagents concurrently.
+3. **RuStore & Rating Reset**:
+   - Check if a previous build is still in moderation before submitting. Use `AniPulse-X.Y.Z-rustore-release.apk` (`ENABLE_OTA = false`) via `scripts/rustore_publish.py`.
+4. **Яндекс ТВ / YaOS (`https://dialogs.yandex.ru/developer/tv-apps`)**:
+   - Store-compliant Android TV APK (`rustoreRelease`, no self-update OTA), Leanback banner & 1920×1080 TV screenshots.

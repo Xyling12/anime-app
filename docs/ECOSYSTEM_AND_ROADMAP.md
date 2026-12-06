@@ -45,12 +45,14 @@ powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\pr
 
 ## 3. План дальнейших работ (по этапам и отдаче)
 
-### Этап 0. Выкладка релиза `1.1.2` и релизные публикации
-- [ ] Отправить накопленные локальные коммиты в `origin` (`anipulse-web` `master` и `anime-app` `main`, а также `AnimuPuls_TG` `main`) по отмашке владельца.
-- [ ] Проконтролировать прохождение `Build and Push Docker Image` -> `Deploy to production` для `anipulsetv.ru` и прогнать `npm run check:site`.
-- [ ] Выложить обновлённый `server/gateway.js` и свежий `AniPulse-1.1.2-direct-release.apk` под `/alapi/apk`, сверить прод через `server/deploy/check-deploy-drift.sh`.
-- [ ] Собрать `assembleRustoreRelease` и подготовить выгрузку в RuStore (`scripts/rustore_publish.py`).
-- [ ] Подготовить на согласование черновики поста-девлога на **DTF** и обновления шапки темы на **4PDA** (строгий No-Slop, микс скриншотов Web + смартфон + Android TV, без автопубликации).
+### Этап 0. Выкладка релиза `1.2.0` и релизные публикации
+- [x] Отправлены коммиты `1.2.0` (`versionCode = 36`) в `origin` (`anipulse-web` `master`, `anime-app` `main`, `AnimuPuls_TG` `main`).
+- [x] Пройдены `Build and Push Docker Image` -> `Deploy to production` для `anipulsetv.ru` (`1.2.0` в проде) и `npm run check:site` (0 ошибок, 6090 URL в sitemap).
+- [x] Обновлена шапка официальной темы на **4PDA** (`1.2.0`, сборка `36`, `AniPulse-1.2.0-direct-release.apk`, ID `36712182`, 5 свежих скриншотов). *(DTF исключён — бан площадки.)*
+- [x] Опубликовано обновление `1.2.0` в **Telegram** (`@anipulsetv`, топик `⚡ Обновление`: 4-фото альбом + `AniPulse-1.2.0-direct-release.apk`).
+- [x] Полностью заполнен и сохранён черновик `1.2.0` в консоли **Яндекс ТВ (YaOS)** (`9ba05630-a96c-45f9-9f91-3b1e877e2a3b`, `AniPulse-1.2.0-rustore-release.apk`, обложка `770×436`, иконка `500×500`, 4K-фон, 4 скриншота `1920×1080`, `eula.html`, `privacy.html`) — ожидает клика владельца «Отправить на модерацию».
+- [ ] Выложить на VPS обновлённый `server/gateway.js` + `server/kodik-dubs.js` + `AniPulse-1.2.0-direct-release.apk` под `/alapi/apk` и `AnimuPuls_TG`, сверить прод через `server/deploy/check-deploy-drift.sh`.
+- [ ] После завершения текущей модерации в **RuStore**: выгрузить подписанный `AniPulse-1.2.0-rustore-release.apk` (`scripts/rustore_publish.py`) и синхронно выполнить **сброс рейтинга**.
 
 ### Этап 1. Точность видеоконвейера и API-шлюза (`server/` + плееры)
 - [x] **`/alapi/kodik-dubs` (`server/kodik-dubs.js`, `server/gateway.js`)**: возвращает количество доступных серий (`episodesCount`) отдельно для каждой студии озвучки (объединение `/get-player` + `/search`), покрыто тестами `server/tests/kodik-dubs.test.js`.
