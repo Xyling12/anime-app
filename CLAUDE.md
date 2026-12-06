@@ -26,11 +26,10 @@
 
 ## Сборка релиза
 
-`keystore.properties` в корне проекта (в git не входит) обязан содержать
-**четыре** поля подписи и пятое — `releaseCertSha256`:
+Файл подписи ищется по порядку в `ANIPULSE_KEYSTORE_PROPS`, `~/.secrets/anipulse/keystore.properties` или `keystore.properties` в корне проекта (ни один из них в git не входит). Он обязан содержать **четыре** поля подписи и пятое — `releaseCertSha256`:
 
 ```properties
-storeFile=C:/Users/user/keystores/anipulse-release.jks
+storeFile=/путь/к/anipulse-release.jks
 storePassword=...
 keyAlias=anipulse
 keyPassword=...
@@ -50,14 +49,16 @@ keytool -list -v -keystore <keystore> -alias <alias> | grep SHA256
 
 ## Проверки перед релизом
 
+У приложения два продуктовых варианта (`flavor`): `direct` (прямая установка с сайта с OTA-обновлением) и `rustore` (сборка для RuStore без OTA).
+
 ```bash
-./gradlew test lint assembleRelease
+./gradlew testDirectDebugUnitTest lintDirectDebug assembleDirectRelease assembleRustoreRelease
 node --test "server/tests/*.test.js"
 ```
 
-Отдельно, на эмуляторе или устройстве: обновление поверх предыдущей версии.
-Миграция базы срабатывает один раз и только при обновлении — на чистой установке
-её не видно, поэтому поломка проходит все остальные проверки незамеченной.
+На Windows запускать Gradle и прод-сборку сайта (`next build`) **последовательно**, останавливая демон `./gradlew --stop` после сборки, чтобы не упираться в лимит виртуальной памяти ОС.
+
+Отдельно, на эмуляторе или физическом устройстве (включая Android TV): обновление `adb install -r` подписанным `directRelease` поверх предыдущей версии. Миграция базы срабатывает один раз и только при обновлении — на чистой установке её не видно, поэтому поломка проходит все остальные проверки незамеченной.
 
 ## Секреты
 
