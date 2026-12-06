@@ -1,0 +1,193 @@
+﻿<#
+.SYNOPSIS
+  Предполётная проверка экосистемы AniPulse (anipulse-web, anime-app, AnimuPuls_TG).
+
+.DESCRIPTION
+  Проверяет:
+    1. Свободную оперативную и виртуальную (commit) память Windows и тяжёлые фоновые процессы.
+    2. Состояние git, активный core.hooksPath=.githooks и LF-окончания хуков во всех 3 репозиториях.
+    3. Синхронизацию версий между app/build.gradle.kts, server/app-version.json,
+       server/deploy/app-version.json и anipulse-web/src/lib/app-meta.ts.
+    4. (По флагу -RunTests) Строго последовательный прогон автотестов и проверок:
+       Gateway (node:test) -> AnimuPuls_TG (pytest) -> Web (eslint + tsc) -> Android (JUnit + stop daemon).
+
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\preflight.ps1
+  powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\preflight.ps1 -RunTests
+#>
+param(
+  [switch]$RunTests,
+  [switch]$StopDaemons,
+  [string]$RootDir = (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
+)
+
+$ErrorActionPreference = "Stop"
+$script:Fails = 0
+$script:Warns = 0
+
+function Write-Ok([string]$Msg)   { Write-Host "  [OK]   $Msg" -ForegroundColor Green }
+function Write-Warn([string]$Msg) { $script:Warns++; Write-Host "  [WARN] $Msg" -ForegroundColor Yellow }
+function Write-Fail([string]$Msg) { $script:Fails++; Write-Host "  [FAIL] $Msg" -ForegroundColor Red }
+
+$WebRepo = Join-Path $RootDir "anipulse-web"
+$AppRepo = Join-Path $RootDir "anime-app"
+$TgRepo  = Join-Path $RootDir "AnimuPuls_TG"
+
+Write-Host "`n=== 1. Память ОС и фоновые процессы ===" -ForegroundColor Cyan
+$os = Get-CimInstance Win32_OperatingSystem
+$freePhysMB = [math]::Round($os.FreePhysicalMemory / 1024)
+$freeVirtMB = [math]::Round($os.FreeVirtualMemory / 1024)
+$totalVirtMB = [math]::Round($os.TotalVirtualMemorySize / 1024)
+
+if ($freeVirtMB -lt 3500) {
+  Write-Warn "Мало свободной виртуальной памяти (commit): $freeVirtMB МБ из $totalVirtMB МБ (физ. свободно $freePhysMB МБ). Возможна ошибка 1455 при параллельном запуске Gradle / Next.js / BlueStacks."
+} else {
+  Write-Ok "Память Windows: виртуальная свободно $freeVirtMB / $totalVirtMB МБ, физическая свободно $freePhysMB МБ"
+}
+
+if ($StopDaemons -and (Test-Path (Join-Path $AppRepo "gradlew.bat"))) {
+  Push-Location $AppRepo
+  try { & .\gradlew.bat --stop | Out-Null } finally { Pop-Location }
+  Write-Ok "Демоны Gradle остановлены (-StopDaemons)"
+}
+
+$heavyProcs = Get-Process -Name "java","HD-Player","node","adb" -ErrorAction SilentlyContinue |
+  Group-Object ProcessName |
+  ForEach-Object {
+    $ram = [math]::Round((($_.Group | Measure-Object WorkingSet64 -Sum).Sum) / 1MB)
+    "$($_.Name) ($($_.Count) шт., $ram МБ)"
+  }
+if ($heavyProcs) {
+  Write-Host "  [INFO] Активные процессы: $($heavyProcs -join ', ')"
+}
+
+Write-Host "`n=== 2. Репозитории и Git-хуки ===" -ForegroundColor Cyan
+foreach ($entry in @(
+  @{ Name = "anipulse-web"; Path = $WebRepo },
+  @{ Name = "anime-app";    Path = $AppRepo },
+  @{ Name = "AnimuPuls_TG"; Path = $TgRepo }
+)) {
+  $p = $entry.Path
+  $n = $entry.Name
+  if (-not (Test-Path $p)) {
+    Write-Fail "$n не найден по пути $p"
+    continue
+  }
+  $statusLines = @(git -C $p status -sb)
+  $headLine = $statusLines[0]
+  $dirtyCount = $statusLines.Count - 1
+  if ($dirtyCount -eq 0) {
+    Write-Ok "${n}: чисто ($headLine)"
+  } else {
+    Write-Warn "${n}: незакоммиченных путей: $dirtyCount ($headLine)"
+  }
+
+  $hooksPath = (git -C $p config --get core.hooksPath 2>$null)
+  $hookFile = Join-Path $p ".githooks\pre-commit"
+  if ($hooksPath -ne ".githooks") {
+    Write-Fail "${n}: git core.hooksPath='$hooksPath' (ожидается '.githooks'). Выполните: git -C `"$p`" config core.hooksPath .githooks"
+  } elseif (-not (Test-Path $hookFile)) {
+    Write-Fail "${n}: отсутствует файл $hookFile"
+  } else {
+    $bytes = [System.IO.File]::ReadAllBytes($hookFile)
+    if ($bytes -contains 13) {
+      Write-Fail "${n}: .githooks/pre-commit содержит CRLF (\r) — хук упадёт в sh"
+    } else {
+      Write-Ok "${n}: core.hooksPath=.githooks (LF проверен)"
+    }
+  }
+}
+
+Write-Host "`n=== 3. Синхронизация версий релиза ===" -ForegroundColor Cyan
+$gradlePath  = Join-Path $AppRepo "app\build.gradle.kts"
+$srvVerPath  = Join-Path $AppRepo "server\app-version.json"
+$depVerPath  = Join-Path $AppRepo "server\deploy\app-version.json"
+$webMetaPath = Join-Path $WebRepo "src\lib\app-meta.ts"
+
+$gradleText = [System.IO.File]::ReadAllText($gradlePath)
+$gradleCode = if ($gradleText -match 'versionCode\s*=\s*(\d+)') { [int]$Matches[1] } else { -1 }
+$gradleName = if ($gradleText -match 'versionName\s*=\s*"([^"]+)"') { $Matches[1] } else { "" }
+
+$srvVer = Get-Content $srvVerPath -Raw | ConvertFrom-Json
+$depVer = Get-Content $depVerPath -Raw | ConvertFrom-Json
+
+$webMetaText = [System.IO.File]::ReadAllText($webMetaPath)
+$webVerName = if ($webMetaText -match 'APP_VERSION\s*=\s*"([^"]+)"') { $Matches[1] } else { "" }
+
+if (
+  ($gradleCode -gt 0) -and
+  ($gradleCode -eq [int]$srvVer.versionCode) -and
+  ($gradleCode -eq [int]$depVer.versionCode) -and
+  ($gradleName -eq $srvVer.versionName) -and
+  ($gradleName -eq $depVer.versionName) -and
+  ($gradleName -eq $webVerName)
+) {
+  Write-Ok "Версия синхронизирована во всех 4 манифестах: $gradleName (versionCode=$gradleCode)"
+} else {
+  Write-Fail ("Рассинхрон версий: build.gradle.kts={0}({1}), server/app-version.json={2}({3}), deploy/app-version.json={4}({5}), app-meta.ts={6}" -f `
+    $gradleName, $gradleCode, $srvVer.versionName, $srvVer.versionCode, $depVer.versionName, $depVer.versionCode, $webVerName)
+}
+
+if ($RunTests) {
+  Write-Host "`n=== 4. Последовательный прогон проверок (-RunTests) ===" -ForegroundColor Cyan
+
+  # 4.1 API-шлюз (Node.js)
+  Push-Location $AppRepo
+  try {
+    Get-ChildItem -Path "server\*.js" -File | ForEach-Object {
+      & node --check $_.FullName
+      if ($LASTEXITCODE -ne 0) { throw "Ошибка синтаксиса в $($_.Name)" }
+    }
+    & node --test "server/tests/*.test.js"
+    if ($LASTEXITCODE -ne 0) { Write-Fail "Тесты API-шлюза завершились с ошибкой" }
+    else { Write-Ok "API-шлюз: синтаксис и node:test пройдены" }
+  } catch {
+    Write-Fail "API-шлюз: $($_.Exception.Message)"
+  } finally {
+    Pop-Location
+  }
+
+  # 4.2 Telegram-бот и Shorts (pytest offline)
+  $tgPython = Join-Path $TgRepo ".venv\Scripts\python.exe"
+  if (Test-Path $tgPython) {
+    Push-Location $TgRepo
+    try {
+      & $tgPython -m compileall -q bot parsers shorts scripts tests
+      if ($LASTEXITCODE -ne 0) { throw "compileall вернул $LASTEXITCODE" }
+      & $tgPython -m pytest tests -m "not network" -q
+      if ($LASTEXITCODE -ne 0) { Write-Fail "AnimuPuls_TG: pytest завершился с ошибкой" }
+      else { Write-Ok "AnimuPuls_TG: compileall и офлайн-тесты pytest пройдены" }
+    } catch {
+      Write-Fail "AnimuPuls_TG: $($_.Exception.Message)"
+    } finally {
+      Pop-Location
+    }
+  } else {
+    Write-Warn "AnimuPuls_TG: виртуальное окружение $tgPython не найдено, пропуск pytest"
+  }
+
+  # 4.3 Веб-клиент (eslint --max-warnings=0 + tsc --noEmit)
+  Push-Location $WebRepo
+  try {
+    & npm.cmd run check
+    if ($LASTEXITCODE -ne 0) { Write-Fail "anipulse-web: npm run check завершился с ошибкой" }
+    else { Write-Ok "anipulse-web: eslint (--max-warnings=0) и tsc --noEmit пройдены" }
+  } finally {
+    Pop-Location
+  }
+
+  # 4.4 Android / Android TV (unit-тесты последовательно + остановка демона)
+  Push-Location $AppRepo
+  try {
+    & .\gradlew.bat testDirectDebugUnitTest --no-daemon
+    if ($LASTEXITCODE -ne 0) { Write-Fail "anime-app: testDirectDebugUnitTest завершился с ошибкой" }
+    else { Write-Ok "anime-app: модульные тесты DirectDebug пройдены" }
+  } finally {
+    & .\gradlew.bat --stop | Out-Null
+    Pop-Location
+  }
+}
+
+Write-Host "`nИтог предполётной проверки: ошибок $($script:Fails), предупреждений $($script:Warns)" -ForegroundColor Cyan
+if ($script:Fails -gt 0) { exit 1 }
+exit 0

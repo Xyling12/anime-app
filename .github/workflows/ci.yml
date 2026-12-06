@@ -25,6 +25,12 @@ jobs:
         with:
           node-version: 22
 
+      - name: Check gateway JS syntax
+        run: |
+          for f in server/*.js; do
+            node --check "$f"
+          done
+
       - name: Run gateway unit & security tests
         run: node --test "server/tests/*.test.js"
 

@@ -1,0 +1,57 @@
+---
+name: anipulse-qa-devices
+description: >-
+  Use this skill when building or testing AniPulse on Windows, running local
+  web preview, testing Android phone/tablet layouts in BlueStacks, or deploying
+  and verifying Android TV builds over ADB / Wi-Fi debugging on physical TV devices.
+---
+
+# AniPulse Windows Build, Emulator & Android TV QA Runbook
+
+## 1. Windows Memory & Process Lifecycle Rules
+
+1. **Sequential Builds Only**: Never run Kotlin/R8 Gradle tasks (`gradlew.bat`) in parallel with `next build` or while memory-starved — Windows commit limit exhaustion causes Win32 error `1455` (`ERROR_COMMITMENT_LIMIT`).
+   - Check available commit memory first:
+     `powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\preflight.ps1`
+   - Always stop Gradle daemons immediately after Gradle finishes:
+     `Set-Location e:\project\project\anime-app; .\gradlew.bat --stop`
+2. **Daemon Lifecycle in `run_command`**:
+   - Non-daemon `run_command` calls kill spawned child processes when the command exits.
+   - Always launch long-lived processes (`npm run dev`, BlueStacks `HD-Player.exe --instance Pie64`, `adb nodaemon server`) with `IsDaemon: true`, and terminate them cleanly via `manage_task` (`kill`) when QA finishes.
+3. **PowerShell 5.1 Rules**:
+   - Do not use `&&` or `||`; chain with `;` and check `$LASTEXITCODE`.
+   - Never redirect binary output with `>` (`adb exec-out screencap -p > out.png` corrupts PNG headers via UTF-16LE). Capture screenshots via `adb shell screencap -p /sdcard/sc.png; adb pull /sdcard/sc.png <dest>; adb shell rm /sdcard/sc.png`.
+
+## 2. Web Local Preview QA (`anipulse-web`)
+
+1. Start dev server as daemon in `e:\project\project\anipulse-web`: `npm run dev` (`http://localhost:3000`).
+   - Browser calls route via same-origin `/alapi/:path*` (`browserGateway()`), and `public/sw.js` (`anipulse-cache-v6`) bypasses `localhost`.
+2. Delegate UI inspection to the `browser` subagent (`Model: "flash"`) across:
+   - Desktop Dark & Light (`1280x860` — verify `.cinema-sidebar` fits without clipping bottom `"Профиль / Войти"`, `.watch-player.has-comments` toolbar fits without clipping `"Настройки"` / `"?"`).
+   - Mobile (`390x844` — verify `.cinema-mobile-nav` blur/opacity and zero horizontal overflow).
+   - Zero console errors, zero hydration mismatches, zero Next.js `Image fill` position warnings.
+
+## 3. BlueStacks Emulator QA (Tablet & Smartphone)
+
+1. Ensure free Windows virtual commit memory is `>= 4500 MB` before launching BlueStacks (`Pie64` reserves `4096 MB`).
+2. Start `C:\Program Files\BlueStacks_nxt\HD-Player.exe --instance Pie64` with `IsDaemon: true`, then `adb connect 127.0.0.1:5555`.
+3. Install `directDebug` or `directRelease`:
+   `adb -s 127.0.0.1:5555 install -r app\build\outputs\apk\direct\debug\AniPulse-*-direct-debug.apk`
+4. Test both form factors:
+   - **Tablet (`NavigationRail`)**: `adb -s 127.0.0.1:5555 shell wm size 1920x1080; adb -s 127.0.0.1:5555 shell wm density 240`
+   - **Compact Phone (`BottomNavigationBar`)**: `adb -s 127.0.0.1:5555 shell wm size 720x1520; adb -s 127.0.0.1:5555 shell wm density 240`
+5. **Mandatory Cleanup**: Always restore BlueStacks display settings before finishing:
+   `adb -s 127.0.0.1:5555 shell wm size reset; adb -s 127.0.0.1:5555 shell wm density reset; adb -s 127.0.0.1:5555 shell settings put system accelerometer_rotation 1`
+
+## 4. Physical Android TV QA (Xiaomi Mi TV Stick / Leanback)
+
+1. **Safety Rules on Physical TV**:
+   - **NEVER** run `wm size`, `wm density`, `settings put`, or `adb uninstall com.anipulse.app` on the user's physical TV (uninstalling wipes the encrypted SQLCipher watch history & account session).
+   - Physical TV has signed release builds installed (`armeabi-v7a`, `1920x1080` @ `320dpi` = `960x540dp`, `leanback=true`). Always build signed `assembleDirectRelease` (uses `~/.secrets/anipulse/keystore.properties` automatically — never read or print files inside `.secrets`!) and upgrade in place with `adb -s <tv-serial> install -r`.
+2. **Wi-Fi Debugging Connection**:
+   - Keep `adb nodaemon server` alive in an `IsDaemon: true` task while testing.
+   - Discover ports via `adb mdns services` (`_adb-tls-pairing._tcp` for `adb pair <ip>:<port> <code>`, `_adb-tls-connect._tcp` for automatic/manual connect).
+3. **D-Pad & TV Checklist**:
+   - Navigate exclusively via `adb shell input keyevent` (`KEYCODE_DPAD_UP/DOWN/LEFT/RIGHT`, `KEYCODE_DPAD_CENTER`, `KEYCODE_BACK`).
+   - Verify visible `tvFocusHighlight` border on rails, filter chips, episode cards, and player OSD buttons (`SkipNext`, dubs, quality, speed).
+   - Check `adb -s <tv-serial> logcat -d AndroidRuntime:E *:S` -> must have `0` crashes.

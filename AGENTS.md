@@ -27,9 +27,19 @@ See [`CLAUDE.md`](CLAUDE.md) and [`docs/ANDROID_SECURITY.md`](docs/ANDROID_SECUR
 ## Build & QA conventions
 
 - Product flavors: `direct` (OTA self-update enabled) and `rustore` (store-compliant, OTA disabled).
-- Verify changes with `./gradlew testDirectDebugUnitTest` and `node --test "server/tests/*.test.js"`.
+- Verify changes with `./gradlew testDirectDebugUnitTest` and `node --test "server/tests/*.test.js"`, or run the unified preflight check: `powershell -ExecutionPolicy Bypass -File scripts\preflight.ps1` (add `-RunTests` for the full sequential suite).
+- Keep release versions synchronized across all 4 manifests: `app/build.gradle.kts` (`versionCode` + `versionName`), `server/app-version.json`, `server/deploy/app-version.json`, and `../anipulse-web/src/lib/app-meta.ts` (`APP_VERSION`).
 - On Windows, run Gradle builds and Next.js (`next build`) **sequentially**, and run `.\gradlew.bat --stop` after Gradle tasks to conserve virtual commit memory.
-- When testing on physical Android TV devices where a signed release is installed, build `assembleDirectRelease` and upgrade with `adb install -r` to preserve user data and test R8/minified code.
+- When testing on physical Android TV devices where a signed release is installed, build `assembleDirectRelease` and upgrade with `adb install -r` to preserve user data and test R8/minified code (never run `wm size`, `wm density`, or `adb uninstall` on physical TV).
+
+## Ecosystem roadmap & workspace skills
+
+- Unified roadmap & architecture overview: [`docs/ECOSYSTEM_AND_ROADMAP.md`](docs/ECOSYSTEM_AND_ROADMAP.md).
+- Read on-demand workspace skills before multi-step work:
+  - `anipulse-parity` (`../anipulse-web/.agents/skills/anipulse-parity/SKILL.md`) — cross-platform UI/API parity map & Obsidian Cinema tokens.
+  - `anipulse-qa-devices` (`.agents/skills/anipulse-qa-devices/SKILL.md`) — Windows memory discipline, BlueStacks phone/tablet & physical Android TV QA.
+  - `anipulse-release-deploy` (`.agents/skills/anipulse-release-deploy/SKILL.md`) — version bump, RuStore/OTA release, gateway/web rollout & DTF/4PDA drafts.
+  - `anipulse-tg-ops` (`../AnimuPuls_TG/.agents/skills/anipulse-tg-ops/SKILL.md`) — Telegram forum bot, VK autopost & Shorts automation.
 
 ## Response language & release communications
 
