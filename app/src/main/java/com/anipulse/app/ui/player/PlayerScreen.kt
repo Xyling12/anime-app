@@ -262,7 +262,16 @@ fun PlayerScreen(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    val altDubs = state.dubs.filter { it.id != state.selectedDub?.id }.take(6)
+                    val altDubs = state.dubs
+                        .filter { it.id != state.selectedDub?.id }
+                        .sortedBy { dub ->
+                            when {
+                                dub.episodesCount >= state.episode -> 0
+                                dub.episodesCount == 0 -> 1
+                                else -> 2
+                            }
+                        }
+                        .take(6)
                     if (altDubs.isNotEmpty()) {
                         Text(
                             "Попробуйте другую озвучку:",
@@ -284,7 +293,7 @@ fun PlayerScreen(
                                         .clickable { viewModel.selectDub(dub) },
                                 ) {
                                     Text(
-                                        dub.title,
+                                        dub.displayLabel(),
                                         color = Color.White,
                                         style = MaterialTheme.typography.labelMedium,
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -307,11 +316,11 @@ fun PlayerScreen(
                 }
             }
         } else if (state.finishedSeason) {
-            Box(Modifier.fillMaxSize().background(Color(0xDD0F1015))) {
+            Box(Modifier.fillMaxSize().background(Color(0xE60F1015))) {
                 Column(
                     Modifier
                         .align(Alignment.Center)
-                        .widthIn(max = 460.dp)
+                        .widthIn(max = 680.dp)
                         .padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -331,19 +340,73 @@ fun PlayerScreen(
                         )
                         Button(
                             onClick = { onOpenTitle(sequel.id) },
+                            modifier = Modifier.tvFocusHighlight(RoundedCornerShape(12.dp), borderColor = Color.White),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary,
                             ),
                             shape = RoundedCornerShape(12.dp),
-                        ) { Text("Открыть продолжение →", fontWeight = FontWeight.Bold) }
+                        ) { Text("Смотреть продолжение", fontWeight = FontWeight.Bold) }
+                    }
+                    if (state.similarAnime.isNotEmpty()) {
+                        Text(
+                            "Что смотреть дальше",
+                            color = Color.White.copy(alpha = 0.7f),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Row(
+                            Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            state.similarAnime.forEach { sim ->
+                                val simTitle = sim.russian?.ifBlank { null } ?: sim.name
+                                Surface(
+                                    color = Color(0xFF1A1826),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                                    modifier = Modifier
+                                        .width(124.dp)
+                                        .tvFocusHighlight(RoundedCornerShape(12.dp), borderColor = Color.White)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { onOpenTitle(sim.id) },
+                                ) {
+                                    Column {
+                                        coil.compose.AsyncImage(
+                                            model = com.anipulse.app.data.Api.GATEWAY + "poster/${sim.id}",
+                                            contentDescription = simTitle,
+                                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(148.dp)
+                                                .background(Color(0xFF12101B)),
+                                        )
+                                        Text(
+                                            simTitle,
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(8.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        TextButton(onClick = {
-                            viewModel.dismissFinished()
-                            viewModel.setEpisode(state.episode)
-                        }) { Text("Пересмотреть серию", color = Color.White) }
-                        TextButton(onClick = onBack) { Text("К тайтлу", color = Color.White.copy(alpha = 0.8f)) }
+                        TextButton(
+                            onClick = {
+                                viewModel.dismissFinished()
+                                viewModel.setEpisode(state.episode)
+                            },
+                            modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp), borderColor = Color.White),
+                        ) { Text("Пересмотреть серию", color = Color.White) }
+                        TextButton(
+                            onClick = onBack,
+                            modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp), borderColor = Color.White),
+                        ) { Text("К тайтлу", color = Color.White.copy(alpha = 0.8f)) }
                     }
                 }
             }
@@ -1653,7 +1716,7 @@ private fun DubMenu(dubs: List<Dub>, selected: Dub?, onSelect: (Dub) -> Unit) {
                         selected = dub.id == selected?.id,
                         onClick = { onSelect(dub) },
                         modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
-                        label = { Text(dub.title) },
+                        label = { Text(dub.displayLabel()) },
                     )
                 }
                 item(key = "hdr_sub") {
@@ -1670,7 +1733,7 @@ private fun DubMenu(dubs: List<Dub>, selected: Dub?, onSelect: (Dub) -> Unit) {
                         selected = dub.id == selected?.id,
                         onClick = { onSelect(dub) },
                         modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
-                        label = { Text(dub.title.removeSuffix(" (суб)")) },
+                        label = { Text(dub.displayLabel(stripSubSuffix = true)) },
                     )
                 }
             } else {
@@ -1679,7 +1742,7 @@ private fun DubMenu(dubs: List<Dub>, selected: Dub?, onSelect: (Dub) -> Unit) {
                         selected = dub.id == selected?.id,
                         onClick = { onSelect(dub) },
                         modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
-                        label = { Text(dub.title) },
+                        label = { Text(dub.displayLabel()) },
                     )
                 }
             }

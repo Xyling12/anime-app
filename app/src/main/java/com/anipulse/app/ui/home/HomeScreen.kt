@@ -127,12 +127,19 @@ fun HomeScreen(
             }
 
             if (continueItems.isNotEmpty()) item(key = "continue") {
+                val ongoingAiredMap = remember(state.ongoing) {
+                    state.ongoing.associate { it.id to it.episodesAired }
+                }
                 SectionTitle("Продолжить просмотр") { onShowAll(HomeSection.CONTINUE) }
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 3.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     items(continueItems, key = { it.animeId }) { item ->
+                        val aired = ongoingAiredMap[item.animeId] ?: 0
+                        val hasNewEpisode = aired > item.episode ||
+                            (aired >= item.episode && item.episode > 1 && item.positionMs < 5_000L)
+                        val resumeEpisode = if (item.watched && aired > item.episode) item.episode + 1 else item.episode
                         val minutes = item.positionMs / 60_000
                         val seconds = item.positionMs / 1_000 % 60
                         val position = if (item.positionMs >= 1_000) " · %d:%02d".format(minutes, seconds) else ""
@@ -174,11 +181,34 @@ fun HomeScreen(
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.SemiBold,
                                         )
-                                        Text(
-                                            "Серия ${item.episode}$position",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                "Серия ${item.episode}$position",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            if (hasNewEpisode) {
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    shape = RoundedCornerShape(6.dp),
+                                                ) {
+                                                    Text(
+                                                        "Новая серия",
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.onPrimary,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            }
+                                        }
                                         if (item.durationMs > 0) {
                                             LinearProgressIndicator(
                                                 progress = { (item.positionMs.toFloat() / item.durationMs).coerceIn(0f, 1f) },
@@ -190,7 +220,7 @@ fun HomeScreen(
                                     }
                                 }
                                 IconButton(
-                                    onClick = { onResume(item.animeId, item.episode) },
+                                    onClick = { onResume(item.animeId, resumeEpisode) },
                                     modifier = Modifier.tvFocusHighlight(CircleShape, scaleFocused = 1.05f),
                                 ) {
                                     Surface(color = MaterialTheme.colorScheme.primary, shape = CircleShape) {

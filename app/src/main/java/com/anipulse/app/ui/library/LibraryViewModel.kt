@@ -31,6 +31,7 @@ enum class LibrarySort(val label: String) {
 
 data class AnimeWatchSummary(
     val watchedCount: Int,
+    val maxWatchedEpisode: Int,
     val totalEpisodes: Int,
 )
 
@@ -56,8 +57,10 @@ class LibraryViewModel @Inject constructor(
     val watchSummaries: StateFlow<Map<Long, AnimeWatchSummary>> = allProgress
         .map { rows ->
             rows.groupBy { it.animeId }.mapValues { (_, list) ->
+                val watchedRows = list.filter { it.watched }
                 AnimeWatchSummary(
-                    watchedCount = list.count { it.watched },
+                    watchedCount = watchedRows.size,
+                    maxWatchedEpisode = watchedRows.maxOfOrNull { it.episode } ?: 0,
                     totalEpisodes = list.maxOfOrNull { it.totalEpisodes } ?: 0,
                 )
             }
@@ -81,11 +84,23 @@ class LibraryViewModel @Inject constructor(
     private val _subscriptions = MutableStateFlow<List<ShikiAnimeDetails>>(emptyList())
     val subscriptions: StateFlow<List<ShikiAnimeDetails>> = _subscriptions.asStateFlow()
 
+    private val _ongoingAired = MutableStateFlow<Map<Long, Int>>(emptyMap())
+    val ongoingAired: StateFlow<Map<Long, Int>> = _ongoingAired.asStateFlow()
+
     private val _subscriptionsLoading = MutableStateFlow(false)
     val subscriptionsLoading: StateFlow<Boolean> = _subscriptionsLoading.asStateFlow()
     private var subscriptionsJob: Job? = null
 
-    init { refreshSubscriptions() }
+    init {
+        refreshSubscriptions()
+        viewModelScope.launch {
+            runCatching { repository.catalog(page = 1, order = "popularity", status = "ongoing") }
+                .onSuccess { list ->
+                    val map = list.filter { it.episodesAired > 0 }.associate { it.id to it.episodesAired }
+                    if (map.isNotEmpty()) _ongoingAired.value = _ongoingAired.value + map
+                }
+        }
+    }
 
     fun setFilter(f: String) { _filter.value = f }
     fun setQuery(q: String) { _query.value = q }

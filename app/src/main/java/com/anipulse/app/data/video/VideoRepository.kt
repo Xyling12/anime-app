@@ -55,7 +55,15 @@ class VideoRepository @Inject constructor(
 
     suspend fun stream(dub: Dub, episode: Int): EpisodeStream? {
         val source = sources.firstOrNull { it.type == dub.source } ?: return null
-        return runSuspendCatching { source.episodeStream(dub, episode) }.getOrNull()
+        return try {
+            source.episodeStream(dub, episode)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: EpisodeNotFoundException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
     }
 }
 

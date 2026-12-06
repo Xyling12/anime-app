@@ -496,17 +496,17 @@ fun TitleScreen(
                             state.dubs.isEmpty() -> Text("Видео не найдено")
                             else -> {
                                 val voiceChoice: @Composable (Modifier) -> Unit = { modifier ->
-                                    TitleChoice("Озвучка", selected?.takeUnless { it.type == DubType.SUB }?.title ?: "Оригинал",
-                                        voices.map { it.title }, enabled = voices.isNotEmpty(), modifier = modifier) {
+                                    TitleChoice("Озвучка", selected?.takeUnless { it.type == DubType.SUB }?.displayLabel() ?: "Оригинал",
+                                        voices.map { it.displayLabel() }, enabled = voices.isNotEmpty(), modifier = modifier) {
                                         viewModel.selectDub(voices[it])
                                     }
                                 }
                                 val subtitleChoice: @Composable (Modifier) -> Unit = { modifier ->
                                     val off = listOfNotNull("Выключены".takeIf { voices.isNotEmpty() })
                                     TitleChoice("Субтитры",
-                                        selected?.takeIf { it.type == DubType.SUB }?.title
+                                        selected?.takeIf { it.type == DubType.SUB }?.displayLabel()
                                             ?: if (subtitles.isEmpty()) "Недоступны" else "Выключены",
-                                        off + subtitles.map { it.title }, enabled = subtitles.isNotEmpty(), modifier = modifier,
+                                        off + subtitles.map { it.displayLabel() }, enabled = subtitles.isNotEmpty(), modifier = modifier,
                                     ) { index ->
                                         val dub = if (index < off.size) {
                                             voices.firstOrNull { it.id == previousVoice } ?: voices.first()

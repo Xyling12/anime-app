@@ -39,6 +39,7 @@ data class PlayerUiState(
     val preferredQuality: Int = 0,
     val finishedSeason: Boolean = false,
     val nextSequel: com.anipulse.app.data.shikimori.ShikiAnime? = null,
+    val similarAnime: List<com.anipulse.app.data.shikimori.ShikiAnime> = emptyList(),
     // Комментарии к текущей серии
     val comments: List<com.anipulse.app.data.ChatMessage> = emptyList(),
     val isLoggedIn: Boolean = false,
@@ -127,13 +128,23 @@ class PlayerViewModel @Inject constructor(
     private fun loadNextSequel() {
         if (animeId <= 0L) return
         viewModelScope.launch {
+            var sequelId: Long? = null
             runSuspendCatching { repo.related(animeId) }.onSuccess { rels ->
                 val sequel = rels.firstOrNull {
                     it.relation.equals("sequel", ignoreCase = true) ||
                         it.relationRussian?.contains("Продолжение", ignoreCase = true) == true
                 }?.anime
                 if (sequel != null) {
+                    sequelId = sequel.id
                     _state.update { it.copy(nextSequel = sequel) }
+                }
+            }
+            runSuspendCatching { repo.similar(animeId) }.onSuccess { list ->
+                val recs = list
+                    .filter { it.id != animeId && it.id != sequelId }
+                    .take(4)
+                if (recs.isNotEmpty()) {
+                    _state.update { it.copy(similarAnime = recs) }
                 }
             }
         }
@@ -290,7 +301,20 @@ class PlayerViewModel @Inject constructor(
             val startOver = session.startOver && s.episode == session.episode
             val saved = if (startOver) null else runSuspendCatching { progressDao.get(animeId, s.episode) }.getOrNull()
             session.startOver = false
-            var stream = runSuspendCatching { repo.episodeStream(dub, s.episode) }.getOrNull()
+            var missingEpMsg: String? = null
+            var stream = try {
+                repo.episodeStream(dub, s.episode)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: com.anipulse.app.data.video.EpisodeNotFoundException) {
+                val maxHint = (e.lastEpisode ?: dub.episodesCount.takeIf { it > 0 })
+                    ?.let { " (доступно $it сер.)" }
+                    .orEmpty()
+                missingEpMsg = "В озвучке «${dub.title}» серии ${s.episode} пока нет$maxHint"
+                null
+            } catch (_: Throwable) {
+                null
+            }
             ensureActive()
             if (generation != loadGeneration) return@launch
             // Точные таймкоды опенинга/эндинга (AniSkip).
@@ -306,7 +330,7 @@ class PlayerViewModel @Inject constructor(
             val finalStream = stream
             if (generation != loadGeneration) return@launch
             _state.update {
-                if (finalStream == null) it.copy(loading = false, error = "Не удалось получить видео")
+                if (finalStream == null) it.copy(loading = false, error = missingEpMsg ?: "Не удалось получить видео")
                 else it.copy(
                     loading = false,
                     stream = finalStream,

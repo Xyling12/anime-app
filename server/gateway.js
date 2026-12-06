@@ -244,6 +244,12 @@ async function fetchJsonUpstream(target, options, retries = 2) {
 
 // Расшифровка src Kodik — в kodik-decode.js (там же объяснение и тесты).
 const { kodikDecode } = require('./kodik-decode');
+const {
+  kodikSelectedEpisode,
+  parseKodikPlayerDubs,
+  parseKodikSearchDubs,
+  mergeKodikDubs,
+} = require('./kodik-dubs');
 // Обход недоступного входного узла CDN — в kodik-redirect.js.
 const { resolveBlockedFront, normalizeProxy } = require('./kodik-redirect');
 const KODIK_PROXY = normalizeProxy(process.env.KODIK_PROXY || (() => {
@@ -393,43 +399,45 @@ async function handleKodikFind(id, res) {
 }
 
 
-// Kodik отдаёт названия студий как в HTML: «AEROChannelEkat &amp; Risha».
-function decodeHtmlEntities(text) {
-  return String(text || '')
-    .replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'")
-    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
-}
-
-// /alapi/kodik-dubs?shikimoriId=X -> [{title,type,link}] — ВСЕ озвучки Kodik (бесплатно).
-async function handleKodikDubs(id, res){
-  try{
+// /alapi/kodik-dubs?shikimoriId=X -> [{title,type,link,episodesCount}] — ВСЕ озвучки Kodik.
+async function handleKodikDubs(id, res) {
+  try {
     const { body, cacheHit } = await runKodikCached(`dubs:${id}`, 5 * 60 * 1000, async () => {
-      const r=await fetchKodikApi(`${KODIK_API}/get-player?shikimoriID=${id}&token=${KODIK_TOKEN}&title=x`);
-      const j=JSON.parse(r.body.toString());
-      if(!j.found||!j.link) return Buffer.from('[]');
-      const pageUrl=(j.link.startsWith('//')?'https:'+j.link:j.link);
-      const pageHost = assertSafeHttpsUrl(pageUrl).hostname;
-      if (!isAllowedKodikHost(pageHost)) throw new Error('unexpected Kodik player host');
-      const page=(await fetchFollow(pageUrl, {
-        maxBytes: 2 * 1024 * 1024,
-        redirectAllowed: (_from, to) => isAllowedKodikHost(to.hostname),
-      })).body.toString();
-      const opts=[...page.matchAll(/<option\b[^>]*?data-media-id="(\d+)"[^>]*?data-media-hash="([0-9a-f]+)"[^>]*?data-media-type="serial"[^>]*?data-title="([^"]*)"[^>]*?>/g)];
-      const typeMatch=(v)=>{ const m=page.match(new RegExp('data-id="'+v+'"[^>]*data-translation-type="([a-z]+)"')); return m?m[1]:'voice'; };
-      const seen=new Set(); const out=[];
-      for(const o of opts){
-        const [_,mid,mhash,title]=o;
-        const key=mid+':'+mhash; if(seen.has(key))continue; seen.add(key);
-        const vm=o[0].match(/value="(\d+)"/);
-        out.push({title:decodeHtmlEntities(title)||'Kodik', type: vm?typeMatch(vm[1]):'voice', link:`//kodikplayer.com/serial/${mid}/${mhash}/720p`});
+      const [playerApiRes, searchApiRes] = await Promise.allSettled([
+        fetchKodikApi(`${KODIK_API}/get-player?shikimoriID=${id}&token=${KODIK_TOKEN}&title=x`),
+        fetchKodikApi(`${KODIK_API}/search?shikimori_id=${id}&token=${KODIK_TOKEN}&with_episodes=false`),
+      ]);
+
+      let searchDubs = [];
+      if (searchApiRes.status === 'fulfilled') {
+        try {
+          searchDubs = parseKodikSearchDubs(JSON.parse(searchApiRes.value.body.toString()));
+        } catch {}
       }
-      // если опций нет (одиночный перевод) — вернём дефолт
-      if(out.length===0) out.push({title:j.translation||'Kodik',type:'voice',link:j.link});
-      return Buffer.from(JSON.stringify(out));
+
+      let playerDubs = [];
+      if (playerApiRes.status === 'fulfilled') {
+        const j = JSON.parse(playerApiRes.value.body.toString());
+        if (j.found && j.link) {
+          const pageUrl = j.link.startsWith('//') ? 'https:' + j.link : j.link;
+          const pageHost = assertSafeHttpsUrl(pageUrl).hostname;
+          if (!isAllowedKodikHost(pageHost)) throw new Error('unexpected Kodik player host');
+          const page = (await fetchFollow(pageUrl, {
+            maxBytes: 2 * 1024 * 1024,
+            redirectAllowed: (_from, to) => isAllowedKodikHost(to.hostname),
+          })).body.toString();
+          playerDubs = parseKodikPlayerDubs(page, j);
+        }
+      } else if (searchDubs.length === 0) {
+        throw playerApiRes.reason;
+      }
+
+      const merged = mergeKodikDubs(playerDubs, searchDubs);
+      return Buffer.from(JSON.stringify(merged));
     });
-    res.writeHead(200,{'Content-Type':'application/json', ...(cacheHit ? { 'X-Cache': 'HIT' } : {})});
+    res.writeHead(200, { 'Content-Type': 'application/json', ...(cacheHit ? { 'X-Cache': 'HIT' } : {}) });
     res.end(body);
-  }catch(e){
+  } catch (e) {
     console.error('kodik-dubs error:', e.message);
     res.writeHead(502); res.end('kodik-dubs error');
   }
@@ -440,23 +448,6 @@ async function handleKodikDubs(id, res){
 // (сервер сходит по любому https-хосту от имени VPS). Разрешаем только сам Kodik.
 function isAllowedKodikHost(host) {
   return /^([a-z0-9-]+\.)*kodikplayer\.com$/i.test(host);
-}
-// Какая серия реально выбрана на странице сериала Kodik. На несуществующую
-// серию (29-ю из 28 или ещё не вышедшую у этой озвучки) Kodik не отвечает
-// ошибкой, а молча выбирает последнюю доступную — и шлюз отдавал её поток.
-// Клиенты после последней серии уходили на N+1 и крутили финал по кругу.
-function kodikSelectedEpisode(page) {
-  // Ищем сам элемент, а не первое упоминание: класс встречается и в CSS страницы.
-  const start = page.indexOf('class="serial-series-box"');
-  if (start < 0) return null;
-  const end = page.indexOf('</select>', start);
-  const block = page.slice(start, end < 0 ? undefined : end);
-  for (const m of block.matchAll(/<option\b([^>]*)>/g)) {
-    if (!/\bselected\b/.test(m[1])) continue;
-    const v = m[1].match(/\bvalue="(\d+)"/);
-    return v ? Number(v[1]) : null;
-  }
-  return null;
 }
 async function handleKodik(link, episode, res) {
   try {

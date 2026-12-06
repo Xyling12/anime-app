@@ -53,6 +53,7 @@ fun LibraryScreen(
     val query by viewModel.query.collectAsState()
     val sort by viewModel.sort.collectAsState()
     val subscriptions by viewModel.subscriptions.collectAsState()
+    val ongoingAired by viewModel.ongoingAired.collectAsState()
     val subscriptionsLoading by viewModel.subscriptionsLoading.collectAsState()
     var confirmClearAll by remember { mutableStateOf(false) }
 
@@ -260,9 +261,16 @@ fun LibraryScreen(
                                 else -> "В Моём"
                             }
                             val progress = watchSummaries[fav.animeId]
+                            val aired = ongoingAired[fav.animeId] ?: 0
+                            val hasNewEpisode = fav.status == "watching" &&
+                                aired > 0 &&
+                                progress != null &&
+                                progress.maxWatchedEpisode > 0 &&
+                                aired > progress.maxWatchedEpisode
+                            val totalDisplay = maxOf(progress?.totalEpisodes ?: 0, aired)
                             val progressText = when {
                                 progress == null || progress.watchedCount <= 0 -> null
-                                progress.totalEpisodes > 0 -> "${progress.watchedCount}/${progress.totalEpisodes} сер."
+                                totalDisplay > 0 -> "${progress.watchedCount}/$totalDisplay сер."
                                 else -> "${progress.watchedCount} сер."
                             }
                             val subtitle = if (progressText != null) "$status · $progressText" else status
@@ -271,6 +279,7 @@ fun LibraryScreen(
                                 title = fav.title,
                                 subtitle = subtitle,
                                 score = fav.score,
+                                badge = if (hasNewEpisode) "Новая серия" else null,
                                 onClick = { onTitleClick(fav.animeId) },
                                 trailing = {
                                     Box {
@@ -359,6 +368,7 @@ private fun LibraryCard(
     title: String,
     subtitle: String,
     score: String?,
+    badge: String? = null,
     onClick: () -> Unit,
     trailing: @Composable () -> Unit,
 ) {
@@ -380,8 +390,35 @@ private fun LibraryCard(
             )
             Column(Modifier.weight(1f).padding(12.dp)) {
                 Text(title, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.height(7.dp))
-                Text(subtitle, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (badge != null) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary,
+                            shape = RoundedCornerShape(6.dp),
+                        ) {
+                            Text(
+                                badge,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
                 score?.takeIf { it != "0.0" }?.let {
                     Text("Shikimori ★ $it", style = MaterialTheme.typography.labelSmall, color = com.anipulse.app.ui.theme.AniPulseTokens.RatingGold)
                 }

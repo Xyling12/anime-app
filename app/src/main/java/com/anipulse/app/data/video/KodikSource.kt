@@ -37,7 +37,7 @@ class KodikSource @Inject constructor(
 
     override suspend fun episodeStream(dub: Dub, episode: Int): EpisodeStream? = withContext(Dispatchers.IO) {
         val url = Api.GATEWAY + "kodik?link=" + URLEncoder.encode(dub.ref, "UTF-8") + "&episode=$episode"
-        val body = httpGet(url) ?: return@withContext null
+        val body = httpGetStream(url) ?: return@withContext null
         val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return@withContext null
         val quality = obj.entries.mapNotNull { (q, v) ->
             val n = q.toIntOrNull() ?: return@mapNotNull null
@@ -46,6 +46,37 @@ class KodikSource @Inject constructor(
             n to safeUrl
         }.toMap()
         if (quality.isEmpty()) null else EpisodeStream(byQuality = quality)
+    }
+
+    private suspend fun httpGetStream(url: String): String? = withContext(Dispatchers.IO) {
+        var lastResult: String? = null
+        for (attempt in 0..1) {
+            var notFoundLastEp: Int? = null
+            var is404 = false
+            val res = runCatching {
+                client.newCall(Request.Builder().url(url).build()).execute().use { resp ->
+                    when {
+                        resp.isSuccessful -> resp.body?.string()
+                        resp.code == 404 -> {
+                            is404 = true
+                            val raw = resp.body?.string().orEmpty()
+                            notFoundLastEp = runCatching {
+                                json.parseToJsonElement(raw).jsonObject["lastEpisode"]?.jsonPrimitive?.content?.toIntOrNull()
+                            }.getOrNull()
+                            null
+                        }
+                        else -> null
+                    }
+                }
+            }.getOrNull()
+            if (is404) throw EpisodeNotFoundException(notFoundLastEp)
+            if (res != null) {
+                lastResult = res
+                break
+            }
+            if (attempt < 1) kotlinx.coroutines.delay(400L)
+        }
+        lastResult
     }
 
     private suspend fun httpGet(url: String): String? = withContext(Dispatchers.IO) {
@@ -104,12 +135,13 @@ internal fun parseKodikDubs(
         val count = (seenIds[baseId] ?: 0) + 1
         seenIds[baseId] = count
         val stableId = if (count == 1) baseId else "$baseId:$count"
+        val episodesCount = o["episodesCount"]?.jsonPrimitive?.content?.toIntOrNull()?.coerceAtLeast(0) ?: 0
         Dub(
             id = stableId,
             source = VideoSourceType.KODIK,
             title = cleanTitle,
             type = if (isSub) DubType.SUB else DubType.VOICE,
-            episodesCount = 0,
+            episodesCount = episodesCount,
             ref = link,
         )
     }

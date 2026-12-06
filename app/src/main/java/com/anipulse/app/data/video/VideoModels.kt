@@ -17,7 +17,18 @@ data class Dub(
     val type: DubType,
     val episodesCount: Int,
     val ref: String,
-)
+) {
+    /** Название озвучки с числом доступных серий (если шлюз его отдал). */
+    fun displayLabel(stripSubSuffix: Boolean = false): String {
+        val base = if (stripSubSuffix) title.removeSuffix(" (суб)") else title
+        return if (episodesCount > 0) "$base · $episodesCount сер." else base
+    }
+}
+
+/** Шлюз явно ответил 404: выбранная озвучка не содержит запрошенной серии. */
+class EpisodeNotFoundException(
+    val lastEpisode: Int? = null,
+) : Exception("Episode not found")
 
 /**
  * Готовый к воспроизведению поток эпизода.
