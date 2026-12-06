@@ -39,8 +39,6 @@ import androidx.compose.ui.unit.dp
 /** Ссылка на добровольную поддержку проекта AniPulse. */
 const val DONATE_URL = "https://pay.cloudtips.ru/p/0a4d08a7"
 
-private val SupportPink = Color(0xFFFF4D8D)
-
 /** Безопасно открывает внешнюю ссылку в браузере с понятным уведомлением при ошибке. */
 fun openExternalUrl(context: Context, url: String) {
     runCatching {
@@ -57,14 +55,15 @@ fun DonateHeaderPill(
     url: String = DONATE_URL,
 ) {
     val context = LocalContext.current
+    val accent = MaterialTheme.colorScheme.primary
     Surface(
         modifier = modifier
             .tvFocusHighlight(CircleShape)
             .clip(CircleShape)
             .clickable { openExternalUrl(context, url) },
         shape = CircleShape,
-        color = SupportPink.copy(alpha = 0.14f),
-        border = BorderStroke(1.dp, SupportPink.copy(alpha = 0.45f)),
+        color = accent.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -74,7 +73,7 @@ fun DonateHeaderPill(
             Icon(
                 imageVector = Icons.Filled.Favorite,
                 contentDescription = null,
-                tint = SupportPink,
+                tint = accent,
                 modifier = Modifier.size(14.dp),
             )
             Text(
@@ -94,11 +93,13 @@ fun DonateSupportCard(
     url: String = DONATE_URL,
 ) {
     val context = LocalContext.current
+    val accent = MaterialTheme.colorScheme.primary
+    val onAccent = MaterialTheme.colorScheme.onPrimary
     Surface(
         modifier = modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, SupportPink.copy(alpha = 0.45f)),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -112,13 +113,13 @@ fun DonateSupportCard(
                     modifier = Modifier
                         .size(34.dp)
                         .clip(CircleShape)
-                        .background(SupportPink.copy(alpha = 0.16f)),
+                        .background(accent.copy(alpha = 0.16f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Favorite,
                         contentDescription = null,
-                        tint = SupportPink,
+                        tint = accent,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -146,13 +147,15 @@ fun DonateSupportCard(
                     .fillMaxWidth()
                     .tvFocusHighlight(RoundedCornerShape(10.dp), borderColor = Color.White),
                 shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = SupportPink),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = accent,
+                    contentColor = onAccent,
+                ),
                 contentPadding = PaddingValues(vertical = 10.dp),
             ) {
                 Icon(
                     imageVector = Icons.Filled.Favorite,
                     contentDescription = null,
-                    tint = Color.White,
                     modifier = Modifier.size(16.dp),
                 )
                 Spacer(Modifier.width(6.dp))
@@ -160,7 +163,6 @@ fun DonateSupportCard(
                     text = "Поддержать проект",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White,
                 )
             }
         }

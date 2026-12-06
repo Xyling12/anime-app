@@ -219,7 +219,7 @@ fun LibraryScreen(
                                     }
                                 }
                             },
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(28.dp),
                             textStyle = MaterialTheme.typography.bodyMedium,
                         )
                     }
@@ -231,11 +231,10 @@ fun LibraryScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         LibrarySort.entries.forEach { option ->
-                            FilterChip(
+                            PillChip(
                                 selected = sort == option,
                                 onClick = { viewModel.setSort(option) },
-                                modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
-                                label = { Text(option.label, style = MaterialTheme.typography.labelSmall) },
+                                label = option.label,
                             )
                         }
                     }
@@ -318,10 +317,10 @@ private fun DownloadedCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .tvFocusHighlight(RoundedCornerShape(15.dp), scaleFocused = 1.02f)
+            .tvFocusHighlight(RoundedCornerShape(14.dp), scaleFocused = 1.02f)
             .clickable(onClick = onPlay),
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(15.dp),
+        color = com.anipulse.app.ui.theme.AniPulseTokens.CardSurface,
+        shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Row(Modifier.height(112.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -366,25 +365,25 @@ private fun LibraryCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .tvFocusHighlight(RoundedCornerShape(15.dp), scaleFocused = 1.02f)
+            .tvFocusHighlight(RoundedCornerShape(14.dp), scaleFocused = 1.02f)
             .clickable(onClick = onClick),
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(15.dp),
+        color = com.anipulse.app.ui.theme.AniPulseTokens.CardSurface,
+        shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Row(Modifier.height(112.dp), verticalAlignment = Alignment.CenterVertically) {
             AsyncImage(
                 Api.GATEWAY + "poster/$id",
                 title,
-                Modifier.width(86.dp).fillMaxHeight().clip(RoundedCornerShape(topStart = 15.dp, bottomStart = 15.dp)),
+                Modifier.width(86.dp).fillMaxHeight().clip(RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp)),
                 contentScale = ContentScale.Crop,
             )
             Column(Modifier.weight(1f).padding(12.dp)) {
                 Text(title, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(7.dp))
-                Text(subtitle, style = MaterialTheme.typography.labelMedium, color = Color(0xFFFF4D8D), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 score?.takeIf { it != "0.0" }?.let {
-                    Text("Shikimori ★ $it", style = MaterialTheme.typography.labelSmall, color = Color(0xFFFFD66B))
+                    Text("Shikimori ★ $it", style = MaterialTheme.typography.labelSmall, color = com.anipulse.app.ui.theme.AniPulseTokens.RatingGold)
                 }
             }
             trailing()

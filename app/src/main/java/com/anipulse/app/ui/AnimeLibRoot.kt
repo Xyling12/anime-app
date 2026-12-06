@@ -98,8 +98,8 @@ private val pushPopExit = fadeOut(tween(300, easing = FastOutSlowInEasing)) + sc
 /** Нижняя навигация (редизайн 07-16): только основные разделы контента, максимум 5. */
 private val tabs = listOf(
     Tab("home", "Главная", Icons.Rounded.Home, Icons.Outlined.Home),
-    Tab("catalog", "Поиск", Icons.Rounded.Search, Icons.Outlined.Search),
-    Tab("schedule", "Расписание", Icons.Rounded.CalendarToday, Icons.Outlined.CalendarToday),
+    Tab("catalog", "Каталог", Icons.Rounded.Search, Icons.Outlined.Search),
+    Tab("schedule", "Эфир", Icons.Rounded.CalendarToday, Icons.Outlined.CalendarToday),
     Tab("library", "Моё", Icons.Rounded.VideoLibrary, Icons.Outlined.VideoLibrary),
     Tab("profile", "Профиль", Icons.Rounded.Person, Icons.Outlined.PersonOutline),
 )
@@ -184,7 +184,10 @@ fun AnimeLibRoot(
                             }
                             updateDismissed = true
                         },
-                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFFFF4D8D)),
+                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
                     ) { Text("Обновить") }
                 },
                 dismissButton = {
@@ -201,12 +204,12 @@ fun AnimeLibRoot(
         Row(Modifier.fillMaxSize()) {
             if (currentTab != null && adaptive.useNavigationRail) {
                 androidx.compose.material3.NavigationRail(
-                    containerColor = MaterialTheme.colorScheme.surface,
+                    containerColor = com.anipulse.app.ui.theme.AniPulseTokens.ElevatedSurface,
                     modifier = Modifier.fillMaxHeight().topSafePadding().navigationBarsPadding(),
                 ) {
                     Image(
                         painterResource(com.anipulse.app.R.drawable.anipulse_ap), "AniPulse",
-                        Modifier.padding(top = 12.dp, bottom = 10.dp).size(34.dp)
+                        Modifier.padding(top = 12.dp, bottom = 10.dp).size(34.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
                     )
                     tabs.forEach { tab ->
                         val selected = tab.route == currentTab.route
@@ -224,75 +227,126 @@ fun AnimeLibRoot(
                             label = { Text(tab.label, maxLines = 1) },
                             colors = androidx.compose.material3.NavigationRailItemDefaults.colors(
                                 selectedIconColor = MaterialTheme.colorScheme.primary,
-                                selectedTextColor = MaterialTheme.colorScheme.primary,
-                                indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                                selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                                indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
                                 unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             ),
                         )
                     }
                 }
+                androidx.compose.material3.VerticalDivider(
+                    thickness = 1.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                )
             }
         Box(Modifier.weight(1f).fillMaxSize()) {
         Scaffold(
             topBar = {
                 if (currentTab != null) {
                     androidx.compose.material3.Surface(
-                        color = MaterialTheme.colorScheme.background,
+                        color = com.anipulse.app.ui.theme.AniPulseTokens.ElevatedSurface,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .topSafePadding()
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                        if (currentTab.route == "home") Image(
-                            painterResource(com.anipulse.app.R.drawable.anipulse_ap), "AniPulse", Modifier.size(32.dp)
-                        ) else Text(
-                            when (currentTab.route) {
-                                "profile" -> ""
-                                else -> currentTab.label
-                            },
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        if (currentTab.route != "profile") {
-                            com.anipulse.app.ui.common.DonateHeaderPill()
+                        Column {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .topSafePadding()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (currentTab.route == "home") Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    if (!adaptive.useNavigationRail) {
+                                        Image(
+                                            painterResource(com.anipulse.app.R.drawable.anipulse_ap),
+                                            "AniPulse",
+                                            Modifier.size(32.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp)),
+                                        )
+                                    }
+                                    Text(
+                                        "AniPulse",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                } else Text(
+                                    when (currentTab.route) {
+                                        "profile" -> "Профиль"
+                                        else -> currentTab.label
+                                    },
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                if (currentTab.route != "profile") {
+                                    com.anipulse.app.ui.common.DonateHeaderPill()
+                                }
+                            }
+                            androidx.compose.material3.HorizontalDivider(
+                                thickness = 1.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                            )
                         }
-                    }
                     }
                 }
             },
             bottomBar = {
                 if (currentTab != null && !adaptive.useNavigationRail) {
                     androidx.compose.material3.Surface(
-                        color = MaterialTheme.colorScheme.surface,
+                        color = com.anipulse.app.ui.theme.AniPulseTokens.ElevatedSurface,
                         tonalElevation = 0.dp,
                     ) {
-                    Row(
-                        Modifier.fillMaxWidth().navigationBarsPadding().height(64.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        tabs.forEach { tab ->
-                            val selected = tab.route == currentTab.route
-                            Column(
-                                Modifier.weight(1f).fillMaxSize()
-                                    .tvFocusHighlight(androidx.compose.foundation.shape.RoundedCornerShape(8.dp), scaleFocused = 1f)
-                                    .selectable(selected = selected, role = Role.Tab) { navController.switchTab(tab.route) },
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
+                        Column {
+                            androidx.compose.material3.HorizontalDivider(
+                                thickness = 1.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                            )
+                            Row(
+                                Modifier.fillMaxWidth().navigationBarsPadding().height(64.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                val tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                Icon(tab.inactiveIcon, null, Modifier.size(21.dp), tint = tint)
-                                Spacer(Modifier.height(3.dp))
-                                Text(tab.label, style = MaterialTheme.typography.labelSmall, color = tint, maxLines = 1)
+                                tabs.forEach { tab ->
+                                    val selected = tab.route == currentTab.route
+                                    Box(
+                                        Modifier.weight(1f).fillMaxSize()
+                                            .tvFocusHighlight(androidx.compose.foundation.shape.RoundedCornerShape(8.dp), scaleFocused = 1f)
+                                            .selectable(selected = selected, role = Role.Tab) { navController.switchTab(tab.route) },
+                                    ) {
+                                        if (selected) {
+                                            Box(
+                                                Modifier.align(Alignment.TopCenter)
+                                                    .fillMaxWidth(0.45f)
+                                                    .height(2.5.dp)
+                                                    .background(
+                                                        MaterialTheme.colorScheme.primary,
+                                                        androidx.compose.foundation.shape.RoundedCornerShape(bottomStart = 2.dp, bottomEnd = 2.dp),
+                                                    )
+                                            )
+                                        }
+                                        Column(
+                                            Modifier.fillMaxSize(),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center,
+                                        ) {
+                                            val tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                            Icon(if (selected) tab.activeIcon else tab.inactiveIcon, null, Modifier.size(21.dp), tint = tint)
+                                            Spacer(Modifier.height(3.dp))
+                                            Text(
+                                                tab.label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = tint,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
-                    }
                     }
                 }
             },

@@ -1,6 +1,7 @@
 package com.anipulse.app.ui.common
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,6 +20,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Mail
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.rounded.LocalFireDepartment
+import com.anipulse.app.ui.theme.AniPulseTokens
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -75,7 +78,11 @@ fun UserCardSheet(
             .onFailure { error = "Не удалось загрузить профиль" }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = AniPulseTokens.ElevatedSurface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
         val c = card
         Column(
             Modifier
@@ -89,7 +96,13 @@ fun UserCardSheet(
                 c == null -> Text("Загрузка…", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 else -> {
                     Box {
-                        Avatar(c.avatar, 84.dp, nick = c.nick, rev = c.avatarRev, accountId = c.userId)
+                        Box(
+                            Modifier
+                                .border(2.dp, AniPulseTokens.Violet, CircleShape)
+                                .padding(3.dp),
+                        ) {
+                            Avatar(c.avatar, 84.dp, nick = c.nick, rev = c.avatarRev, accountId = c.userId)
+                        }
                         if (c.online) {
                             Box(
                                 Modifier
@@ -103,36 +116,52 @@ fun UserCardSheet(
                     Spacer(Modifier.height(8.dp))
                     Text(c.nick, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     if (!c.restricted && c.levelTitle.isNotBlank()) {
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(6.dp))
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = buildString {
-                                    if (c.badge.isNotBlank()) append("${c.badge} ")
-                                    append(c.levelTitle)
-                                    if (c.rank > 0) append(" · #${c.rank}")
-                                },
+                            Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
-                                    .background(Color(0xFFFF4D8D).copy(alpha = 0.14f))
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
                                     .padding(horizontal = 10.dp, vertical = 4.dp),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFFFF4D8D),
-                            )
-                            if (c.streakDays > 0) {
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                AnimeRankIcon(level = c.level, boxSize = 18.dp)
                                 Text(
-                                    text = "🔥 ${c.streakDays} ${pluralRu(c.streakDays, "день", "дня", "дней")}",
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(Color(0xFFF59E0B).copy(alpha = 0.16f))
-                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    text = buildString {
+                                        append(c.levelTitle)
+                                        if (c.rank > 0) append(" · #${c.rank}")
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFF59E0B),
+                                    color = MaterialTheme.colorScheme.primary,
                                 )
+                            }
+                            if (c.streakDays > 0) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(AniPulseTokens.RatingGold.copy(alpha = 0.16f))
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.LocalFireDepartment,
+                                        contentDescription = null,
+                                        tint = AniPulseTokens.RatingGold,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = "${c.streakDays} ${pluralRu(c.streakDays, "день", "дня", "дней")}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = AniPulseTokens.RatingGold,
+                                    )
+                                }
                             }
                         }
                     }

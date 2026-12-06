@@ -68,8 +68,9 @@ fun ScheduleScreen(
 
         Surface(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant,
+            color = com.anipulse.app.ui.theme.AniPulseTokens.CardSurface,
             shape = RoundedCornerShape(12.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
             Row(Modifier.padding(3.dp)) {
                 ScheduleSegment("Расписание", state.tab == 0, Modifier.weight(1f)) { viewModel.setTab(0) }
@@ -135,15 +136,16 @@ private fun ScheduleList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> U
                         .height(58.dp)
                         .tvFocusHighlight(
                             shape = RoundedCornerShape(12.dp),
-                            borderColor = if (isSelected) Color.White else Color(0xFFFF4D8D),
+                            borderColor = if (isSelected) Color.White else MaterialTheme.colorScheme.primary,
                         )
                         .clickable { viewModel.selectDay(day.date) },
-                    color = if (isSelected) Color(0xFFFF3F83) else MaterialTheme.colorScheme.surfaceVariant,
+                    color = if (isSelected) MaterialTheme.colorScheme.primary else com.anipulse.app.ui.theme.AniPulseTokens.CardSurface,
                     shape = RoundedCornerShape(12.dp),
+                    border = if (isSelected) null else androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                        Text(day.date.dayOfMonth.toString(), fontWeight = FontWeight.Bold, color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface)
-                        Text(dayOfWeekStr, style = MaterialTheme.typography.labelSmall, color = if (isSelected) Color.White.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(day.date.dayOfMonth.toString(), fontWeight = FontWeight.Bold, color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
+                        Text(dayOfWeekStr, style = MaterialTheme.typography.labelSmall, color = if (isSelected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -192,19 +194,20 @@ private fun ScheduleList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> U
                         Text(
                             text = viewModel.timeOf(e) ?: "--:--",
                             style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.width(60.dp),
                             textAlign = TextAlign.Center
                         )
                         Surface(
                             modifier = Modifier
                                 .weight(1f)
-                                .tvFocusHighlight(RoundedCornerShape(8.dp), scaleFocused = 1f)
-                                .clip(RoundedCornerShape(8.dp))
+                                .tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1f)
+                                .clip(RoundedCornerShape(12.dp))
                                 .clickable { onTitleClick(e.anime.id) },
-                            color = MaterialTheme.colorScheme.background,
-                            shape = RoundedCornerShape(8.dp)
+                            color = com.anipulse.app.ui.theme.AniPulseTokens.CardSurface,
+                            shape = RoundedCornerShape(12.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         ) {
                             Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 val sharedTransitionScope = com.anipulse.app.ui.LocalSharedTransitionScope.current
@@ -278,12 +281,12 @@ private fun UpdatesList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> Un
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
-                        .tvFocusHighlight(RoundedCornerShape(16.dp), scaleFocused = 1.02f)
-                        .clip(RoundedCornerShape(16.dp))
+                        .tvFocusHighlight(RoundedCornerShape(14.dp), scaleFocused = 1.02f)
+                        .clip(RoundedCornerShape(14.dp))
                         .clickable { viewModel.openUpdate(u, onTitleClick) },
-                    color = MaterialTheme.colorScheme.surface,
-                    shadowElevation = 2.dp,
-                    shape = RoundedCornerShape(16.dp)
+                    color = com.anipulse.app.ui.theme.AniPulseTokens.CardSurface,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    shape = RoundedCornerShape(14.dp)
                 ) {
                     Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         AsyncImage(

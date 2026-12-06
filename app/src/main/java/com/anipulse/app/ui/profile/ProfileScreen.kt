@@ -32,6 +32,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -52,6 +54,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
@@ -425,7 +428,14 @@ private fun ProfileRedesign(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.tvFocusHighlight(CircleShape).clip(CircleShape).clickable { avatarDialog = true }) {
+            Box(
+                Modifier
+                    .border(2.dp, com.anipulse.app.ui.theme.AniPulseTokens.Violet, CircleShape)
+                    .padding(3.dp)
+                    .tvFocusHighlight(CircleShape)
+                    .clip(CircleShape)
+                    .clickable { avatarDialog = true },
+            ) {
                 Avatar(state.avatarId, 78.dp, nick = state.nick, rev = state.avatarRev, accountId = state.userId)
             }
             Column(Modifier.padding(start = 12.dp).weight(1f)) {
@@ -478,9 +488,12 @@ private fun ProfileRedesign(
                         Button(
                             onClick = { viewModel.verifyEmail(verifyCode) },
                             enabled = !state.verifyBusy && verifyCode.length >= 4,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF4D8D)),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
                             shape = RoundedCornerShape(12.dp),
-                        ) { Text(if (state.verifyBusy) "…" else "OK") }
+                        ) { Text(if (state.verifyBusy) "…" else "OK", fontWeight = FontWeight.Bold) }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         state.verifyMessage?.let { msg ->
@@ -498,7 +511,7 @@ private fun ProfileRedesign(
         }
 
         Surface(
-            color = MaterialTheme.colorScheme.surface,
+            color = com.anipulse.app.ui.theme.AniPulseTokens.CardSurface,
             shape = RoundedCornerShape(14.dp),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
@@ -552,11 +565,16 @@ private fun ProfileRedesign(
                     Button(
                         onClick = { viewModel.toggleLeaderboard(true) },
                         modifier = Modifier.tvFocusHighlight(RoundedCornerShape(12.dp), borderColor = Color.White),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF4D8D)),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
                         shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     ) {
-                        Text("👑 Топ", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        Icon(Icons.Rounded.Star, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Топ", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                     }
                 }
                 com.anipulse.app.ui.common.RankProgressBar(
@@ -615,7 +633,12 @@ private fun ProfileRedesign(
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("✈", style = MaterialTheme.typography.titleMedium)
+                    Icon(
+                        painterResource(com.anipulse.app.R.drawable.approved_telegram),
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                        tint = Color(0xFF38BDF8),
+                    )
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = "Сообщества AniPulse",
@@ -629,44 +652,56 @@ private fun ProfileRedesign(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Button(
+                OutlinedButton(
                     onClick = { openUrl(context, "https://t.me/Anipulsetv") },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(44.dp)
                         .tvFocusHighlight(RoundedCornerShape(12.dp), borderColor = Color.White),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0288D1)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = Color(0xFF0288D1).copy(alpha = 0.14f),
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                    ),
+                    border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.35f)),
                     shape = RoundedCornerShape(12.dp),
                 ) {
-                    CommunityIcon(com.anipulse.app.R.drawable.approved_telegram)
+                    CommunityIcon(com.anipulse.app.R.drawable.approved_telegram, tint = Color(0xFF38BDF8))
                     Text("Telegram канал и чат", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Button(
+                    OutlinedButton(
                         onClick = { openUrl(context, "https://vk.ru/anipulsetv_ru") },
                         modifier = Modifier
                             .weight(1f)
                             .height(40.dp)
                             .tvFocusHighlight(RoundedCornerShape(12.dp), borderColor = Color.White),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2787F5)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = Color(0xFF2787F5).copy(alpha = 0.12f),
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                        ),
+                        border = BorderStroke(1.dp, Color(0xFF2787F5).copy(alpha = 0.35f)),
                         shape = RoundedCornerShape(12.dp),
                     ) {
-                        CommunityIcon(com.anipulse.app.R.drawable.approved_vk)
+                        CommunityIcon(com.anipulse.app.R.drawable.approved_vk, tint = Color(0xFF60A5FA))
                         Text("ВКонтакте", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                     }
                     if (!isTv) {
-                        Button(
+                        OutlinedButton(
                             onClick = { openUrl(context, "https://www.youtube.com/@AniPulseTvRu") },
                             modifier = Modifier
                                 .weight(1f)
                                 .height(40.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD9304F)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = Color(0xFFD9304F).copy(alpha = 0.12f),
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                            ),
+                            border = BorderStroke(1.dp, Color(0xFFD9304F).copy(alpha = 0.35f)),
                             shape = RoundedCornerShape(12.dp),
                         ) {
-                            CommunityIcon(com.anipulse.app.R.drawable.approved_youtube)
+                            CommunityIcon(com.anipulse.app.R.drawable.approved_youtube, tint = Color(0xFFFB7185))
                             Text("YouTube", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                         }
                     }
@@ -748,9 +783,12 @@ private fun ProfileRedesign(
                             Button(
                                 onClick = { viewModel.saveProfileInfo(bioDraft, genreDraft) },
                                 enabled = !state.profileSaveBusy,
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF4D8D)),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                ),
                                 shape = RoundedCornerShape(10.dp),
-                            ) { Text(if (state.profileSaveBusy) "Сохранение…" else "Сохранить") }
+                            ) { Text(if (state.profileSaveBusy) "Сохранение…" else "Сохранить", fontWeight = FontWeight.Bold) }
                         }
                     }
                 }
@@ -807,7 +845,10 @@ private fun ProfileRedesign(
                     .fillMaxWidth()
                     .height(48.dp)
                     .tvFocusHighlight(RoundedCornerShape(12.dp), borderColor = Color.White),
-                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFFFF4D8D)),
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
                 shape = RoundedCornerShape(12.dp),
             ) { Text("Создать аккаунт", fontWeight = FontWeight.Bold) }
         }
@@ -1133,7 +1174,7 @@ private fun ThemeSelectorCard(
                         )
                         .clip(RoundedCornerShape(9.dp))
                         .background(
-                            if (!isDarkTheme) Color(0xFFFF4D8D) else Color.Transparent
+                            if (!isDarkTheme) MaterialTheme.colorScheme.primary else Color.Transparent
                         )
                         .clickable { if (isDarkTheme) onThemeToggle() },
                     contentAlignment = Alignment.Center,
@@ -1146,14 +1187,14 @@ private fun ThemeSelectorCard(
                             Icons.Outlined.LightMode,
                             contentDescription = null,
                             modifier = Modifier.size(17.dp),
-                            tint = if (!isDarkTheme) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (!isDarkTheme) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
                             "Светлая",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = if (!isDarkTheme) FontWeight.Bold else FontWeight.Medium,
-                            color = if (!isDarkTheme) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (!isDarkTheme) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -1165,11 +1206,11 @@ private fun ThemeSelectorCard(
                         .height(40.dp)
                         .tvFocusHighlight(
                             shape = RoundedCornerShape(9.dp),
-                            borderColor = if (isDarkTheme) Color.White else Color(0xFFFF4D8D),
+                            borderColor = if (isDarkTheme) Color.White else MaterialTheme.colorScheme.primary,
                         )
                         .clip(RoundedCornerShape(9.dp))
                         .background(
-                            if (isDarkTheme) Color(0xFFFF4D8D) else Color.Transparent
+                            if (isDarkTheme) MaterialTheme.colorScheme.primary else Color.Transparent
                         )
                         .clickable { if (!isDarkTheme) onThemeToggle() },
                     contentAlignment = Alignment.Center,
@@ -1182,14 +1223,14 @@ private fun ThemeSelectorCard(
                             Icons.Outlined.DarkMode,
                             contentDescription = null,
                             modifier = Modifier.size(17.dp),
-                            tint = if (isDarkTheme) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (isDarkTheme) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
                             "Тёмная",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = if (isDarkTheme) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isDarkTheme) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (isDarkTheme) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -1430,7 +1471,10 @@ private fun AuthDialog(
                 enabled = !busy && (isForgot || (acceptedTerms && privacyConsent)),
                 modifier = Modifier.fillMaxWidth().height(52.dp),
                 shape = RoundedCornerShape(12.dp),
-                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFFFF4D8D)),
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
                 onClick = {
                     when {
                         isForgot && !resetCodeSent -> onForgot(email)
@@ -1578,7 +1622,9 @@ fun LeaderboardDialog(
                     Text("Достижения", color = if (showAchievements) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                 }
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = onDismiss, modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp))) { Text("✕") }
+                IconButton(onClick = onDismiss, modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp))) {
+                    Icon(Icons.Filled.Close, contentDescription = "Закрыть")
+                }
             }
             if (showAchievements) {
                 LazyColumn(Modifier.fillMaxSize()) {

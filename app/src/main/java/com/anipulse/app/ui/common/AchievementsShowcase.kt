@@ -352,7 +352,7 @@ fun AchievementsShowcaseCard(
                                 .tvFocusHighlight(RoundedCornerShape(10.dp))
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable { selectedCategory = id },
-                            color = if (active) Color(0xFFFF4D8D) else MaterialTheme.colorScheme.surfaceVariant,
+                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                             shape = RoundedCornerShape(10.dp),
                         ) {
                             Text(
@@ -360,7 +360,7 @@ fun AchievementsShowcaseCard(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = if (active) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }

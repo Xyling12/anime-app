@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -283,11 +284,14 @@ fun TitleScreen(
                         if (d != null) {
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                                 d.score?.takeIf { (it.toDoubleOrNull() ?: 0.0) > 0 }?.let {
-                                    Text("★ $it Shikimori", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
+                                    Text("★ $it Shikimori", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = com.anipulse.app.ui.theme.AniPulseTokens.RatingGold)
                                 }
                                 state.ratingAvg?.let {
-                                    Text("♥ $it AniPulse · ${state.ratingCount} оценок", style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary)
+                                    Text(
+                                        "♥ $it AniPulse · ${state.ratingCount} ${com.anipulse.app.ui.common.pluralRu(state.ratingCount, "оценка", "оценки", "оценок")}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
                                 }
                             }
                             Spacer(Modifier.height(6.dp))
@@ -301,10 +305,16 @@ fun TitleScreen(
                             Spacer(Modifier.height(14.dp))
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                                 Column(Modifier.width(if (wide) 198.dp else 132.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                                    Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(12.dp))) {
-                                        AsyncImage(model = posterRequest, contentDescription = displayTitle,
-                                            modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                                        com.anipulse.app.ui.common.AgeRatingBadge(Modifier.align(Alignment.TopEnd).padding(6.dp), rating = d.rating)
+                                    Surface(
+                                        Modifier.fillMaxWidth().aspectRatio(2f / 3f),
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    ) {
+                                        Box(Modifier.fillMaxSize()) {
+                                            AsyncImage(model = posterRequest, contentDescription = displayTitle,
+                                                modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                                            com.anipulse.app.ui.common.AgeRatingBadge(Modifier.align(Alignment.TopEnd).padding(6.dp), rating = d.rating)
+                                        }
                                     }
                                     if (state.dubs.isNotEmpty()) {
                                         val (episode, position) = viewModel.resumeTarget()
@@ -314,14 +324,14 @@ fun TitleScreen(
                                         Surface(Modifier.fillMaxWidth().tvFocusHighlight(shape).clip(shape).clickable {
                                             viewModel.prepareSession(episode, startOver = false)
                                             onPlay()
-                                        }, color = Color(0xFFF1EAF2), contentColor = Color(0xFF271A28), shape = shape) {
-                                            Row(Modifier.heightIn(min = 50.dp).padding(horizontal = 7.dp, vertical = 6.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                Box(Modifier.size(24.dp).background(Color(0xFFF0CDDD), CircleShape), contentAlignment = Alignment.Center) {
-                                                    Icon(Icons.Filled.PlayArrow, null, Modifier.size(16.dp), tint = Color(0xFF75264C))
+                                        }, color = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary, shape = shape) {
+                                            Row(Modifier.heightIn(min = 50.dp).padding(horizontal = 9.dp, vertical = 6.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                Box(Modifier.size(26.dp).background(MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.16f), CircleShape), contentAlignment = Alignment.Center) {
+                                                    Icon(Icons.Filled.PlayArrow, null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onPrimary)
                                                 }
                                                 Column {
-                                                    Text(if (seconds > 0 || episode > 1) "Продолжить" else "Смотреть", style = MaterialTheme.typography.labelLarge)
+                                                    Text(if (seconds > 0 || episode > 1) "Продолжить" else "Смотреть", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                                                     Text("Серия $episode$seek", style = MaterialTheme.typography.labelSmall)
                                                 }
                                             }
@@ -383,11 +393,11 @@ fun TitleScreen(
                             items(d.genres, key = { it.id }) { g ->
                                 Surface(
                                     modifier = Modifier
-                                        .tvFocusHighlight(RoundedCornerShape(8.dp))
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .tvFocusHighlight(RoundedCornerShape(10.dp))
+                                        .clip(RoundedCornerShape(10.dp))
                                         .clickable { onGenreClick(g.id) },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = Color.Transparent,
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = com.anipulse.app.ui.theme.AniPulseTokens.CardSurface,
                                     border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                 ) {
                                     Text(
@@ -405,9 +415,16 @@ fun TitleScreen(
                         item {
                             // Свёрнутое описание: 4 строки + «Развернуть»/«Свернуть»
                             var expanded by remember { mutableStateOf(false) }
+                            val cleanDesc = remember(desc) {
+                                desc.replace(Regex("\\[\\[([^]]+)]]"), "$1")
+                                    .replace(Regex("\\[[^]]*]"), "")
+                                    .replace(Regex("\\r\\n|\\r"), "\n")
+                                    .replace(Regex("\\n{2,}"), "\n")
+                                    .trim()
+                            }
                             Column(contentWidth.padding(horizontal = 16.dp, vertical = 8.dp)) {
                                 Text(
-                                    desc.replace(Regex("\\[\\[([^]]+)]]"), "$1").replace(Regex("\\[[^]]*]"), ""),
+                                    cleanDesc,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = if (expanded) Int.MAX_VALUE else 4,
@@ -566,10 +583,10 @@ fun TitleScreen(
                                     }
                                 },
                                 textStyle = MaterialTheme.typography.bodyMedium,
-                                shape = RoundedCornerShape(20.dp),
+                                shape = RoundedCornerShape(24.dp),
                                 colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
                                     focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                    unfocusedBorderColor = Color(0xFF343442),
+                                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
                                 ),
                             )
                         }
@@ -643,14 +660,14 @@ fun TitleScreen(
                                         Modifier
                                             .weight(1f)
                                             .height(if (com.anipulse.app.ui.common.rememberIsTv()) 46.dp else 42.dp)
-                                            .tvFocusHighlight(RoundedCornerShape(7.dp), scaleFocused = 1.04f)
-                                            .clip(RoundedCornerShape(7.dp))
+                                            .tvFocusHighlight(RoundedCornerShape(10.dp), scaleFocused = 1.04f)
+                                            .clip(RoundedCornerShape(10.dp))
                                             .background(
                                                 when {
                                                     started || ep == viewModel.resumeTarget().first -> MaterialTheme.colorScheme.primaryContainer
                                                     watched -> Color(0x2266BB6A)
                                                     isDownloaded -> Color(0x220288D1)
-                                                    else -> MaterialTheme.colorScheme.surfaceVariant
+                                                    else -> com.anipulse.app.ui.theme.AniPulseTokens.CardSurface
                                                 }
                                             )
                                             .combinedClickable(
@@ -741,18 +758,20 @@ fun TitleScreen(
                             itemsIndexed(uniqueRelated, key = { _, n -> n.anime!!.id }) { idx, node ->
                                 val a = node.anime ?: return@itemsIndexed
                                 val isCurrent = a.id == currentId
-                                Column(
-                                    Modifier
-                                        .width(118.dp)
-                                        .tvFocusHighlight(RoundedCornerShape(12.dp))
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(
-                                            if (isCurrent) Color(0x33FF4D8D)
-                                            else MaterialTheme.colorScheme.surfaceVariant
-                                        )
-                                        .clickable(enabled = !isCurrent) { onOpenTitle(a.id) }
-                                        .padding(8.dp),
+                                Surface(
+                                    modifier = Modifier
+                                        .width(120.dp)
+                                        .tvFocusHighlight(RoundedCornerShape(14.dp))
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable(enabled = !isCurrent) { onOpenTitle(a.id) },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else com.anipulse.app.ui.theme.AniPulseTokens.CardSurface,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                    ),
                                 ) {
+                                Column(Modifier.padding(8.dp)) {
                                     val ctx = androidx.compose.ui.platform.LocalContext.current
                                     Box(
                                         Modifier
@@ -806,11 +825,12 @@ fun TitleScreen(
                                     if (isCurrent) {
                                         Text(
                                             "Этот тайтл",
-                                            color = Color(0xFFFF4D8D),
+                                            color = MaterialTheme.colorScheme.primary,
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.SemiBold,
                                         )
                                     }
+                                }
                                 }
                             }
                         }
@@ -861,7 +881,7 @@ fun TitleScreen(
                                 )
                                 if (cm.levelTitle.isNotBlank()) {
                                     Text(
-                                        text = if (cm.badge.isNotBlank()) "${cm.badge} ${cm.levelTitle}" else cm.levelTitle,
+                                        text = cm.levelTitle,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier
@@ -884,16 +904,27 @@ fun TitleScreen(
                                 }
                             }
                             if (cm.spoiler && !revealed) {
-                                Text(
-                                    "⚠ Спойлер — нажми, чтобы открыть",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(MaterialTheme.colorScheme.surface)
                                         .clickable { revealed = true }
                                         .padding(horizontal = 10.dp, vertical = 6.dp),
-                                )
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.WarningAmber,
+                                        contentDescription = null,
+                                        tint = Color(0xFFF5C542),
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        "Спойлер — нажми, чтобы открыть",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             } else {
                                 Text(cm.text, style = MaterialTheme.typography.bodyMedium)
                             }
@@ -958,7 +989,14 @@ fun TitleScreen(
                             FilterChip(
                                 selected = commentSpoiler,
                                 onClick = { commentSpoiler = !commentSpoiler },
-                                label = { Text("⚠ Спойлер") },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Rounded.WarningAmber,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                label = { Text("Спойлер") },
                             )
                         }
                     } else {
@@ -1095,15 +1133,17 @@ private fun EpisodeBottomSheet(
                     .fillMaxWidth()
                     .height(50.dp),
                 shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF4D8D)),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
             ) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(22.dp), tint = Color.White)
+                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(22.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(
                     if (progSec > 0) "Продолжить просмотр" else "Смотреть серию",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White,
                 )
             }
 

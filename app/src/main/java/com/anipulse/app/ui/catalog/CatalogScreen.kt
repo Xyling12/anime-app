@@ -101,10 +101,10 @@ fun CatalogScreen(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(56.dp)
+                .height(52.dp)
                 .padding(horizontal = 16.dp),
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(28.dp),
+            color = com.anipulse.app.ui.theme.AniPulseTokens.CardSurface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
             Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
@@ -173,7 +173,7 @@ fun CatalogScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                         anime.score?.takeIf { it != "0.0" }?.let {
-                            Text("★ $it", style = MaterialTheme.typography.labelSmall, color = Color(0xFFFFD54F))
+                            Text("★ $it", style = MaterialTheme.typography.labelSmall, color = com.anipulse.app.ui.theme.AniPulseTokens.RatingGold)
                         }
                     }
                 }
@@ -374,18 +374,21 @@ fun PosterCard(anime: ShikiAnime, onClick: () -> Unit, pulseRating: Double? = nu
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .tvFocusHighlight(RoundedCornerShape(9.dp))
+            .tvFocusHighlight(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(9.dp),
-        color = MaterialTheme.colorScheme.background,
+        shape = RoundedCornerShape(14.dp),
+        color = Color.Transparent,
     ) {
-    Column(Modifier.padding(bottom = 10.dp)) {
-        Box(
-            Modifier
+    Column(Modifier.padding(bottom = 8.dp)) {
+        Surface(
+            modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(0.66f)
-                .clip(RoundedCornerShape(9.dp))
+                .aspectRatio(0.66f),
+            shape = RoundedCornerShape(14.dp),
+            color = com.anipulse.app.ui.theme.AniPulseTokens.CardSurface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
+        Box(Modifier.fillMaxSize()) {
             // Постер с автоподбором из открытых источников (шлюз), под ним — плейсхолдер
             Box(
                 Modifier
@@ -407,15 +410,22 @@ fun PosterCard(anime: ShikiAnime, onClick: () -> Unit, pulseRating: Double? = nu
             val animatedVisibilityScope = com.anipulse.app.ui.LocalAnimatedVisibilityScope.current
             
             val preferFull = com.anipulse.app.ui.common.rememberAdaptiveLayout().widthClass != com.anipulse.app.ui.common.WidthClass.COMPACT
+            var posterUrl by remember(anime.id, preferFull) {
+                mutableStateOf(posterFor(anime.id, anime.image, preferFull))
+            }
             AsyncImage(
                 model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
-                    .data(posterFor(anime.id, anime.image, preferFull))
+                    .data(posterUrl)
                     .memoryCacheKey(if (preferFull) "poster_${anime.id}" else "poster_prev_${anime.id}")
                     .placeholderMemoryCacheKey("poster_prev_${anime.id}")
                     .build(),
                 contentDescription = anime.russian ?: anime.name,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
+                onError = {
+                    val fallback = com.anipulse.app.data.Api.GATEWAY + "poster/${anime.id}"
+                    if (posterUrl != fallback) posterUrl = fallback
+                },
             )
             com.anipulse.app.ui.common.AgeRatingBadge(
                 modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
@@ -423,18 +433,24 @@ fun PosterCard(anime: ShikiAnime, onClick: () -> Unit, pulseRating: Double? = nu
                 showFallback = false,
             )
             anime.score?.takeIf { it != "0.0" }?.let { score ->
-                Text(
-                    text = "★ $score",
+                Surface(
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(6.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xCC000000))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFFFFD54F),
-                )
+                        .align(Alignment.TopStart)
+                        .padding(6.dp),
+                    color = Color(0xD90F1015),
+                    shape = RoundedCornerShape(7.dp),
+                    border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.12f)),
+                ) {
+                    Text(
+                        text = "★ $score",
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFF5C542),
+                    )
+                }
             }
+        }
         }
         Text(
             text = anime.russian?.ifBlank { null } ?: anime.name,

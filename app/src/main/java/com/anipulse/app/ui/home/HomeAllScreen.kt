@@ -112,14 +112,14 @@ fun HomeAllScreen(
                 items(continueItems, key = { it.animeId }) { item ->
                     Surface(
                         Modifier.fillMaxWidth().clickable { onTitleClick(item.animeId) },
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(14.dp),
+                        color = com.anipulse.app.ui.theme.AniPulseTokens.CardSurface,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     ) {
                         Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                             AsyncImage(
                                 Api.GATEWAY + "poster/${item.posterId}", null,
-                                Modifier.width(128.dp).height(76.dp).clip(RoundedCornerShape(11.dp)).background(Color(0xFF24242F)),
+                                Modifier.width(128.dp).height(76.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
                                 contentScale = ContentScale.Crop,
                             )
                             Column(Modifier.padding(start = 12.dp).weight(1f)) {
@@ -128,8 +128,9 @@ fun HomeAllScreen(
                                 Spacer(Modifier.height(8.dp))
                                 LinearProgressIndicator(
                                     progress = { if (item.durationMs > 0) (item.positionMs.toFloat() / item.durationMs).coerceIn(0f, 1f) else 0f },
-                                    modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
-                                    color = Color(0xFFFF4D8D),
+                                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    trackColor = MaterialTheme.colorScheme.outlineVariant,
                                 )
                             }
                         }

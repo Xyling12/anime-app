@@ -247,7 +247,7 @@ fun PlayerScreen(
                 CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
             }
         } else if (state.error != null) {
-            Box(Modifier.fillMaxSize().background(Color(0xDD09090F))) {
+            Box(Modifier.fillMaxSize().background(Color(0xDD0F1015))) {
                 Column(
                     Modifier
                         .align(Alignment.Center)
@@ -296,15 +296,18 @@ fun PlayerScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Button(
                             onClick = viewModel::retry,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF4D8D)),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
                             shape = RoundedCornerShape(10.dp),
-                        ) { Text("Повторить", color = Color.White) }
+                        ) { Text("Повторить", fontWeight = FontWeight.Bold) }
                         TextButton(onClick = onBack) { Text("Назад", color = Color.White) }
                     }
                 }
             }
         } else if (state.finishedSeason) {
-            Box(Modifier.fillMaxSize().background(Color(0xDD09090F))) {
+            Box(Modifier.fillMaxSize().background(Color(0xDD0F1015))) {
                 Column(
                     Modifier
                         .align(Alignment.Center)
@@ -328,9 +331,12 @@ fun PlayerScreen(
                         )
                         Button(
                             onClick = { onOpenTitle(sequel.id) },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF4D8D)),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
                             shape = RoundedCornerShape(12.dp),
-                        ) { Text("Открыть продолжение →", color = Color.White, fontWeight = FontWeight.Bold) }
+                        ) { Text("Открыть продолжение →", fontWeight = FontWeight.Bold) }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         TextButton(onClick = {
@@ -1221,7 +1227,11 @@ private fun NativePlayer(
                             .padding(bottom = 128.dp, end = 16.dp)
                             .tvFocusHighlight(RoundedCornerShape(8.dp))
                             .background(Color(0xCC000000), RoundedCornerShape(8.dp)),
-                    ) { Text("Пропустить опенинг ⏭", color = Color.White) }
+                    ) {
+                        Text("Пропустить опенинг", color = Color.White)
+                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.Filled.SkipNext, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    }
                 }
             }
 
@@ -1242,7 +1252,12 @@ private fun NativePlayer(
                             .padding(bottom = 72.dp, end = 16.dp)
                             .tvFocusHighlight(RoundedCornerShape(8.dp), borderColor = Color.White)
                             .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp)),
-                    ) { Text("Следующая серия ⏭", color = Color.White) }
+                    ) {
+                        val onPrimary = MaterialTheme.colorScheme.onPrimary
+                        Text("Следующая серия", color = onPrimary, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.Filled.SkipNext, contentDescription = null, tint = onPrimary, modifier = Modifier.size(16.dp))
+                    }
                 }
             }
         }
@@ -1280,7 +1295,11 @@ private fun NativePlayer(
                             .padding(bottom = 184.dp, end = 16.dp)
                             .tvFocusHighlight(RoundedCornerShape(8.dp))
                             .background(Color(0xCC000000), RoundedCornerShape(8.dp)),
-                    ) { Text("Пропустить повтор ⏭", color = Color.White) }
+                    ) {
+                        Text("Пропустить повтор", color = Color.White)
+                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.Filled.SkipNext, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    }
                 }
             }
 
@@ -1300,7 +1319,7 @@ private fun NativePlayer(
                     .fillMaxHeight()
                     .fillMaxWidth(0.9f)
                     .widthIn(max = 380.dp)
-                    .background(Color(0xF2101018))
+                    .background(Color(0xF214141C))
                     .imePadding()
                     .padding(12.dp)
                     .pointerInput(Unit) { detectTapGestures { } },
