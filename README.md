@@ -6,7 +6,7 @@
 
 **Аниме-сервис с русской озвучкой: приложение для Android и Android TV, API-шлюз и веб-клиент.**
 
-[![Версия](https://img.shields.io/badge/version-1.1.2-8B5CF6)](CHANGELOG.md)
+[![Версия](https://img.shields.io/badge/version-1.2.0-8B5CF6)](CHANGELOG.md)
 [![Платформа](https://img.shields.io/badge/Android%20%2F%20TV-8.0%2B-3DDC84?logo=android&logoColor=white)](#возможности)
 [![Kotlin](https://img.shields.io/badge/Kotlin-Compose-7F52FF?logo=kotlin&logoColor=white)](#быстрый-старт)
 [![Next.js](https://img.shields.io/badge/Next.js-16-000000?logo=nextdotjs&logoColor=white)](#веб-клиент)
