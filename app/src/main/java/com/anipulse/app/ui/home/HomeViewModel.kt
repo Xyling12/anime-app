@@ -6,7 +6,9 @@ import com.anipulse.app.data.AchievementDto
 import com.anipulse.app.data.AnimeRepository
 import com.anipulse.app.data.AnilibriaUpdate
 import com.anipulse.app.data.LeaderboardEntry
+import com.anipulse.app.data.PublicSupporterDto
 import com.anipulse.app.data.SettingsStore
+import com.anipulse.app.data.SupporterInfoDto
 import com.anipulse.app.data.db.ContinueHidden
 import com.anipulse.app.data.db.ContinueHiddenDao
 import com.anipulse.app.data.db.EpisodeProgress
@@ -42,6 +44,10 @@ data class HomeState(
     val upcoming: List<HomeAiring> = emptyList(),
     val updates: List<AnilibriaUpdate> = emptyList(),
     val leaders: List<LeaderboardEntry> = emptyList(),
+    val supporters: List<PublicSupporterDto> = emptyList(),
+    val meUserId: Long = 0L,
+    val meNick: String? = null,
+    val meSupporter: SupporterInfoDto? = null,
     val achievement: AchievementDto? = null,
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
@@ -186,10 +192,12 @@ class HomeViewModel @Inject constructor(
         }
         val updates = async { runCatching { repo.anilibriaUpdates().take(3) }.getOrDefault(emptyList()) }
         val leaders = async { runCatching { gateway.leaderboard(period = "week").leaderboard.take(3) }.getOrDefault(emptyList()) }
+        val supporters = async { runCatching { gateway.donateConfig().supporters }.getOrDefault(emptyList()) }
         val next = upcoming.await()
         val recent = updates.await()
         val top = leaders.await()
-        _state.update { it.copy(upcoming = next, updates = recent, leaders = top) }
+        val patrons = supporters.await()
+        _state.update { it.copy(upcoming = next, updates = recent, leaders = top, supporters = patrons) }
     }
 
     private var achievementAccount: String? = null
@@ -197,7 +205,9 @@ class HomeViewModel @Inject constructor(
 
     fun refreshAchievement() {
         val token = settings.authToken
-        if (token != achievementAccount) _state.update { it.copy(achievement = null) }
+        if (token != achievementAccount) {
+            _state.update { it.copy(achievement = null, meUserId = 0L, meNick = null, meSupporter = null) }
+        }
         achievementAccount = token
         achievementJob?.cancel()
         if (token == null) return
@@ -207,6 +217,16 @@ class HomeViewModel @Inject constructor(
                 val award = entries.firstOrNull { it.id == "streak_7" && it.unlocked }
                     ?: entries.firstOrNull { it.unlocked } ?: entries.firstOrNull()
                 _state.update { it.copy(achievement = award) }
+            }
+            runCatching { gateway.me("Bearer $token") }.onSuccess { me ->
+                if (settings.authToken != token) return@onSuccess
+                _state.update {
+                    it.copy(
+                        meUserId = me.userId,
+                        meNick = me.nick,
+                        meSupporter = me.supporter,
+                    )
+                }
             }
         }
     }

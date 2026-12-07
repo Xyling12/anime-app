@@ -79,6 +79,7 @@ fun HomeScreen(
     val scope = rememberCoroutineScope()
     val adaptive = rememberAdaptiveLayout()
     val listState = rememberLazyListState()
+    var donateDialogOpen by remember { mutableStateOf(false) }
     LaunchedEffect(viewModel) { viewModel.refreshAchievement() }
     LaunchedEffect(state.featured != null) {
         if (state.featured != null && listState.firstVisibleItemIndex <= 1) {
@@ -272,6 +273,13 @@ fun HomeScreen(
             if (state.forYou.isNotEmpty()) item(key = "forYou") {
                 AnimeRail("Для вас", state.forYou, state.pulseRatings, onTitleClick) { onShowAll(HomeSection.FOR_YOU) }
             }
+            if (state.supporters.isNotEmpty()) item(key = "supporters") {
+                HomeSupportersCard(
+                    supporters = state.supporters,
+                    isSupporter = state.meSupporter?.active == true,
+                    onSupportClick = { donateDialogOpen = true },
+                )
+            }
             if (state.popular.isNotEmpty()) item(key = "popular") {
                 AnimeRail("Популярное у пользователей", state.popular, state.pulseRatings, onTitleClick) { onShowAll(HomeSection.POPULAR) }
             }
@@ -280,6 +288,14 @@ fun HomeScreen(
             }
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
+        if (donateDialogOpen) {
+            com.anipulse.app.ui.common.DonateSupportDialog(
+                userId = state.meUserId,
+                nick = state.meNick,
+                supporter = state.meSupporter,
+                onDismiss = { donateDialogOpen = false },
+            )
+        }
     }
 }
 
@@ -633,8 +649,9 @@ private fun HomeSummaries(
                 )
             } else {
                 for (leader in state.leaders) {
+                    val displayNick = if (leader.supporter?.active == true) "✦ ${leader.nick}" else leader.nick
                     SummaryLine(
-                        leader.nick,
+                        displayNick,
                         "${leader.episodesWatched} сер. · ${leader.watchMinutes / 60} ч",
                         { onRankings(false) },
                         leading = "#${leader.rank}",
@@ -899,5 +916,97 @@ private fun RatingBadge(text: String, color: Color, modifier: Modifier = Modifie
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Bold,
         )
+    }
+}
+
+@Composable
+private fun HomeSupportersCard(
+    supporters: List<com.anipulse.app.data.PublicSupporterDto>,
+    isSupporter: Boolean,
+    onSupportClick: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+        color = AniPulseTokens.CardSurface,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "✦ Хранители AniPulse",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFFBBF24),
+                    )
+                    Text(
+                        text = "Благодаря этим зрителям в плеере нет рекламы",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                OutlinedButton(
+                    onClick = onSupportClick,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp), scaleFocused = 1.02f),
+                ) {
+                    Text(
+                        text = if (isSupporter) "Настроить" else "Поддержать",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(vertical = 2.dp),
+            ) {
+                items(supporters.take(16), key = { it.userId }) { patron ->
+                    val chipShape = CircleShape
+                    Surface(
+                        shape = chipShape,
+                        color = AniPulseTokens.ElevatedSurface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .tvFocusHighlight(chipShape, scaleFocused = 1.03f)
+                            .clip(chipShape)
+                            .clickable(onClick = onSupportClick),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 5.dp, end = 11.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            com.anipulse.app.ui.common.Avatar(
+                                id = patron.avatar,
+                                size = 26.dp,
+                                nick = patron.nick,
+                                rev = patron.avatarRev,
+                                accountId = patron.userId,
+                                supporterFrame = patron.frame,
+                            )
+                            Text(
+                                text = patron.nick,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
