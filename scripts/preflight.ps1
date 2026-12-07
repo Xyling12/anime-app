@@ -5,10 +5,12 @@
 .DESCRIPTION
   Проверяет:
     1. Свободную оперативную и виртуальную (commit) память Windows и тяжёлые фоновые процессы.
-    2. Состояние git, активный core.hooksPath=.githooks и LF-окончания хуков во всех 3 репозиториях.
-    3. Синхронизацию версий между app/build.gradle.kts, server/app-version.json,
+    2. Состояние git (чистота, расхождение с origin), активный core.hooksPath=.githooks и LF-окончания
+       всех хуков, shell-скриптов и systemd-юнитов во всех 3 репозиториях.
+    3. Наличие всех 4 профильных скиллов экосистемы (.agents/skills/*/SKILL.md).
+    4. Синхронизацию версий между app/build.gradle.kts, server/app-version.json,
        server/deploy/app-version.json и anipulse-web/src/lib/app-meta.ts.
-    4. (По флагу -RunTests) Строго последовательный прогон автотестов и проверок:
+    5. (По флагу -RunTests) Строго последовательный прогон автотестов и проверок:
        Gateway (node:test) -> AnimuPuls_TG (pytest) -> Web (eslint + tsc) -> Android (JUnit + stop daemon).
 
 .EXAMPLE
@@ -77,7 +79,11 @@ foreach ($entry in @(
   $headLine = $statusLines[0]
   $dirtyCount = $statusLines.Count - 1
   if ($dirtyCount -eq 0) {
-    Write-Ok "${n}: чисто ($headLine)"
+    if ($headLine -match '\[(ahead|behind)') {
+      Write-Warn "${n}: чисто локально, но ветка расходится с origin ($headLine)"
+    } else {
+      Write-Ok "${n}: чисто ($headLine)"
+    }
   } else {
     Write-Warn "${n}: незакоммиченных путей: $dirtyCount ($headLine)"
   }
@@ -89,16 +95,41 @@ foreach ($entry in @(
   } elseif (-not (Test-Path $hookFile)) {
     Write-Fail "${n}: отсутствует файл $hookFile"
   } else {
-    $bytes = [System.IO.File]::ReadAllBytes($hookFile)
-    if ($bytes -contains 13) {
-      Write-Fail "${n}: .githooks/pre-commit содержит CRLF (\r) — хук упадёт в sh"
+    $lfTargets = @($hookFile)
+    if ($n -eq "anime-app") {
+      $lfTargets += @(Get-ChildItem -Path (Join-Path $p "server\deploy") -Include "*.sh","*.conf" -Recurse -File -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+    } elseif ($n -eq "AnimuPuls_TG") {
+      $lfTargets += @(Get-ChildItem -Path (Join-Path $p "deploy") -Include "*.sh","*.service","*.timer" -Recurse -File -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+    }
+    $crlfFiles = @()
+    foreach ($f in $lfTargets) {
+      if ([System.IO.File]::ReadAllBytes($f) -contains 13) {
+        $crlfFiles += ($f.Substring($p.Length + 1))
+      }
+    }
+    if ($crlfFiles.Count -gt 0) {
+      Write-Fail "${n}: обнаружены CRLF (\r) в Linux-файлах: $($crlfFiles -join ', ')"
     } else {
-      Write-Ok "${n}: core.hooksPath=.githooks (LF проверен)"
+      Write-Ok "${n}: core.hooksPath=.githooks и LF проверены ($($lfTargets.Count) ф.)"
     }
   }
 }
 
-Write-Host "`n=== 3. Синхронизация версий релиза ===" -ForegroundColor Cyan
+Write-Host "`n=== 3. Профильные скиллы экосистемы ===" -ForegroundColor Cyan
+$skillPaths = @(
+  (Join-Path $WebRepo ".agents\skills\anipulse-parity\SKILL.md"),
+  (Join-Path $AppRepo ".agents\skills\anipulse-qa-devices\SKILL.md"),
+  (Join-Path $AppRepo ".agents\skills\anipulse-release-deploy\SKILL.md"),
+  (Join-Path $TgRepo  ".agents\skills\anipulse-tg-ops\SKILL.md")
+)
+$missingSkills = @($skillPaths | Where-Object { -not (Test-Path $_) })
+if ($missingSkills.Count -gt 0) {
+  Write-Fail "Отсутствуют скиллы: $($missingSkills -join ', ')"
+} else {
+  Write-Ok "Все 4 профильных скилла экосистемы на месте"
+}
+
+Write-Host "`n=== 4. Синхронизация версий релиза ===" -ForegroundColor Cyan
 $gradlePath  = Join-Path $AppRepo "app\build.gradle.kts"
 $srvVerPath  = Join-Path $AppRepo "server\app-version.json"
 $depVerPath  = Join-Path $AppRepo "server\deploy\app-version.json"
@@ -129,7 +160,7 @@ if (
 }
 
 if ($RunTests) {
-  Write-Host "`n=== 4. Последовательный прогон проверок (-RunTests) ===" -ForegroundColor Cyan
+  Write-Host "`n=== 5. Последовательный прогон проверок (-RunTests) ===" -ForegroundColor Cyan
 
   # 4.1 API-шлюз (Node.js)
   Push-Location $AppRepo

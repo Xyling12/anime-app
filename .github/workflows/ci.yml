@@ -3,8 +3,22 @@ name: CI
 on:
   push:
     branches: [main, master, dev]
+    paths-ignore:
+      - "AGENTS.md"
+      - "CLAUDE.md"
+      - "README.md"
+      - "CHANGELOG.md"
+      - "docs/**"
+      - ".agents/**"
   pull_request:
     branches: [main, master, dev]
+    paths-ignore:
+      - "AGENTS.md"
+      - "CLAUDE.md"
+      - "README.md"
+      - "CHANGELOG.md"
+      - "docs/**"
+      - ".agents/**"
 
 permissions:
   contents: read
@@ -30,6 +44,27 @@ jobs:
           for f in server/*.js; do
             node --check "$f"
           done
+
+      - name: Validate Linux scripts, LF endings & version manifest sync
+        run: |
+          bash -n server/deploy/check-deploy-drift.sh
+          bash -n .githooks/pre-commit
+          if grep -Pq '\r$' server/deploy/check-deploy-drift.sh server/deploy/*.conf .githooks/pre-commit; then
+            echo "Обнаружены CRLF окончания в Linux-файлах (server/deploy/ или .githooks/)"
+            exit 1
+          fi
+          node -e '
+            const fs = require("fs");
+            const gradle = fs.readFileSync("app/build.gradle.kts", "utf8");
+            const code = Number((gradle.match(/versionCode\s*=\s*(\d+)/) || [])[1]);
+            const name = (gradle.match(/versionName\s*=\s*"([^"]+)"/) || [])[1];
+            for (const p of ["server/app-version.json", "server/deploy/app-version.json"]) {
+              const j = JSON.parse(fs.readFileSync(p, "utf8"));
+              if (Number(j.versionCode) !== code || j.versionName !== name) {
+                throw new Error(`Рассинхрон версий в ${p}: ${j.versionName}(${j.versionCode}) != ${name}(${code})`);
+              }
+            }
+          '
 
       - name: Run gateway unit & security tests
         run: node --test "server/tests/*.test.js"

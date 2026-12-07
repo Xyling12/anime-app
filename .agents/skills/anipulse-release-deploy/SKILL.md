@@ -2,9 +2,9 @@
 name: anipulse-release-deploy
 description: >-
   Use this skill when bumping AniPulse versions, building signed Direct or
-  RuStore release APKs, deploying server/gateway.js, Caddyfile, or anipulse-web
-  to production, checking deploy drift, or drafting No-Slop DTF devlogs and
-  4PDA topic updates.
+  RuStore release APKs, deploying server/gateway.js, Caddyfile, anipulse-web, or
+  AnimuPuls_TG to production, checking deploy drift, or drafting No-Slop release
+  updates for 4PDA, Telegram, RuStore, and Yandex TV.
 ---
 
 # AniPulse Release, Deployment & Communications Runbook
@@ -51,8 +51,11 @@ Never edit files directly on the production server — commit to Git first, then
    - Server runs Node 20+ behind Caddy on `127.0.0.1:8090` (`systemd` unit `anipulse-gateway`).
    - Always backup `/opt/anipulse/gateway.js`, validate syntax on a `.js`-suffixed temp copy (`node --check /tmp/gateway-check.js`), restart `anipulse-gateway`, verify HTTP `200` on `/alapi/shikimori/api/genres`, and run `./server/deploy/check-deploy-drift.sh`.
 2. **Web (`anipulse-web`)**:
-   - Pushing `master` to `origin` runs GitHub Actions `Build and Push Docker Image` (`pnpm run check` + BuildKit GHA cache -> GHCR) and triggers `Deploy to production` (`/usr/local/sbin/app-deploy` + `scripts/check-site.mjs` + `scripts/ping-indexnow.mjs`).
+   - Pushing runtime changes on `master` to `origin` runs GitHub Actions `Build and Push Docker Image` (`pnpm run check` + BuildKit GHA cache -> GHCR; pure markdown/skill commits are skipped via `paths-ignore`) and triggers `Deploy to production` (`/usr/local/sbin/app-deploy` + `scripts/check-site.mjs` + `scripts/ping-indexnow.mjs`).
    - Manual live verification anytime: `npm run check:site` in `e:\project\project\anipulse-web`.
+3. **Community & Shorts Bot (`AnimuPuls_TG`)**:
+   - On the dedicated bot VPS, `/opt/anipulse/AnimuPuls_TG` is a plain directory owned by `anipulse:anipulse` (venv at `/opt/anipulse/AnimuPuls_TG/venv`, secrets at `/etc/anipulse/secrets/` `0600`).
+   - Roll out committed changes via `scp` -> `chown anipulse:anipulse` -> `/opt/anipulse/AnimuPuls_TG/venv/bin/python -m py_compile ...` -> `systemctl restart anipulse-bot.service` (verify `anipulse-shorts.timer`, `anipulse-moment.timer`, `anipulse-vk-post.timer` remain active; never print secrets or server IPs).
 
 ## 4. Release Distribution & Communications (Strict No-Slop)
 

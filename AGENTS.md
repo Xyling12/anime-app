@@ -18,10 +18,11 @@ See [`CLAUDE.md`](CLAUDE.md) and [`docs/ANDROID_SECURITY.md`](docs/ANDROID_SECUR
 - Store operational secrets only outside project directories under `~/.secrets/` (e.g., `~/.secrets/anipulse/keystore.properties`).
 - Inspect `git diff --cached` and run `.githooks/pre-commit` before committing.
 
-## Cross-platform parity (Android / Android TV <-> Web)
+## Cross-platform parity & Ad-Free monetization (Android / Android TV <-> Web)
 
 - AniPulse is a unified product across Android / Android TV (`e:\project\project\anime-app`) and Web (`e:\project\project\anipulse-web`).
-- Implement user-facing features, filters, player settings, profile controls, avatars/badges, and legal links symmetrically across both codebases (except platform-native capabilities like offline downloads, PiP, home widgets, or TV D-pad focus).
+- **Strict Ad-Free & Voluntary Patronage**: Never integrate third-party video pre-rolls/mid-rolls, banner networks, popunders, or paywalls blocking core anime viewing/quality. Monetization relies exclusively on voluntary donations, transparent server funding goals, and cosmetic/community supporter perks (while strictly complying with RuStore and Yandex TV store policies in `rustoreRelease`).
+- Implement user-facing features, filters, player settings, profile controls, supporter badges/frames, avatars/badges, and legal links symmetrically across both codebases (except platform-native capabilities like offline downloads, PiP, home widgets, or TV D-pad focus / TV QR-code donation sheet).
 - Keep section names (`Главная`, `Каталог`, `Эфир`, `Моё`, `Профиль`), filter labels, and rating badges consistent across platforms.
 
 ## Build & QA conventions
@@ -38,7 +39,7 @@ See [`CLAUDE.md`](CLAUDE.md) and [`docs/ANDROID_SECURITY.md`](docs/ANDROID_SECUR
 - Read on-demand workspace skills before multi-step work:
   - `anipulse-parity` (`../anipulse-web/.agents/skills/anipulse-parity/SKILL.md`) — cross-platform UI/API parity map & Obsidian Cinema tokens.
   - `anipulse-qa-devices` (`.agents/skills/anipulse-qa-devices/SKILL.md`) — Windows memory discipline, BlueStacks phone/tablet & physical Android TV QA.
-  - `anipulse-release-deploy` (`.agents/skills/anipulse-release-deploy/SKILL.md`) — version bump, RuStore/OTA release, gateway/web rollout & DTF/4PDA drafts.
+  - `anipulse-release-deploy` (`.agents/skills/anipulse-release-deploy/SKILL.md`) — version bump, RuStore/OTA release, gateway/web/bot rollout & 4PDA/Telegram/RuStore/Яндекс ТВ releases.
   - `anipulse-tg-ops` (`../AnimuPuls_TG/.agents/skills/anipulse-tg-ops/SKILL.md`) — Telegram forum bot, VK autopost & Shorts automation.
 
 ## Response language & release communications

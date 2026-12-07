@@ -1,5 +1,7 @@
 # Shell scripts, git hooks and server configs must always keep LF line endings
 *.sh text eol=lf
 .githooks/* text eol=lf
-Caddyfile text eol=lf
+*Caddyfile* text eol=lf
 *.service text eol=lf
+server/deploy/*.conf text eol=lf
+server/deploy/*.local text eol=lf
