@@ -10,7 +10,7 @@
 |---|---|---|---|---|---|
 | [`anime-app`](../README.md) | Приложение Android / Планшеты / Android TV (`app/`) + API-шлюз `/alapi/*` (`server/`) | `main` | `node --test "server/tests/*.test.js"` (76 тестов), `./gradlew testDirectDebugUnitTest` | `ci.yml`, `security.yml` (Gitleaks, Semgrep Kotlin/Android, Trivy) | `anipulse-qa-devices`, `anipulse-release-deploy` |
 | `../anipulse-web` | Боевой сайт `https://anipulsetv.ru` (Next.js 16.4, React 19, Tailwind CSS 4, `hls.js`) | `master` | `npm run check` (`eslint --max-warnings=0 && tsc --noEmit`), `npm run build`, `npm run check:site` | `ci.yml`, `docker-publish.yml` (BuildKit GHA cache), `deploy.yml`, `security.yml` | `anipulse-parity` |
-| `../AnimuPuls_TG` | Telegram Forum-бот, VK-автопостинг и генератор YouTube Shorts / VK Клипов / TikTok | `main` | `.\.venv\Scripts\python.exe -m pytest tests -m "not network" -q` (381 тест) | `ci.yml` (Python 3.12/3.13 + LF/bash check), `security.yml` (Gitleaks, Semgrep Python, Trivy) | `anipulse-tg-ops` |
+| `../AnimuPuls_TG` | Telegram Forum-бот, VK-автопостинг и генератор YouTube Shorts / VK Клипов / TikTok | `main` | `.\.venv\Scripts\python.exe -m pytest tests -m "not network" -q` (386 тестов) | `ci.yml` (Python 3.12/3.13 + LF/bash check), `security.yml` (Gitleaks, Semgrep Python, Trivy) | `anipulse-tg-ops` |
 
 ### Предполётная проверка экосистемы (`preflight.ps1`)
 
@@ -73,4 +73,7 @@ powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\pr
 ### Этап 4. Развитие комьюнити и видеоконвейера (`AnimuPuls_TG`)
 - [x] **Кросс-платформенные переходы `Сайт/Приложение <-> Telegram`**: inline-карточки и уведомления ведут на прямые страницы `https://anipulsetv.ru/anime/{id}`.
 - [x] **Подписки и команды в боте**: реализованы `/sub`, `/unsub`, `/subs` с рассылкой личных уведомлений при выходе серий (`shikimori_releases`) и inline-режим `@bot <название>` (`bot/handlers/inline.py`, `subscriptions.py`, `tests/test_inline_and_subscriptions.py`).
-- [ ] **Масштабирование конвейера Shorts / VK Клипов / TikTok (`shorts/`)**: расширение шаблонов коротких моментов (15–22 с) и мониторинг метрик удержания.
+- [x] **Очистка YouTube-канала и перевод OAuth в Production (`AniPulseTvRu`, `@anipulsetvru`)**: удалены старые игровые стримы (остались `20` публичных Shorts, `287` подписчиков), скрыты 2 ролика с глобальным блоком Content ID, GCP-проект `anipulse-shorts` переведён в **In production**, обновлённый токен синхронизирован на бот-VPS в `/etc/anipulse/secrets/youtube-token.json`.
+- [x] **Апгрейд удержания и защиты Shorts (`shorts/moment.py`, `shorts/trailer.py`, `shorts/uploader.py`)**: моменты `12–20 с` с хук-заголовком в кадре, русскими `.ass`-субтитрами через Gemini Flash, бесшовным циклом без endcard/fade-in и интригой в описании (название — в первом комментарии), отбор топ-трейлеров по рейтингу Shikimori, автоскрытие при Content ID-блоках, график 2 Shorts/день (`10:00 UTC` трейлер + `15:00 UTC` момент). Первый ролик нового формата (`vXk_jyFbM8I`) успешно опубликован в YouTube, VK и TikTok.
+- [ ] **Оценка метрик удержания Shorts**: через 5–7 дней (10–14 роликов нового формата) сравнить досмотры и переходы с канала в YouTube Studio.
+- [ ] **Точный трекинг конверсий (опционально)**: добавить UTM `?utm_source=youtube&utm_medium=profile` в ссылку сайта и отдельную invite-ссылку Telegram в профиле `AniPulseTvRu`.
