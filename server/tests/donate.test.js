@@ -244,7 +244,7 @@ test('YooMoney webhook grants supporter status, syncs across endpoints and stays
   assert.equal(cfg.json.showMonthlyCount, false);
   assert.equal(cfg.json.supporters.some(s => s.nick === 'SupporterFan' && s.frame === 'sakura'), true);
 
-  // 7. Админ может выдать и отозвать статус вручную (напр. после перевода в CloudTips)
+  // 7. Админ может выдать и отозвать статус вручную (напр. при переводе без метки)
   const adminGrant = await api('/alapi/admin/supporter', 'POST', { nick: 'SupporterFan', days: 30 }, tokenAdmin);
   assert.equal(adminGrant.status, 200);
   assert.ok(adminGrant.json.supporter.until > firstUntil);

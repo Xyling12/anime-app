@@ -115,7 +115,6 @@ data class PublicSupporterDto(
 @Serializable
 data class DonateConfigResponse(
     val yoomoneyReceiver: String = "4100119648189567",
-    val cloudtipsUrl: String = "https://pay.cloudtips.ru/p/0a4d08a7",
     val boostyUrl: String = "",
     val monthlySupporters: Int = 0,
     val showMonthlyCount: Boolean = false,

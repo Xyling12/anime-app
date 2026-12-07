@@ -57,9 +57,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Ссылка на страницу поддержки на сайте и запасной CloudTips (СБП). */
+/** Ссылка на страницу поддержки на сайте и реквизит ЮMoney. */
 const val SUPPORT_PAGE_URL = "https://anipulsetv.ru/support"
-const val DONATE_URL = "https://pay.cloudtips.ru/p/0a4d08a7"
+const val DONATE_URL = SUPPORT_PAGE_URL
 const val YOOMONEY_RECEIVER = "4100119648189567"
 
 private val PRESET_AMOUNTS = listOf(100, 250, 500, 1000)
@@ -265,7 +265,7 @@ fun DonateSupportCard(
                         val fmt = SimpleDateFormat("d MMMM yyyy", Locale("ru"))
                         "Активен до ${fmt.format(Date(supporter.until))}"
                     } else {
-                        "ЮMoney (карты РФ) · СБП"
+                        "ЮMoney · карты РФ и кошелёк"
                     }
                     Text(
                         text = subtitle,
@@ -326,7 +326,7 @@ fun DonateSupportCard(
 /**
  * Диалог поддержки:
  * — на Android TV показывает сканируемый QR-код для быстрой оплаты с телефона;
- * — на телефоне/планшете открывает ЮMoney с привязкой аккаунта (`label=ap_<userId>`) или CloudTips (СБП);
+ * — на телефоне/планшете открывает ЮMoney с привязкой аккаунта (`label=ap_<userId>`);
  * — активным «Хранителям» даёт сразу переключить рамку аватара (синхронизируется с сайтом).
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -345,7 +345,8 @@ fun DonateSupportDialog(
     val isSupporter = supporter?.active == true
     var amount by remember { mutableIntStateOf(250) }
     val days = supporterDaysForAmount(amount)
-    val yooMoneyUrl = remember(amount, userId) { buildYooMoneyQuickpayUrl(amount, userId) }
+    val yooMoneyUrl = remember(amount, userId) { buildYooMoneyQuickpayUrl(amount, userId, paymentType = "AC") }
+    val yooMoneyWalletUrl = remember(amount, userId) { buildYooMoneyQuickpayUrl(amount, userId, paymentType = "PC") }
     val qrTarget = remember(amount, userId) { buildTvSupportQrUrl(amount, userId) }
 
     Dialog(onDismissRequest = onDismiss) {
@@ -445,11 +446,11 @@ fun DonateSupportDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         OutlinedButton(
-                            onClick = { openExternalUrl(context, DONATE_URL) },
+                            onClick = { openExternalUrl(context, yooMoneyWalletUrl) },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(12.dp),
                         ) {
-                            Text("СБП (CloudTips)", maxLines = 1)
+                            Text("Кошелёк ЮMoney", maxLines = 1)
                         }
                         OutlinedButton(
                             onClick = { openExternalUrl(context, SUPPORT_PAGE_URL) },

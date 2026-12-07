@@ -387,7 +387,7 @@ test('legal HTML escaping, /for-right-holders 308 redirect, and assetlinks cache
   const terms = await reqJson('/terms');
   assert.equal(terms.status, 200);
   assert.match(terms.text, /Android TV/);
-  assert.match(terms.text, /CloudTips/);
+  assert.match(terms.text, /ЮMoney/);
 
   const redir = await reqJson('/for-right-holders');
   assert.equal(redir.status, 308);
