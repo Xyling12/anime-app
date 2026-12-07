@@ -552,6 +552,8 @@ private fun NativePlayer(
     var loadedEpisode by remember { mutableIntStateOf(state.episode) }
     var loadedStreamKey by remember { mutableStateOf<String?>(null) }
     var isScrubbing by remember { mutableStateOf(false) }
+    var milestonePromptCount by remember { mutableIntStateOf(0) }
+    var milestoneDonateDialogOpen by remember { mutableStateOf(false) }
 
     DisposableEffect(exo, lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -716,11 +718,26 @@ private fun NativePlayer(
                 if (playbackState == Player.STATE_ENDED) {
                     val finishedEp = loadedEpisode
                     viewModel.markWatched(exo.currentPosition, exo.duration.coerceAtLeast(0), finishedEp)
+                    val watchedCount = com.anipulse.app.data.PlayerUiPrefs.recordCompletedEpisode(
+                        context = context,
+                        animeId = currentState.animeId,
+                        episode = finishedEp,
+                    )
                     runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(context) }
                     if (sleepAtEpisodeEnd) {
                         sleepAtEpisodeEnd = false
                         exo.pause()
                         Toast.makeText(context, "Таймер сна: серия завершена", Toast.LENGTH_SHORT).show()
+                    } else if (
+                        viewModel.hasNext() &&
+                        com.anipulse.app.data.PlayerUiPrefs.shouldShowMilestoneDonate(
+                            context = context,
+                            isSupporter = currentState.supporter?.active == true,
+                            watchedCount = watchedCount,
+                        )
+                    ) {
+                        exo.pause()
+                        milestonePromptCount = watchedCount
                     } else if (currentState.autoNextEpisode && viewModel.hasNext()) {
                         loadedStreamKey = null
                         viewModel.nextEpisode()
@@ -1415,8 +1432,24 @@ private fun NativePlayer(
                     TextButton(
                         onClick = {
                             viewModel.markWatched(positionMs, durationMs, loadedEpisode)
-                            loadedStreamKey = null
-                            viewModel.nextEpisode()
+                            val watchedCount = com.anipulse.app.data.PlayerUiPrefs.recordCompletedEpisode(
+                                context = context,
+                                animeId = state.animeId,
+                                episode = loadedEpisode,
+                            )
+                            if (
+                                com.anipulse.app.data.PlayerUiPrefs.shouldShowMilestoneDonate(
+                                    context = context,
+                                    isSupporter = state.supporter?.active == true,
+                                    watchedCount = watchedCount,
+                                )
+                            ) {
+                                exo.pause()
+                                milestonePromptCount = watchedCount
+                            } else {
+                                loadedStreamKey = null
+                                viewModel.nextEpisode()
+                            }
                         },
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
@@ -1774,6 +1807,36 @@ private fun NativePlayer(
                     )
                 }
             }
+        }
+
+        // Однократное окно благодарности после 5 серий без рекламы (не чаще раза в 45 дней)
+        if (milestonePromptCount > 0) {
+            com.anipulse.app.ui.common.DonateMilestoneDialog(
+                watchedCount = milestonePromptCount,
+                nextEpisode = if (viewModel.hasNext()) state.episode + 1 else null,
+                isTv = isTv,
+                onSupport = {
+                    com.anipulse.app.data.PlayerUiPrefs.dismissMilestoneDonate(context)
+                    milestonePromptCount = 0
+                    milestoneDonateDialogOpen = true
+                },
+                onContinue = {
+                    com.anipulse.app.data.PlayerUiPrefs.dismissMilestoneDonate(context)
+                    milestonePromptCount = 0
+                    if (viewModel.hasNext()) {
+                        loadedStreamKey = null
+                        viewModel.nextEpisode()
+                    }
+                },
+            )
+        }
+        if (milestoneDonateDialogOpen) {
+            com.anipulse.app.ui.common.DonateSupportDialog(
+                userId = state.userId,
+                nick = state.nick,
+                supporter = state.supporter,
+                onDismiss = { milestoneDonateDialogOpen = false },
+            )
         }
     }
 }

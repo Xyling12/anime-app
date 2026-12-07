@@ -22,6 +22,7 @@ import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 data class PlayerUiState(
+    val animeId: Long = 0L,
     val title: String = "",
     val episode: Int = 1,
     val totalEpisodes: Int = 0,
@@ -75,6 +76,7 @@ class PlayerViewModel @Inject constructor(
 
     private val _state = MutableStateFlow(
         PlayerUiState(
+            animeId = animeId,
             title = session.title.ifBlank { savedStateHandle.get<String>("title").orEmpty() },
             episode = initialEpisode,
             totalEpisodes = session.totalEpisodes.takeIf { it > 0 } ?: (savedStateHandle.get<Int>("totalEpisodes") ?: 0),

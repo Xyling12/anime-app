@@ -10,6 +10,12 @@ object PlayerUiPrefs {
     private const val PREFS_NAME = "anipulse_player_ui"
     private const val KEY_ANIME4K = "anime4k_enabled"
     private const val KEY_END_DONATE_DISMISSED_UNTIL = "end_donate_dismissed_until"
+    private const val KEY_MILESTONE_DISMISSED_UNTIL = "milestone_donate_dismissed_until"
+    private const val KEY_WATCHED_EP_KEYS = "milestone_watched_ep_keys"
+    private const val MAX_TRACKED_KEYS = 50
+
+    const val MILESTONE_EPISODES_THRESHOLD = 5
+    const val MILESTONE_COOLDOWN_DAYS = 45
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -27,5 +33,52 @@ object PlayerUiPrefs {
     fun dismissEndDonate(context: Context, days: Int = 14) {
         val until = System.currentTimeMillis() + days.coerceAtLeast(1) * 24L * 3600_000L
         prefs(context).edit().putLong(KEY_END_DONATE_DISMISSED_UNTIL, until).apply()
+    }
+
+    /**
+     * Записывает уникально досмотренную серию (тайтл + номер) для однократного
+     * окна благодарности после 5 серий без рекламы. Возвращает накопленное число.
+     */
+    fun recordCompletedEpisode(context: Context, animeId: Long, episode: Int): Int {
+        if (animeId <= 0L || episode <= 0) return 0
+        val key = "$animeId:$episode"
+        val sp = prefs(context)
+        val raw = sp.getString(KEY_WATCHED_EP_KEYS, "").orEmpty()
+        val list = raw.split(',').filter { it.isNotBlank() }.toMutableList()
+        if (!list.contains(key)) {
+            list.add(key)
+            val trimmed = if (list.size > MAX_TRACKED_KEYS) list.takeLast(MAX_TRACKED_KEYS) else list
+            sp.edit().putString(KEY_WATCHED_EP_KEYS, trimmed.joinToString(",")).apply()
+            return trimmed.size
+        }
+        return list.size
+    }
+
+    fun shouldShowMilestoneDonate(
+        context: Context,
+        isSupporter: Boolean,
+        watchedCount: Int,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        if (isSupporter || watchedCount < MILESTONE_EPISODES_THRESHOLD) return false
+        return prefs(context).getLong(KEY_MILESTONE_DISMISSED_UNTIL, 0L) <= nowMs
+    }
+
+    fun dismissMilestoneDonate(context: Context, days: Int = MILESTONE_COOLDOWN_DAYS) {
+        val until = System.currentTimeMillis() + days.coerceAtLeast(1) * 24L * 3600_000L
+        prefs(context).edit().putLong(KEY_MILESTONE_DISMISSED_UNTIL, until).apply()
+    }
+
+    /** Склонение для заголовка «5 серий без единой рекламы». */
+    fun formatMilestoneEpisodes(count: Int): String {
+        val n = count.coerceAtLeast(MILESTONE_EPISODES_THRESHOLD)
+        val mod100 = n % 100
+        val mod10 = n % 10
+        return when {
+            mod100 in 11..14 -> "$n серий"
+            mod10 == 1 -> "$n серия"
+            mod10 in 2..4 -> "$n серии"
+            else -> "$n серий"
+        }
     }
 }

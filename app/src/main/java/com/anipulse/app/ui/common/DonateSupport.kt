@@ -37,6 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +46,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -502,6 +505,120 @@ fun DonateSupportDialog(
                         Text(msg, style = MaterialTheme.typography.labelSmall, color = Color(0xFF10B981))
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Однократное спокойное окно благодарности после 5 реально просмотренных серий без рекламы.
+ * Не показывается на первом входе, не чаще раза в 45 дней, никогда не показывается «Хранителям».
+ * На Android TV фокус D-pad сразу на «Смотреть дальше», чтобы не мешать продолжить просмотр.
+ */
+@Composable
+fun DonateMilestoneDialog(
+    watchedCount: Int,
+    nextEpisode: Int? = null,
+    isTv: Boolean = rememberIsTv(),
+    onSupport: () -> Unit,
+    onContinue: () -> Unit,
+) {
+    val continueFocus = remember { FocusRequester() }
+    LaunchedEffect(isTv) {
+        if (isTv) {
+            runCatching { continueFocus.requestFocus() }
+        }
+    }
+
+    Dialog(onDismissRequest = onContinue) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = Color(0xFF12121D),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xFFFF4D8D).copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, Color(0xFFFF4D8D).copy(alpha = 0.42f)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.Favorite,
+                            contentDescription = null,
+                            tint = Color(0xFFFF7CA3),
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = "Без рекламы и платных подписок",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFFF7CA3),
+                        )
+                    }
+                }
+
+                Text(
+                    text = "${com.anipulse.app.data.PlayerUiPrefs.formatMilestoneEpisodes(watchedCount)} без единой рекламы",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                )
+
+                Text(
+                    text = "AniPulse не вставляет казино в плеер и не закрывает 1080p подпиской — серверы оплачивает комьюнити. Если сервис выручает, можно поддержать проект или просто смотреть дальше.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.78f),
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = onSupport,
+                        modifier = Modifier
+                            .weight(1f)
+                            .tvFocusHighlight(RoundedCornerShape(12.dp), borderColor = Color.White),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(vertical = 11.dp),
+                    ) {
+                        Icon(Icons.Filled.Favorite, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Поддержать", fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onContinue,
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(continueFocus)
+                            .tvFocusHighlight(RoundedCornerShape(12.dp), borderColor = Color.White),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(vertical = 11.dp),
+                    ) {
+                        Text(
+                            text = if (nextEpisode != null) "Серия $nextEpisode" else "Смотреть дальше",
+                            color = Color.White,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Окно показывается один раз и не будет беспокоить следующие 45 дней.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.48f),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }

@@ -1,0 +1,19 @@
+package com.anipulse.app.data
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class PlayerUiPrefsTest {
+
+    @Test
+    fun formatMilestoneEpisodes_declinesRussianNounsCorrectly() {
+        assertEquals("5 серий", PlayerUiPrefs.formatMilestoneEpisodes(1))
+        assertEquals("5 серий", PlayerUiPrefs.formatMilestoneEpisodes(5))
+        assertEquals("11 серий", PlayerUiPrefs.formatMilestoneEpisodes(11))
+        assertEquals("14 серий", PlayerUiPrefs.formatMilestoneEpisodes(14))
+        assertEquals("21 серия", PlayerUiPrefs.formatMilestoneEpisodes(21))
+        assertEquals("22 серии", PlayerUiPrefs.formatMilestoneEpisodes(22))
+        assertEquals("24 серии", PlayerUiPrefs.formatMilestoneEpisodes(24))
+        assertEquals("25 серий", PlayerUiPrefs.formatMilestoneEpisodes(25))
+    }
+}
