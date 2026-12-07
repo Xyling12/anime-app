@@ -1,0 +1,198 @@
+// Добровольная поддержка AniPulse: проверка HTTP-уведомлений ЮMoney (SHA-1),
+// расчёт срока статуса «Хранитель», косметические рамки и публичный список меценатов.
+
+const crypto = require('crypto');
+
+const DAY_MS = 24 * 3600 * 1000;
+const SUPPORTER_FRAMES = ['none', 'sakura', 'kitsune', 'neon'];
+const DEFAULT_FRAME = 'kitsune';
+const MIN_SUPPORTER_RUB = 50;
+const MONTHLY_COUNT_THRESHOLD = 5;
+
+function normalizeSupporterFrame(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  return SUPPORTER_FRAMES.includes(s) ? s : null;
+}
+
+/**
+ * Извлекает ID аккаунта AniPulse из метки перевода ЮMoney (`ap_<userId>` или `ap_<userId>_<nonce>`).
+ */
+function parseDonateLabel(label) {
+  const m = String(label || '').trim().match(/^ap_(\d{1,12})(?:_[a-zA-Z0-9_-]{1,32})?$/);
+  if (!m) return null;
+  const id = Number(m[1]);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+/**
+ * Срок действия статуса «Хранитель» в днях по сумме доната в рублях:
+ * от 50 ₽ — минимум 30 дней; 100 ₽ = 30 дней, 250 ₽ = 75 дней, 500 ₽ = 150 дней,
+ * 1200 ₽ и выше = 365 дней. Сумма меньше 50 ₽ статус не продлевает (возвращает 0).
+ */
+function supporterDaysForAmount(amountRub) {
+  const amount = Number(amountRub);
+  if (!Number.isFinite(amount) || amount < MIN_SUPPORTER_RUB) return 0;
+  return Math.max(30, Math.min(365, Math.round((amount / 100) * 30)));
+}
+
+/**
+ * Проверяет подпись HTTP-уведомления ЮMoney по официальной формуле SHA-1:
+ * notification_type&operation_id&amount&currency&datetime&sender&codepro&notification_secret&label
+ */
+function verifyYooMoneyNotification(params, secret) {
+  if (!secret || typeof secret !== 'string' || !secret.trim()) {
+    return { ok: false, reason: 'secret_not_configured' };
+  }
+  if (!params || typeof params !== 'object') {
+    return { ok: false, reason: 'empty_params' };
+  }
+  const provided = String(params.sha1_hash || '').trim().toLowerCase();
+  if (!/^[a-f0-9]{40}$/.test(provided)) {
+    return { ok: false, reason: 'bad_hash_format' };
+  }
+  const fields = [
+    params.notification_type ?? '',
+    params.operation_id ?? '',
+    params.amount ?? '',
+    params.currency ?? '',
+    params.datetime ?? '',
+    params.sender ?? '',
+    params.codepro ?? '',
+    secret.trim(),
+    params.label ?? '',
+  ];
+  const expected = crypto
+    .createHash('sha1')
+    .update(fields.join('&'), 'utf8')
+    .digest('hex');
+
+  const a = Buffer.from(provided, 'hex');
+  const b = Buffer.from(expected, 'hex');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return { ok: false, reason: 'hash_mismatch' };
+  }
+  if (String(params.codepro || '').toLowerCase() === 'true') {
+    return { ok: false, reason: 'codepro_protected' };
+  }
+  if (String(params.unaccepted || '').toLowerCase() === 'true') {
+    return { ok: false, reason: 'unaccepted' };
+  }
+  const isTest = String(params.test_notification || '').toLowerCase() === 'true';
+  if (!isTest && String(params.currency || '') !== '643') {
+    return { ok: false, reason: 'unsupported_currency' };
+  }
+  return {
+    ok: true,
+    isTest,
+    operationId: String(params.operation_id || '').trim(),
+    amount: Number(params.amount || 0),
+    withdrawAmount: Number(params.withdraw_amount || params.amount || 0),
+    userId: parseDonateLabel(params.label),
+  };
+}
+
+/**
+ * Применяет продление статуса «Хранитель» к объекту пользователя (мутирует user).
+ */
+function applySupporterGrant(user, { days, amountRub = 0, nowMs = Date.now() }) {
+  const safeDays = Math.max(0, Math.min(3650, Math.round(Number(days) || 0)));
+  if (!safeDays) return { extended: false, until: Number(user.supporterUntil) || 0 };
+  const base = Math.max(nowMs, Number(user.supporterUntil) || 0);
+  user.supporterUntil = base + safeDays * DAY_MS;
+  if (!user.supporterSince) user.supporterSince = nowMs;
+  if (amountRub > 0) {
+    user.supporterTotalRub = Math.round(((Number(user.supporterTotalRub) || 0) + Number(amountRub)) * 100) / 100;
+  }
+  if (!user.supporterFrame) {
+    user.supporterFrame = DEFAULT_FRAME;
+  }
+  return { extended: true, until: user.supporterUntil, days: safeDays };
+}
+
+/**
+ * Публичный срез статуса поддержки для профиля, комментариев и таблицы лидеров.
+ */
+function supporterPublicInfo(user, nowMs = Date.now()) {
+  const until = Number(user && user.supporterUntil) || 0;
+  const active = until > nowMs;
+  const frame = active
+    ? (normalizeSupporterFrame(user && user.supporterFrame) || DEFAULT_FRAME)
+    : 'none';
+  return {
+    active,
+    frame,
+    until: active ? until : null,
+    since: (user && user.supporterSince) ? Number(user.supporterSince) : null,
+    hideName: !!(user && user.supporterHideName),
+  };
+}
+
+/**
+ * Компактный объект статуса для публичных списков (комментарии / лидерборд — без hideName).
+ */
+function supporterCompactInfo(user, nowMs = Date.now()) {
+  const full = supporterPublicInfo(user, nowMs);
+  return {
+    active: full.active,
+    frame: full.frame,
+  };
+}
+
+/**
+ * Собирает публичную сводку для `/alapi/donate/config`:
+ * сколько человек поддержали за 30 дней (показываем в UI только если >= 5)
+ * и список «Хранителей» для блока благодарности.
+ */
+function buildDonateSummary(users, donationsDb, { nowMs = Date.now(), avatarOf, isBanned } = {}) {
+  const monthCutoff = nowMs - 30 * DAY_MS;
+  const history = Array.isArray(donationsDb?.history) ? donationsDb.history : [];
+  const monthlyUnique = new Set();
+  for (const item of history) {
+    if (!item || Number(item.at) < monthCutoff) continue;
+    const key = item.userId ? `u:${item.userId}` : `op:${item.operationId}`;
+    monthlyUnique.add(key);
+  }
+
+  const supporters = [];
+  for (const u of (Array.isArray(users) ? users : [])) {
+    if (!u || !u.id) continue;
+    if (isBanned && isBanned(u)) continue;
+    const info = supporterPublicInfo(u, nowMs);
+    if (!info.active) continue;
+    monthlyUnique.add(`u:${u.id}`);
+    if (info.hideName) continue;
+    const av = avatarOf ? avatarOf(u) : (Number(u.avatar) || 0);
+    supporters.push({
+      userId: u.id,
+      nick: u.nick,
+      avatar: av,
+      avatarRev: av === -1 ? (u.avatarRev || 0) : 0,
+      frame: info.frame,
+      since: info.since,
+    });
+  }
+  supporters.sort((a, b) => (b.since || 0) - (a.since || 0));
+
+  const monthlySupporters = monthlyUnique.size;
+  return {
+    monthlySupporters,
+    showMonthlyCount: monthlySupporters >= MONTHLY_COUNT_THRESHOLD,
+    supporters: supporters.slice(0, 30),
+  };
+}
+
+module.exports = {
+  DAY_MS,
+  SUPPORTER_FRAMES,
+  DEFAULT_FRAME,
+  MIN_SUPPORTER_RUB,
+  MONTHLY_COUNT_THRESHOLD,
+  normalizeSupporterFrame,
+  parseDonateLabel,
+  supporterDaysForAmount,
+  verifyYooMoneyNotification,
+  applySupporterGrant,
+  supporterPublicInfo,
+  supporterCompactInfo,
+  buildDonateSummary,
+};

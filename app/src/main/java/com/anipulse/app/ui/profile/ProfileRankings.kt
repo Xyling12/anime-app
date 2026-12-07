@@ -90,6 +90,7 @@ private fun ProfileState.withAccountRanking(stats: UserStatsDto?, allTimeRow: Le
         achievements = showcase,
         achievementsUnlocked = showcase.count { it.unlocked },
         achievementsTotal = showcase.size,
+        supporter = stats?.supporter ?: supporter,
     )
 }
 

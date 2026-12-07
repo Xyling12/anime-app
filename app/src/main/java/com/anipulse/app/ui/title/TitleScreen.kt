@@ -855,6 +855,7 @@ fun TitleScreen(
                                 nick = cm.nick,
                                 rev = cm.avatarRev,
                                 accountId = cm.userId,
+                                supporterFrame = cm.supporter?.frame,
                             )
                         }
                         Column(
@@ -879,6 +880,7 @@ fun TitleScreen(
                                         if (!commentInput.contains(tag)) commentInput = tag + commentInput
                                     },
                                 )
+                                com.anipulse.app.ui.common.SupporterBadge(cm.supporter, compact = true)
                                 if (cm.levelTitle.isNotBlank()) {
                                     Text(
                                         text = cm.levelTitle,

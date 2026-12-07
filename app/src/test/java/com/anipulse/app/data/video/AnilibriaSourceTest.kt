@@ -25,4 +25,18 @@ class AnilibriaSourceTest {
     fun `accepts close title variation with matching season digits`() {
         assertTrue(anilibriaNamesMatch("kimetsunoyaiba", "kimetsunoyaibatv"))
     }
+
+    @Test
+    fun `dub displayLabel includes 1080p badge and episode count when present`() {
+        val fhd = Dub(
+            id = "anilibria:9542",
+            source = VideoSourceType.ANILIBRIA,
+            title = "AniLibria",
+            type = DubType.VOICE,
+            episodesCount = 28,
+            ref = "9542",
+            has1080 = true,
+        )
+        org.junit.Assert.assertEquals("AniLibria · 1080p · 28 сер.", fhd.displayLabel())
+    }
 }

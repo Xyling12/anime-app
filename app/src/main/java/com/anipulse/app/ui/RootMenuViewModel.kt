@@ -24,6 +24,8 @@ class RootMenuViewModel @Inject constructor(
     /** Шапка профиля и настройки (реактивно: обновится после логина/смены аватара). */
     val nick = MutableStateFlow(settings.authNick)
     val avatarId = MutableStateFlow(settings.avatarId)
+    val userId = MutableStateFlow(0L)
+    val supporter = MutableStateFlow<com.anipulse.app.data.SupporterInfoDto?>(null)
     val isDarkTheme = MutableStateFlow(settings.isDarkTheme)
 
     /** Доступное обновление (versionCode на сервере больше нашего) или null. */
@@ -63,6 +65,8 @@ class RootMenuViewModel @Inject constructor(
                         settings.authAdmin = me.admin
                         nick.value = me.nick
                         avatarId.value = me.avatar
+                        userId.value = me.userId
+                        supporter.value = me.supporter
                     }
                 }
             }

@@ -7,6 +7,19 @@ const { URL } = require('url');
 const analyticsStore = require('./analytics-store');
 const { createRateLimiter } = require('./upstream-throttle');
 const {
+  pickAnilibriaRelease,
+  summarizeAnilibriaRelease,
+} = require('./anilibria-match');
+const {
+  normalizeSupporterFrame,
+  supporterDaysForAmount,
+  verifyYooMoneyNotification,
+  applySupporterGrant,
+  supporterPublicInfo,
+  supporterCompactInfo,
+  buildDonateSummary,
+} = require('./donate');
+const {
   ByteLruCache,
   assertSafeHttpsUrl,
   createSafeLookup,
@@ -746,6 +759,86 @@ async function handleAnilibriaUpdates(res) {
   }
 }
 
+// /alapi/anilibria-find?shikimoriId=X&names=a|b|c -> кэшированный релиз AniLibria 1080p с точным ID-матчингом.
+const anilibriaFindCache = new ByteLruCache({ maxBytes: 8 * 1024 * 1024, maxEntries: 600 });
+const anilibriaFindInflight = new Map();
+
+async function resolveAnilibriaReleaseById(shikimoriId, rawNames) {
+  const idNum = Number(shikimoriId);
+  let names = String(rawNames || '')
+    .split('|')
+    .map(s => s.trim())
+    .filter(Boolean);
+  if (!names.length && idNum > 0) {
+    try {
+      const shiki = await fetchJsonUpstream(`${UPSTREAMS.shikimori}/api/animes/${idNum}`, { maxBytes: 512 * 1024 });
+      if (shiki.status >= 200 && shiki.status < 300) {
+        const meta = JSON.parse(shiki.body.toString());
+        names = [meta.russian, meta.name, ...(Array.isArray(meta.english) ? meta.english : [])]
+          .map(s => String(s || '').trim())
+          .filter(Boolean);
+      }
+    } catch (_) { /* если Shikimori недоступен — вернём not found */ }
+  }
+  const uniqueNames = [...new Set(names)].slice(0, 4);
+  for (const name of uniqueNames) {
+    try {
+      const r = await fetchJsonUpstream(
+        `${UPSTREAMS.anilibria}/api/v1/app/search/releases?query=${encodeURIComponent(name)}`,
+        { maxBytes: 512 * 1024 },
+      );
+      if (r.status < 200 || r.status >= 300) continue;
+      const list = JSON.parse(r.body.toString());
+      const match = pickAnilibriaRelease(list, idNum, uniqueNames);
+      if (match && match.id) {
+        const fullResp = await fetchJsonUpstream(
+          `${UPSTREAMS.anilibria}/api/v1/anime/releases/${match.id}`,
+          { maxBytes: 2 * 1024 * 1024 },
+        );
+        if (fullResp.status >= 200 && fullResp.status < 300) {
+          const summary = summarizeAnilibriaRelease(JSON.parse(fullResp.body.toString()));
+          if (summary && summary.found) return summary;
+        }
+      }
+    } catch (_) { /* пробуем следующее название */ }
+  }
+  return { found: false, id: 0, alias: '', episodesCount: 0, has1080: false, episodes: [] };
+}
+
+async function handleAnilibriaFind(req, res) {
+  try {
+    const parsed = new URL('http://x' + req.url);
+    const idStr = String(parsed.searchParams.get('shikimoriId') || '').trim();
+    if (!/^\d{1,8}$/.test(idStr)) return jsonRes(res, 400, { error: 'shikimoriId required' });
+    const idNum = Number(idStr);
+    if (BLOCKED_ANIME_IDS.has(idNum)) return jsonRes(res, 404, { error: 'not found' });
+    const rawNames = String(parsed.searchParams.get('names') || '').slice(0, 400);
+    const cacheKey = `alfind:${idNum}`;
+    const hit = anilibriaFindCache.get(cacheKey);
+    if (hit && hit.exp > Date.now()) {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'X-Cache': 'HIT' });
+      return res.end(hit.body);
+    }
+    let pending = anilibriaFindInflight.get(cacheKey);
+    if (!pending) {
+      pending = resolveAnilibriaReleaseById(idNum, rawNames).then((result) => {
+        const buf = Buffer.from(JSON.stringify(result));
+        const ttl = result.found ? 15 * 60 * 1000 : 10 * 60 * 1000;
+        anilibriaFindCache.set(cacheKey, { body: buf, exp: Date.now() + ttl });
+        return buf;
+      });
+      anilibriaFindInflight.set(cacheKey, pending);
+      pending.then(() => anilibriaFindInflight.delete(cacheKey), () => anilibriaFindInflight.delete(cacheKey));
+    }
+    const body = await pending;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(body);
+  } catch (e) {
+    console.error('anilibria-find error:', e.message);
+    res.writeHead(502); res.end('anilibria-find error');
+  }
+}
+
 
 // ===== Аккаунты AniPulse (регистрация ник/почта/пароль, токены HMAC) =====
 const crypto = require('crypto');
@@ -1020,7 +1113,7 @@ function verifyToken(token) {
   return userId;
 }
 const MAX_BODY = 64 * 1024; // защита от гигантских тел
-function readBody(req, maxBytes = MAX_BODY) {
+function readRawBody(req, maxBytes = MAX_BODY) {
   return new Promise((resolve) => {
     const ch = [];
     let size = 0;
@@ -1048,8 +1141,14 @@ function readBody(req, maxBytes = MAX_BODY) {
     req.on('close', () => { if (!req.complete) done(null); });
     req.on('end', () => {
       if (settled) return;
-      try { done(JSON.parse(Buffer.concat(ch).toString())); } catch (e) { done(null); }
+      done(Buffer.concat(ch).toString('utf8'));
     });
+  });
+}
+function readBody(req, maxBytes = MAX_BODY) {
+  return readRawBody(req, maxBytes).then((raw) => {
+    if (raw == null) return null;
+    try { return JSON.parse(raw); } catch (_) { return null; }
   });
 }
 function jsonRes(res, code, obj) { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); }
@@ -1437,6 +1536,7 @@ async function handleAuth(req, res, path) {
       linked: Object.keys(user.linked || {}),
       emailVerified: user.emailVerified !== false,
       admin: !!user.admin,
+      supporter: supporterPublicInfo(user),
     });
   }
   jsonRes(res, 404, { error: 'not found' });
@@ -1450,6 +1550,18 @@ const RATINGS_FILE = dataPath('ratings.json');
 const BLOCKS_FILE = dataPath('blocks.json');
 const REPORTS_FILE = dataPath('reports.json');
 const SYNC_FILE = dataPath('sync.json');
+const DONATIONS_FILE = dataPath('donations.json');
+
+const YOOMONEY_RECEIVER = process.env.YOOMONEY_RECEIVER || (() => {
+  try { return fs.readFileSync(dataPath('yoomoney-receiver'), 'utf8').trim(); } catch (_) { return ''; }
+})() || '4100119648189567';
+const CLOUDTIPS_URL = process.env.CLOUDTIPS_URL || 'https://pay.cloudtips.ru/p/0a4d08a7';
+const BOOSTY_URL = process.env.BOOSTY_URL || '';
+
+function getYooMoneySecret() {
+  if (process.env.YOOMONEY_SECRET) return process.env.YOOMONEY_SECRET.trim();
+  try { return fs.readFileSync(dataPath('yoomoney-secret'), 'utf8').trim(); } catch (_) { return ''; }
+}
 // «Файла нет» → дефолт (норма при первом запуске). «Файл есть, но не парсится» → throw:
 // иначе следующий saveJson молча затёр бы всё хранилище дефолтом (полная потеря чата/ЛС и т.п.).
 // throw ловится общим обработчиком route() → клиент получит 500, данные останутся нетронуты.
@@ -1898,6 +2010,7 @@ function computeUserAchievements(stats, extras = {}, earned = []) {
   const commentsCount = extras.commentsCount || 0;
   const ratingsCount = extras.ratingsCount || 0;
   const allTimeRank = extras.allTimeRank || 0;
+  const isPatron = !!extras.isPatron;
 
   const defs = [
     { id: 'first_episode', title: 'Первая серия', description: 'Досмотреть первую серию до конца', category: 'watch', rarity: 'common', icon: 'play', value: ep, target: 1 },
@@ -1916,6 +2029,7 @@ function computeUserAchievements(stats, extras = {}, earned = []) {
     { id: 'first_comment', title: 'Голос зала', description: 'Оставить первый комментарий', category: 'social', rarity: 'common', icon: 'chat', value: commentsCount, target: 1 },
     { id: 'critic_10', title: 'Критик', description: 'Оценить 10 разных тайтлов', category: 'social', rarity: 'rare', icon: 'heart', value: ratingsCount, target: 10 },
     { id: 'top_10', title: 'Элита AniPulse', description: 'Войти в Топ-10 зрителей (от 10 серий)', category: 'loyalty', rarity: 'epic', icon: 'medal', value: (allTimeRank > 0 && allTimeRank <= 10 && ep >= 10) ? 1 : 0, target: 1 },
+    { id: 'patron', title: 'Хранитель AniPulse', description: 'Поддержать проект и помочь оплатить серверы', category: 'loyalty', rarity: 'legendary', icon: 'heart', value: isPatron ? 1 : 0, target: 1 },
   ];
 
   const achievements = defs.map(d => ({
@@ -2009,6 +2123,7 @@ function generateLeaderboard(period = 'all') {
         levelTitle: stats.levelTitle,
         badge: stats.badge,
         streakDays: stats.streakDays,
+        supporter: supporterCompactInfo(user),
       });
     }
   }
@@ -2068,6 +2183,7 @@ async function handleLeaderboard(req, res) {
         levelTitle: stats.levelTitle,
         badge: stats.badge,
         streakDays: stats.streakDays,
+        supporter: supporterCompactInfo(currentUser),
       };
     }
   }
@@ -2091,8 +2207,9 @@ async function handleMyStats(req, res) {
   const rank = rankEntry ? rankEntry.rank : (allRanked.length + 1);
   const av = avatarOf(currentUser);
   const { commentsCount, ratingsCount } = countUserSocialActivity(currentUser.id);
+  const supporter = supporterPublicInfo(currentUser);
   const ach = achievementSnapshot(syncDb, currentUser.id, stats, {
-    commentsCount, ratingsCount, allTimeRank: rankEntry ? rankEntry.rank : 0,
+    commentsCount, ratingsCount, allTimeRank: rankEntry ? rankEntry.rank : 0, isPatron: supporter.active,
   });
 
   return jsonRes(res, 200, {
@@ -2105,6 +2222,7 @@ async function handleMyStats(req, res) {
     totalParticipants: allRanked.length,
     commentsCount,
     ratingsCount,
+    supporter,
     ...stats,
     ...ach,
   });
@@ -2429,6 +2547,7 @@ function publicUser(u, { showPresence = false, syncDb = null } = {}) {
     createdAt: u.createdAt || null, lastSeen: null, online: showPresence && !banned && isOnline(u),
     favoriteGenre: banned ? null : (u.favoriteGenre || null),
     stats: banned ? null : syncStatsForUser(u.id, u.stats, syncDb),
+    supporter: banned ? { active: false, frame: 'none' } : supporterCompactInfo(u),
     restricted: banned,
   };
 }
@@ -2481,7 +2600,11 @@ async function handleUserCard(req, res) {
   const activity = countUserSocialActivity(u.id);
   const stats = calculateUserStats(u.id, syncDb.users?.[u.id]);
   const rank = getLeaderboardData('all').find(x => x.userId === u.id)?.rank || 0;
-  const achievements = computeUserAchievements(stats, { ...activity, allTimeRank: rank }, syncDb.users?.[u.id]?.earnedAchievements || []);
+  const achievements = computeUserAchievements(
+    stats,
+    { ...activity, allTimeRank: rank, isPatron: supporterPublicInfo(u).active },
+    syncDb.users?.[u.id]?.earnedAchievements || [],
+  );
   return jsonRes(res, 200, {
     ...out,
     ...activity,
@@ -2516,6 +2639,109 @@ async function handleProfileUpdate(req, res) {
   if (derivedStats) u.stats = derivedStats;
   saveUsers(db);
   return jsonRes(res, 200, { ok: true });
+}
+
+async function handleProfileSupporter(req, res) {
+  const user = authUser(req);
+  if (!user) return jsonRes(res, 401, { error: 'auth' });
+  if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
+  if (isBanned(user)) return jsonRes(res, 403, { error: banMessage(user) });
+  if (tooMany(userActionHits, 'supporter:' + user.id, 20, 60 * 1000)) {
+    return jsonRes(res, 429, { error: 'rate limit' });
+  }
+  const b = await readBody(req);
+  const db = loadUsers();
+  const u = db.users.find(x => x.id === user.id);
+  if (!u) return jsonRes(res, 404, { error: 'user' });
+  const current = supporterPublicInfo(u);
+  if (b && b.frame !== undefined) {
+    if (!current.active) {
+      return jsonRes(res, 403, { error: 'Рамка аватара доступна поддержавшим проект' });
+    }
+    const frame = normalizeSupporterFrame(b.frame);
+    if (!frame) return jsonRes(res, 400, { error: 'Неизвестная рамка' });
+    u.supporterFrame = frame;
+  }
+  if (b && typeof b.hideName === 'boolean') {
+    u.supporterHideName = b.hideName;
+  }
+  saveUsers(db);
+  clearLeaderboardCache();
+  return jsonRes(res, 200, { ok: true, supporter: supporterPublicInfo(u) });
+}
+
+async function handleDonateConfig(req, res) {
+  if (req.method !== 'GET') return jsonRes(res, 405, { error: 'method' });
+  const users = loadUsers().users || [];
+  const donationsDb = loadJson(DONATIONS_FILE, { operations: {}, history: [] });
+  const summary = buildDonateSummary(users, donationsDb, { avatarOf, isBanned });
+  res.setHeader('Cache-Control', 'public, max-age=60');
+  return jsonRes(res, 200, {
+    yoomoneyReceiver: YOOMONEY_RECEIVER,
+    cloudtipsUrl: CLOUDTIPS_URL,
+    boostyUrl: BOOSTY_URL,
+    ...summary,
+  });
+}
+
+async function handleYooMoneyWebhook(req, res) {
+  if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
+  if (tooMany(proxyIpHits, 'ym-hook:' + clientIp(req), 60, 60_000)) {
+    return jsonRes(res, 429, { error: 'rate limit' });
+  }
+  const raw = await readRawBody(req, 32 * 1024);
+  if (raw == null) return jsonRes(res, 400, { error: 'bad body' });
+  const params = Object.fromEntries(new URLSearchParams(raw).entries());
+  const verified = verifyYooMoneyNotification(params, getYooMoneySecret());
+  if (!verified.ok) {
+    const code = verified.reason === 'secret_not_configured' ? 503 : 403;
+    return jsonRes(res, code, { ok: false, reason: verified.reason });
+  }
+  if (verified.isTest) {
+    return jsonRes(res, 200, { ok: true, test: true });
+  }
+  const donationsDb = loadJson(DONATIONS_FILE, { operations: {}, history: [] });
+  donationsDb.operations ||= {};
+  donationsDb.history ||= [];
+  if (verified.operationId && donationsDb.operations[verified.operationId]) {
+    return jsonRes(res, 200, { ok: true, duplicate: true });
+  }
+
+  const now = Date.now();
+  const creditedAmount = Math.max(verified.amount || 0, verified.withdrawAmount || 0);
+  const days = supporterDaysForAmount(creditedAmount);
+  let grantedUserId = null;
+
+  if (verified.userId && days > 0) {
+    const db = loadUsers();
+    const u = db.users.find(x => x.id === verified.userId);
+    if (u && !isBanned(u)) {
+      applySupporterGrant(u, { days, amountRub: creditedAmount, nowMs: now });
+      saveUsers(db);
+      rememberAchievement(u.id, 'patron');
+      clearLeaderboardCache();
+      addNotification(u.id, {
+        type: 'system',
+        from: 'AniPulse',
+        text: `Спасибо за поддержку AniPulse! Статус «Хранитель» продлён на ${days} дн.`,
+      });
+      grantedUserId = u.id;
+    }
+  }
+
+  const record = {
+    operationId: verified.operationId || `anon_${now}`,
+    at: now,
+    amount: creditedAmount,
+    userId: grantedUserId,
+    days: grantedUserId ? days : 0,
+    source: 'yoomoney',
+  };
+  donationsDb.operations[record.operationId] = { at: now, userId: grantedUserId, amount: creditedAmount };
+  donationsDb.history.push(record);
+  if (donationsDb.history.length > 2000) donationsDb.history = donationsDb.history.slice(-2000);
+  saveJson(DONATIONS_FILE, donationsDb);
+  return jsonRes(res, 200, { ok: true, grantedUserId, days: record.days });
 }
 
 async function handleFriends(req, res) {
@@ -2866,6 +3092,36 @@ async function handleAdmin(req, res) {
     appendAdminAudit(user.id, hours > 0 ? 'ban' : 'unban', String(u.id), { hours });
     return jsonRes(res, 200, { bannedUntil: u.bannedUntil });
   }
+  if (req.url.startsWith('/alapi/admin/supporter')) {
+    const nick = sanitizeText(b && b.nick, 24);
+    const db = loadUsers();
+    const u = db.users.find(x => x.nick && x.nick.toLowerCase() === nick.toLowerCase());
+    if (!u) return jsonRes(res, 404, { error: 'Пользователь не найден' });
+    if (b && b.revoke) {
+      u.supporterUntil = 0;
+      u.supporterFrame = 'none';
+      saveUsers(db);
+      clearLeaderboardCache();
+      appendAdminAudit(user.id, 'supporter-revoke', String(u.id), {});
+      return jsonRes(res, 200, { ok: true, supporter: supporterPublicInfo(u) });
+    }
+    const days = Number(b && b.days);
+    if (!Number.isFinite(days) || days < 1 || days > 3650) {
+      return jsonRes(res, 400, { error: 'Укажите срок от 1 до 3650 дней' });
+    }
+    const amountRub = Math.max(0, Number(b && b.amountRub) || 0);
+    applySupporterGrant(u, { days, amountRub });
+    saveUsers(db);
+    rememberAchievement(u.id, 'patron');
+    clearLeaderboardCache();
+    addNotification(u.id, {
+      type: 'system',
+      from: 'AniPulse',
+      text: `Спасибо за поддержку AniPulse! Статус «Хранитель» активен (${Math.round(days)} дн.).`,
+    });
+    appendAdminAudit(user.id, 'supporter-grant', String(u.id), { days: Math.round(days), amountRub });
+    return jsonRes(res, 200, { ok: true, supporter: supporterPublicInfo(u) });
+  }
   jsonRes(res, 405, { error: 'method' });
 }
 // ===== конец v4 =====
@@ -2993,6 +3249,7 @@ async function handleComments(req, res) {
           level: lv.level,
           levelTitle: lv.levelTitle || lv.title,
           badge: lv.badge,
+          supporter: supporterCompactInfo(u),
         };
       }
     }
@@ -3011,6 +3268,7 @@ async function handleComments(req, res) {
         level: info?.level || 1,
         levelTitle: info?.levelTitle || 'Новичок',
         badge: info?.badge || '🌱',
+        supporter: info?.supporter || { active: false, frame: 'none' },
       };
     });
     return jsonRes(res, 200, out);
@@ -3043,7 +3301,13 @@ async function handleComments(req, res) {
     const lv = rk
       ? { level: rk.level, levelTitle: rk.levelTitle, badge: rk.badge }
       : getLevelInfo((user.stats && user.stats.watchedEpisodes) || 0);
-    return jsonRes(res, 200, { ...cm, level: lv.level, levelTitle: lv.levelTitle || lv.title, badge: lv.badge });
+    return jsonRes(res, 200, {
+      ...cm,
+      level: lv.level,
+      levelTitle: lv.levelTitle || lv.title,
+      badge: lv.badge,
+      supporter: supporterCompactInfo(user),
+    });
   }
   if (req.method === 'DELETE') {
     const user = authUser(req);
@@ -3847,11 +4111,20 @@ async function route(req, res) {
     }
     return handleKodik(safeDecodeURIComponent(kodikM[1]), kodikM[2], res);
   }
+  if (req.url.startsWith('/alapi/anilibria-find')) {
+    if (tooMany(proxyIpHits, 'al-find:' + clientIp(req), 60, 60_000)) {
+      return jsonRes(res, 429, { error: 'rate limit' });
+    }
+    return handleAnilibriaFind(req, res);
+  }
+  if (req.url.startsWith('/alapi/donate/yoomoney-webhook')) return handleYooMoneyWebhook(req, res);
+  if (req.url.startsWith('/alapi/donate/config')) return handleDonateConfig(req, res);
   if (req.url.startsWith('/alapi/bugreport')) return handleBugReport(req, res);
   if (req.url.startsWith('/alapi/analytics/heartbeat')) return handleAnalyticsHeartbeat(req, res);
   if (req.url.startsWith('/alapi/admin/')) return handleAdmin(req, res);
   if (req.url.startsWith('/alapi/blocks') || req.url.startsWith('/alapi/reports')) return handleModeration(req, res);
   if (req.url.startsWith('/alapi/user')) return handleUserCard(req, res);
+  if (req.url.startsWith('/alapi/profile/supporter')) return handleProfileSupporter(req, res);
   if (req.url.startsWith('/alapi/profile')) return handleProfileUpdate(req, res);
   if (req.url.startsWith('/alapi/friends') || req.url.startsWith('/alapi/dm') || req.url.startsWith('/alapi/chat')) {
     return jsonRes(res, 410, {

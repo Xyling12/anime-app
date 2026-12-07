@@ -17,11 +17,13 @@ data class Dub(
     val type: DubType,
     val episodesCount: Int,
     val ref: String,
+    val has1080: Boolean = false,
 ) {
-    /** Название озвучки с числом доступных серий (если шлюз его отдал). */
+    /** Название озвучки с меткой 1080p и числом доступных серий (если шлюз их отдал). */
     fun displayLabel(stripSubSuffix: Boolean = false): String {
         val base = if (stripSubSuffix) title.removeSuffix(" (суб)") else title
-        return if (episodesCount > 0) "$base · $episodesCount сер." else base
+        val withQuality = if (has1080) "$base · 1080p" else base
+        return if (episodesCount > 0) "$withQuality · $episodesCount сер." else withQuality
     }
 }
 

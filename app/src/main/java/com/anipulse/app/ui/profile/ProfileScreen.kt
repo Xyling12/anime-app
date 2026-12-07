@@ -247,7 +247,14 @@ private fun ProfileRedesign(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             ) {
                 Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Avatar(state.avatarId, 72.dp, nick = state.nick, rev = state.avatarRev, accountId = state.userId)
+                    Avatar(
+                        state.avatarId,
+                        72.dp,
+                        nick = state.nick,
+                        rev = state.avatarRev,
+                        accountId = state.userId,
+                        supporterFrame = state.supporter?.frame,
+                    )
                     Spacer(Modifier.height(12.dp))
                     Text(state.nick.orEmpty(), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Text(state.email.orEmpty(), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -436,10 +443,23 @@ private fun ProfileRedesign(
                     .clip(CircleShape)
                     .clickable { avatarDialog = true },
             ) {
-                Avatar(state.avatarId, 78.dp, nick = state.nick, rev = state.avatarRev, accountId = state.userId)
+                Avatar(
+                    state.avatarId,
+                    78.dp,
+                    nick = state.nick,
+                    rev = state.avatarRev,
+                    accountId = state.userId,
+                    supporterFrame = state.supporter?.frame,
+                )
             }
             Column(Modifier.padding(start = 12.dp).weight(1f)) {
-                Text(state.nick ?: "Гость", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(state.nick ?: "Гость", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    com.anipulse.app.ui.common.SupporterBadge(state.supporter, compact = true)
+                }
                 if (state.nick != null) {
                     Text(state.email.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
@@ -596,7 +616,7 @@ private fun ProfileRedesign(
             subtitle = if (state.nick != null) {
                 "Награды за просмотры, серию дней, коллекцию и активность"
             } else {
-                "Войдите в аккаунт, чтобы открыть все 16 достижений и сохранить стрик"
+                "Войдите в аккаунт, чтобы открыть все 17 достижений и сохранить стрик"
             },
         )
 
@@ -622,7 +642,14 @@ private fun ProfileRedesign(
         }
 
         // Блок добровольной поддержки проекта
-        com.anipulse.app.ui.common.DonateSupportCard()
+        com.anipulse.app.ui.common.DonateSupportCard(
+            userId = state.userId,
+            nick = state.nick,
+            supporter = state.supporter,
+            saveBusy = state.supporterSaveBusy,
+            saveMessage = state.supporterSaveMessage,
+            onUpdateSupporter = viewModel::updateSupporterSettings,
+        )
 
         // Блок сообщества Telegram
         Surface(
@@ -728,6 +755,7 @@ private fun ProfileRedesign(
                 CompactToggle("Автопропуск опенинга", state.autoSkipOpening, viewModel::setAutoSkipOpening)
                 CompactToggle("Автопропуск повтора", state.autoSkipRecap, viewModel::setAutoSkipRecap)
                 CompactToggle("Следующая серия автоматически", state.autoNextEpisode, viewModel::setAutoNextEpisode)
+                CompactToggle("Чёткость Anime4K (OpenGL)", state.anime4kEnabled, viewModel::setAnime4kEnabled)
                 if (!isTv) {
                     CompactToggle("Скачивать только по Wi-Fi", state.downloadWifiOnly, viewModel::setDownloadWifiOnly)
                 }
@@ -1690,7 +1718,13 @@ private fun RankingColumns(rank: String, name: String, episodes: String, hours: 
                 com.anipulse.app.ui.common.AnimeRankIcon(level = entry.level, boxSize = 26.dp, iconSize = 21.dp)
             }
             Column(Modifier.weight(1f)) {
-                Text(if (isMe) "$name · Вы" else name, style = MaterialTheme.typography.labelMedium)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(if (isMe) "$name · Вы" else name, style = MaterialTheme.typography.labelMedium)
+                    com.anipulse.app.ui.common.SupporterBadge(entry?.supporter, compact = true)
+                }
                 if (entry != null) Text(entry.levelTitle + if (entry.streakDays >= 2) " · ${entry.streakDays} дн. подряд" else "",
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }

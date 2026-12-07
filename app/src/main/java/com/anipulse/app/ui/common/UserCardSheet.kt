@@ -101,7 +101,14 @@ fun UserCardSheet(
                                 .border(2.dp, AniPulseTokens.Violet, CircleShape)
                                 .padding(3.dp),
                         ) {
-                            Avatar(c.avatar, 84.dp, nick = c.nick, rev = c.avatarRev, accountId = c.userId)
+                            Avatar(
+                                c.avatar,
+                                84.dp,
+                                nick = c.nick,
+                                rev = c.avatarRev,
+                                accountId = c.userId,
+                                supporterFrame = c.supporter?.frame,
+                            )
                         }
                         if (c.online) {
                             Box(
@@ -114,7 +121,13 @@ fun UserCardSheet(
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    Text(c.nick, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(c.nick, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        SupporterBadge(c.supporter)
+                    }
                     if (!c.restricted && c.levelTitle.isNotBlank()) {
                         Spacer(Modifier.height(6.dp))
                         Row(

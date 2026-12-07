@@ -72,7 +72,9 @@ import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -395,6 +397,61 @@ fun PlayerScreen(
                             }
                         }
                     }
+                    var endDonateDismissed by remember {
+                        mutableStateOf(com.anipulse.app.data.PlayerUiPrefs.isEndDonateDismissed(context))
+                    }
+                    var endDonateDialogOpen by remember { mutableStateOf(false) }
+                    if (state.supporter?.active != true && !endDonateDismissed) {
+                        Surface(
+                            color = Color(0xFF1A1826),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                            modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "Досмотрели без рекламы? Можно закинуть на оплату серверов.",
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Button(
+                                    onClick = { endDonateDialogOpen = true },
+                                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp), borderColor = Color.White),
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                ) {
+                                    Text("Поддержать", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                }
+                                IconButton(
+                                    onClick = {
+                                        com.anipulse.app.data.PlayerUiPrefs.dismissEndDonate(context, 14)
+                                        endDonateDismissed = true
+                                    },
+                                    modifier = Modifier.size(28.dp).tvFocusHighlight(RoundedCornerShape(8.dp), borderColor = Color.White),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Close,
+                                        contentDescription = "Скрыть",
+                                        tint = Color.White.copy(alpha = 0.65f),
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (endDonateDialogOpen) {
+                        com.anipulse.app.ui.common.DonateSupportDialog(
+                            userId = state.userId,
+                            nick = state.nick,
+                            supporter = state.supporter,
+                            onDismiss = { endDonateDialogOpen = false },
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         TextButton(
                             onClick = {
@@ -528,6 +585,21 @@ private fun NativePlayer(
     // Масштаб кадра: 0 = целиком, 1 = заполнить, 2 = растянуть.
     var resizeModeIndex by remember { mutableIntStateOf(0) }
     var resizeFeedback by remember { mutableStateOf<String?>(null) }
+    var anime4kEnabled by remember {
+        mutableStateOf(com.anipulse.app.data.PlayerUiPrefs.isAnime4kEnabled(context))
+    }
+    var videoSize by remember { mutableStateOf(1280 to 720) }
+    DisposableEffect(exo) {
+        val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(size: androidx.media3.common.VideoSize) {
+                if (size.width > 0 && size.height > 0) {
+                    videoSize = size.width to size.height
+                }
+            }
+        }
+        exo.addListener(listener)
+        onDispose { exo.removeListener(listener) }
+    }
     // Таймер сна: > 0L — timestamp срабатывания, либо sleepAtEpisodeEnd = true («в конце серии»)
     var sleepTimerEndMs by remember { mutableLongStateOf(0L) }
     var sleepTimerMinutes by remember { mutableIntStateOf(0) }
@@ -903,33 +975,69 @@ private fun NativePlayer(
                 }
             },
     ) {
-        AndroidView(
-            factory = { ctx ->
-                (android.view.LayoutInflater.from(ctx).inflate(
-                    com.anipulse.app.R.layout.player_view,
-                    android.widget.FrameLayout(ctx),
-                    false,
-                ) as PlayerView).apply {
-                    player = exo
-                    useController = false
-                    resizeMode = activeResizeMode
-                }
-            },
-            update = { view ->
-                view.resizeMode = activeResizeMode
-            },
-            modifier = Modifier
-                .fillMaxSize()
-                .onGloballyPositioned { coords ->
-                    val rect = coords.boundsInWindow()
-                    videoBounds = android.graphics.Rect(
-                        rect.left.roundToInt(),
-                        rect.top.roundToInt(),
-                        rect.right.roundToInt(),
-                        rect.bottom.roundToInt(),
+        val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+        if (anime4kEnabled) {
+            AndroidView(
+                factory = { ctx ->
+                    Anime4KSurfaceView(
+                        context = ctx,
+                        onSurfaceReady = { surface ->
+                            mainHandler.post { exo.setVideoSurface(surface) }
+                        },
+                        onSurfaceDestroyed = {
+                            mainHandler.post { exo.clearVideoSurface() }
+                        },
                     )
                 },
-        )
+                update = { view ->
+                    view.updateVideoGeometry(
+                        videoWidth = videoSize.first,
+                        videoHeight = videoSize.second,
+                        fillScreen = resizeModeIndex == 1,
+                    )
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned { coords ->
+                        val rect = coords.boundsInWindow()
+                        videoBounds = android.graphics.Rect(
+                            rect.left.roundToInt(),
+                            rect.top.roundToInt(),
+                            rect.right.roundToInt(),
+                            rect.bottom.roundToInt(),
+                        )
+                    },
+            )
+        } else {
+            AndroidView(
+                factory = { ctx ->
+                    (android.view.LayoutInflater.from(ctx).inflate(
+                        com.anipulse.app.R.layout.player_view,
+                        android.widget.FrameLayout(ctx),
+                        false,
+                    ) as PlayerView).apply {
+                        player = exo
+                        useController = false
+                        resizeMode = activeResizeMode
+                    }
+                },
+                update = { view ->
+                    view.player = exo
+                    view.resizeMode = activeResizeMode
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned { coords ->
+                        val rect = coords.boundsInWindow()
+                        videoBounds = android.graphics.Rect(
+                            rect.left.roundToInt(),
+                            rect.top.roundToInt(),
+                            rect.right.roundToInt(),
+                            rect.bottom.roundToInt(),
+                        )
+                    },
+            )
+        }
 
         if (buffering) CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
 
@@ -1414,14 +1522,21 @@ private fun NativePlayer(
                                 nick = cm.nick,
                                 rev = cm.avatarRev,
                                 accountId = cm.userId,
+                                supporterFrame = cm.supporter?.frame,
                             )
                             Column(Modifier.padding(start = 8.dp)) {
-                                Text(
-                                    cm.nick,
-                                    color = Color(0xFFFF4D8D),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        cm.nick,
+                                        color = Color(0xFFFF4D8D),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    com.anipulse.app.ui.common.SupporterBadge(cm.supporter, compact = true)
+                                }
                                 Text(cm.text, color = Color.White, style = MaterialTheme.typography.bodySmall)
                                 if (state.isLoggedIn) {
                                     Text(
@@ -1539,6 +1654,17 @@ private fun NativePlayer(
                     Switch(
                         checked = state.autoNextEpisode,
                         onCheckedChange = viewModel::setAutoNextEpisode,
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(20.dp)),
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Чёткость Anime4K (OpenGL)", color = Color.White, modifier = Modifier.width(200.dp))
+                    Switch(
+                        checked = anime4kEnabled,
+                        onCheckedChange = {
+                            anime4kEnabled = it
+                            com.anipulse.app.data.PlayerUiPrefs.setAnime4kEnabled(context, it)
+                        },
                         modifier = Modifier.tvFocusHighlight(RoundedCornerShape(20.dp)),
                     )
                 }

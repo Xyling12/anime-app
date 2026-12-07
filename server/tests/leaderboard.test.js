@@ -264,7 +264,7 @@ test('stats/me, user card, and comments expose streaks, achievements, and author
   assert.equal(statsRes.json.currentLevelMin, 10);
   assert.equal(statsRes.json.nextTarget, 50);
   assert.ok(Array.isArray(statsRes.json.achievements));
-  assert.equal(statsRes.json.achievementsTotal, 16);
+  assert.equal(statsRes.json.achievementsTotal, 17);
   const byId = Object.fromEntries(statsRes.json.achievements.map(a => [a.id, a]));
   assert.equal(byId.first_episode.unlocked, true);
   assert.equal(byId.marathon_day.unlocked, true);
@@ -279,7 +279,7 @@ test('stats/me, user card, and comments expose streaks, achievements, and author
   assert.equal(cardRes.json.badge, '🍿');
   assert.equal(cardRes.json.streakDays, 3);
   assert.ok(cardRes.json.achievementsUnlocked >= 6);
-  assert.equal(cardRes.json.achievementsTotal, 16);
+  assert.equal(cardRes.json.achievementsTotal, 17);
 });
 
 test('rewatching legacy episodes preserves their completion dates, streak and awards', async () => {

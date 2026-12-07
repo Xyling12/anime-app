@@ -1,0 +1,123 @@
+// Точное сопоставление тайтлов Shikimori с релизами AniLibria v1 (1080p HLS + таймкоды).
+// Вынесено в отдельный модуль, чтобы покрыть логику подбора офлайн-тестами.
+
+function normalizeTitle(raw) {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .replace(/[^a-zа-я0-9]+/g, '');
+}
+
+/**
+ * Строгое сравнение названий: точное совпадение либо длинное вхождение (>= 80% длины)
+ * при обязательном совпадении цифр (номеров сезонов/частей).
+ */
+function strictSeasonNamesMatch(a, b) {
+  const na = normalizeTitle(a);
+  const nb = normalizeTitle(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  const da = na.replace(/[^0-9]+/g, '');
+  const db = nb.replace(/[^0-9]+/g, '');
+  if (da !== db) return false;
+  const [longStr, shortStr] = na.length >= nb.length ? [na, nb] : [nb, na];
+  return shortStr.length >= 8 && longStr.includes(shortStr) && shortStr.length * 10 >= longStr.length * 8;
+}
+
+/**
+ * Из списка кандидатов AniLibria выбирает релиз для конкретного shikimoriId.
+ * Приоритет 1: точное совпадение shikimori.id или mal.id.
+ * Приоритет 2 (только если у кандидата не заполнены ни shikimori.id, ни mal.id):
+ * строгое совпадение названия с проверкой номера сезона.
+ */
+function pickAnilibriaRelease(candidates, shikimoriId, names = []) {
+  if (!Array.isArray(candidates) || !candidates.length) return null;
+  const targetId = Number(shikimoriId);
+  if (Number.isInteger(targetId) && targetId > 0) {
+    const exact = candidates.find(r =>
+      r && (Number(r.shikimori?.id) === targetId || Number(r.mal?.id) === targetId),
+    );
+    if (exact) return exact;
+  }
+
+  const queries = (Array.isArray(names) ? names : [])
+    .map(n => String(n || '').trim())
+    .filter(Boolean);
+  if (!queries.length) return null;
+
+  for (const r of candidates) {
+    if (!r) continue;
+    // Если у релиза уже указан чужой shikimori/mal id — никогда не берём его по названию.
+    const rShiki = Number(r.shikimori?.id || 0);
+    const rMal = Number(r.mal?.id || 0);
+    if ((rShiki > 0 && rShiki !== targetId) || (rMal > 0 && rMal !== targetId)) {
+      continue;
+    }
+    const candNames = [r.name?.main, r.name?.english, r.name?.alternative].filter(Boolean);
+    if (candNames.some(c => queries.some(q => strictSeasonNamesMatch(c, q)))) {
+      return r;
+    }
+  }
+  return null;
+}
+
+function cleanSkip(iv) {
+  if (!iv || typeof iv !== 'object') return null;
+  const start = Number(iv.start);
+  const stop = Number(iv.stop);
+  if (!Number.isFinite(start) || !Number.isFinite(stop) || stop <= start || stop - start < 5) {
+    return null;
+  }
+  return { start: Math.floor(start), stop: Math.floor(stop) };
+}
+
+function cleanHttpsUrl(raw) {
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim();
+  if (!s.startsWith('https://')) return null;
+  return s;
+}
+
+/** Компактное представление релиза AniLibria для клиентов (Web и Android/TV). */
+function summarizeAnilibriaRelease(full) {
+  if (!full || typeof full !== 'object' || !Number(full.id)) return null;
+  const rawEps = Array.isArray(full.episodes) ? full.episodes : [];
+  let has1080 = false;
+  const episodes = [];
+  for (const ep of rawEps) {
+    if (!ep || typeof ep !== 'object') continue;
+    const ordinal = Number(ep.ordinal);
+    if (!Number.isFinite(ordinal) || ordinal <= 0) continue;
+    const hls480 = cleanHttpsUrl(ep.hls_480);
+    const hls720 = cleanHttpsUrl(ep.hls_720);
+    const hls1080 = cleanHttpsUrl(ep.hls_1080);
+    if (hls1080) has1080 = true;
+    if (!hls480 && !hls720 && !hls1080) continue;
+    const item = { ordinal };
+    if (hls480) item.hls_480 = hls480;
+    if (hls720) item.hls_720 = hls720;
+    if (hls1080) item.hls_1080 = hls1080;
+    const op = cleanSkip(ep.opening);
+    const ed = cleanSkip(ep.ending);
+    if (op) item.opening = op;
+    if (ed && ed.start > 0) item.ending = ed;
+    episodes.push(item);
+  }
+  episodes.sort((a, b) => a.ordinal - b.ordinal);
+  const episodesCount = Math.max(Number(full.episodes_total) || 0, episodes.length);
+  return {
+    found: episodes.length > 0,
+    id: Number(full.id),
+    alias: typeof full.alias === 'string' ? full.alias : '',
+    episodesCount,
+    has1080,
+    episodes,
+  };
+}
+
+module.exports = {
+  normalizeTitle,
+  strictSeasonNamesMatch,
+  pickAnilibriaRelease,
+  summarizeAnilibriaRelease,
+};

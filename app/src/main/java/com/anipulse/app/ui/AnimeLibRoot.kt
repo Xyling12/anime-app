@@ -282,7 +282,12 @@ fun AnimeLibRoot(
                                     fontWeight = FontWeight.Bold,
                                 )
                                 if (currentTab.route != "profile") {
-                                    com.anipulse.app.ui.common.DonateHeaderPill()
+                                    val rootUserId by menuViewModel.userId.collectAsState()
+                                    val rootSupporter by menuViewModel.supporter.collectAsState()
+                                    com.anipulse.app.ui.common.DonateHeaderPill(
+                                        userId = rootUserId,
+                                        supporter = rootSupporter,
+                                    )
                                 }
                             }
                             androidx.compose.material3.HorizontalDivider(

@@ -43,6 +43,9 @@ data class PlayerUiState(
     // Комментарии к текущей серии
     val comments: List<com.anipulse.app.data.ChatMessage> = emptyList(),
     val isLoggedIn: Boolean = false,
+    val userId: Long = 0L,
+    val nick: String? = null,
+    val supporter: com.anipulse.app.data.SupporterInfoDto? = null,
     val commentSending: Boolean = false,
 )
 
@@ -123,6 +126,22 @@ class PlayerViewModel @Inject constructor(
         loadStream()
         loadComments()
         loadNextSequel()
+        loadSupporterMeta()
+    }
+
+    private fun loadSupporterMeta() {
+        val token = settings.authToken ?: return
+        viewModelScope.launch {
+            runSuspendCatching { gateway.me("Bearer $token") }.onSuccess { me ->
+                _state.update {
+                    it.copy(
+                        userId = me.userId,
+                        nick = me.nick,
+                        supporter = me.supporter,
+                    )
+                }
+            }
+        }
     }
 
     private fun loadNextSequel() {

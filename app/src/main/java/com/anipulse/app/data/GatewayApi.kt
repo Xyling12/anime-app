@@ -81,6 +81,71 @@ data class AuthResponse(
 )
 
 @Serializable
+data class SupporterInfoDto(
+    val active: Boolean = false,
+    val frame: String = "none",
+    val until: Long? = null,
+    val since: Long? = null,
+    val hideName: Boolean = false,
+)
+
+@Serializable
+data class SupporterUpdateRequest(
+    val frame: String? = null,
+    val hideName: Boolean? = null,
+)
+
+@Serializable
+data class SupporterUpdateResponse(
+    val ok: Boolean = false,
+    val supporter: SupporterInfoDto? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class PublicSupporterDto(
+    val userId: Long = 0,
+    val nick: String = "",
+    val avatar: Int = 0,
+    val avatarRev: Int = 0,
+    val frame: String = "none",
+    val since: Long? = null,
+)
+
+@Serializable
+data class DonateConfigResponse(
+    val yoomoneyReceiver: String = "4100119648189567",
+    val cloudtipsUrl: String = "https://pay.cloudtips.ru/p/0a4d08a7",
+    val boostyUrl: String = "",
+    val monthlySupporters: Int = 0,
+    val showMonthlyCount: Boolean = false,
+    val supporters: List<PublicSupporterDto> = emptyList(),
+)
+
+@Serializable
+data class AnilibriaFindSkip(val start: Int? = null, val stop: Int? = null)
+
+@Serializable
+data class AnilibriaFindEpisode(
+    val ordinal: Float = 0f,
+    @SerialName("hls_480") val hls480: String? = null,
+    @SerialName("hls_720") val hls720: String? = null,
+    @SerialName("hls_1080") val hls1080: String? = null,
+    val opening: AnilibriaFindSkip? = null,
+    val ending: AnilibriaFindSkip? = null,
+)
+
+@Serializable
+data class AnilibriaFindResponse(
+    val found: Boolean = false,
+    val id: Long = 0,
+    val alias: String = "",
+    val episodesCount: Int = 0,
+    val has1080: Boolean = false,
+    val episodes: List<AnilibriaFindEpisode> = emptyList(),
+)
+
+@Serializable
 data class MeResponse(
     val userId: Long = 0,
     val nick: String? = null,
@@ -90,6 +155,7 @@ data class MeResponse(
     val linked: List<String> = emptyList(),
     val admin: Boolean = false,
     val emailVerified: Boolean = true,
+    val supporter: SupporterInfoDto? = null,
     val error: String? = null,
 )
 
@@ -117,6 +183,7 @@ data class ChatMessage(
     val level: Int = 1,
     val levelTitle: String = "",
     val badge: String = "",
+    val supporter: SupporterInfoDto? = null,
 )
 
 /** Достижение пользователя (единый контракт с сайтом и gateway.js). */
@@ -244,6 +311,7 @@ data class UserCard(
     val achievements: List<AchievementDto> = emptyList(),
     val achievementsUnlocked: Int = 0,
     val achievementsTotal: Int = 0,
+    val supporter: SupporterInfoDto? = null,
     val friendState: String? = null,
     val blocked: Boolean = false,
     val blockedByTarget: Boolean = false,
@@ -407,6 +475,21 @@ interface GatewayApi {
 
     @GET("anilibria-updates")
     suspend fun anilibriaUpdates(): List<AnilibriaUpdate>
+
+    @GET("anilibria-find")
+    suspend fun anilibriaFind(
+        @retrofit2.http.Query("shikimoriId") shikimoriId: Long,
+        @retrofit2.http.Query("names") names: String = "",
+    ): AnilibriaFindResponse
+
+    @GET("donate/config")
+    suspend fun donateConfig(): DonateConfigResponse
+
+    @retrofit2.http.POST("profile/supporter")
+    suspend fun updateSupporter(
+        @retrofit2.http.Header("Authorization") bearer: String,
+        @retrofit2.http.Body body: SupporterUpdateRequest,
+    ): SupporterUpdateResponse
 
     @GET("sync")
     suspend fun syncState(
@@ -676,6 +759,7 @@ data class LeaderboardEntry(
     val levelTitle: String = "Новичок",
     val badge: String = "🌱",
     val streakDays: Int = 0,
+    val supporter: SupporterInfoDto? = null,
 )
 
 @Serializable
@@ -709,5 +793,6 @@ data class UserStatsDto(
     val achievements: List<AchievementDto> = emptyList(),
     val achievementsUnlocked: Int = 0,
     val achievementsTotal: Int = 0,
+    val supporter: SupporterInfoDto? = null,
 )
 

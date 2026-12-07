@@ -34,8 +34,12 @@ data class ProfileState(
     val preferredDubType: String = "voice",
     val preferredQuality: Int = 0,
     val downloadWifiOnly: Boolean = false,
+    val anime4kEnabled: Boolean = false,
     // Аккаунт
     val userId: Long = 0,
+    val supporter: com.anipulse.app.data.SupporterInfoDto? = null,
+    val supporterSaveBusy: Boolean = false,
+    val supporterSaveMessage: String? = null,
     val nick: String? = null,
     val email: String? = null,
     val linked: List<String> = emptyList(),
@@ -101,6 +105,7 @@ class ProfileViewModel @Inject constructor(
             preferredDubType = settings.preferredDubType,
             preferredQuality = settings.preferredQuality,
             downloadWifiOnly = settings.downloadWifiOnly,
+            anime4kEnabled = com.anipulse.app.data.PlayerUiPrefs.isAnime4kEnabled(context),
             nick = settings.authNick,
             email = settings.authEmail,
             avatarId = settings.avatarId,
@@ -146,6 +151,7 @@ class ProfileViewModel @Inject constructor(
                             avatarRev = me.avatarRev,
                             emailVerified = me.emailVerified,
                             admin = me.admin,
+                            supporter = me.supporter,
                         )
                     }
                     loadProfileMeta(token, me.nick)
@@ -663,5 +669,39 @@ class ProfileViewModel @Inject constructor(
     fun setDownloadWifiOnly(wifiOnly: Boolean) {
         settings.downloadWifiOnly = wifiOnly
         _state.update { it.copy(downloadWifiOnly = wifiOnly) }
+    }
+
+    fun setAnime4kEnabled(enabled: Boolean) {
+        com.anipulse.app.data.PlayerUiPrefs.setAnime4kEnabled(context, enabled)
+        _state.update { it.copy(anime4kEnabled = enabled) }
+    }
+
+    fun updateSupporterSettings(frame: String? = null, hideName: Boolean? = null) {
+        val token = settings.authToken ?: return
+        _state.update { it.copy(supporterSaveBusy = true, supporterSaveMessage = null) }
+        viewModelScope.launch {
+            runCatching {
+                gateway.updateSupporter(
+                    "Bearer $token",
+                    com.anipulse.app.data.SupporterUpdateRequest(frame = frame, hideName = hideName),
+                )
+            }.onSuccess { res ->
+                _state.update {
+                    it.copy(
+                        supporter = res.supporter ?: it.supporter,
+                        supporterSaveBusy = false,
+                        supporterSaveMessage = if (res.ok) "Сохранено и синхронизировано с сайтом" else (res.error ?: "Не удалось сохранить"),
+                    )
+                }
+                if (res.ok) refreshStatsAndLeaderboard()
+            }.onFailure {
+                _state.update {
+                    it.copy(
+                        supporterSaveBusy = false,
+                        supporterSaveMessage = "Не удалось сохранить настройки",
+                    )
+                }
+            }
+        }
     }
 }

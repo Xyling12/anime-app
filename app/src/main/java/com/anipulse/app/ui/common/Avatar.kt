@@ -3,6 +3,7 @@ package com.anipulse.app.ui.common
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
@@ -13,6 +14,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import com.anipulse.app.R
 
 /** 12 иллюстрированных аниме-аватаров (общие с веб-версией). Индекс = id на сервере. */
@@ -59,7 +61,20 @@ fun Avatar(
     nick: String? = null,
     rev: Int = 0,
     accountId: Long? = null,
+    supporterFrame: String? = null,
 ) {
+    val frameColor = supporterFrameColor(supporterFrame)
+    val framedModifier = if (frameColor != null) {
+        modifier
+            .size(size)
+            .border(2.dp, frameColor, CircleShape)
+            .clip(CircleShape)
+    } else {
+        modifier
+            .size(size)
+            .clip(CircleShape)
+    }
+
     if (id == -1 && !nick.isNullOrBlank()) {
         coil.compose.AsyncImage(
             model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
@@ -71,7 +86,7 @@ fun Avatar(
                 .crossfade(false)
                 .build(),
             contentDescription = null,
-            modifier = modifier.size(size).clip(CircleShape),
+            modifier = framedModifier,
             contentScale = ContentScale.Crop,
         )
         return
@@ -80,10 +95,7 @@ fun Avatar(
     Image(
         painter = painterResource(AVATAR_DRAWABLES[idx]),
         contentDescription = AVATAR_PRESETS[idx].second,
-        modifier = modifier
-            .size(size)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surface),
+        modifier = framedModifier.background(MaterialTheme.colorScheme.surface),
         contentScale = ContentScale.Crop,
     )
 }
