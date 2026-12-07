@@ -3,7 +3,6 @@ package com.anipulse.app.ui.common
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
@@ -14,7 +13,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import com.anipulse.app.R
 
 /** 12 иллюстрированных аниме-аватаров (общие с веб-версией). Индекс = id на сервере. */
@@ -63,39 +61,34 @@ fun Avatar(
     accountId: Long? = null,
     supporterFrame: String? = null,
 ) {
-    val frameColor = supporterFrameColor(supporterFrame)
-    val framedModifier = if (frameColor != null) {
-        modifier
-            .size(size)
-            .border(2.dp, frameColor, CircleShape)
-            .clip(CircleShape)
-    } else {
-        modifier
-            .size(size)
-            .clip(CircleShape)
+    AnimeAvatarFrame(
+        frame = supporterFrame,
+        size = size,
+        modifier = modifier,
+    ) {
+        val innerMod = Modifier.size(size).clip(CircleShape)
+        if (id == -1 && !nick.isNullOrBlank()) {
+            coil.compose.AsyncImage(
+                model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
+                    .data(com.anipulse.app.data.Api.GATEWAY + "avatar-img?nick=" + java.net.URLEncoder.encode(nick, "UTF-8") + "&v=" + rev)
+                    // Immutable account id prevents a reused nickname from inheriting
+                    // the previous owner's in-memory image. Revision invalidates updates.
+                    .memoryCacheKey("avatar_${accountId ?: nick.lowercase()}_$rev")
+                    .diskCachePolicy(coil.request.CachePolicy.DISABLED)
+                    .crossfade(false)
+                    .build(),
+                contentDescription = null,
+                modifier = innerMod,
+                contentScale = ContentScale.Crop,
+            )
+        } else {
+            val idx = id.coerceIn(0, AVATAR_DRAWABLES.lastIndex)
+            Image(
+                painter = painterResource(AVATAR_DRAWABLES[idx]),
+                contentDescription = AVATAR_PRESETS[idx].second,
+                modifier = innerMod.background(MaterialTheme.colorScheme.surface),
+                contentScale = ContentScale.Crop,
+            )
+        }
     }
-
-    if (id == -1 && !nick.isNullOrBlank()) {
-        coil.compose.AsyncImage(
-            model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
-                .data(com.anipulse.app.data.Api.GATEWAY + "avatar-img?nick=" + java.net.URLEncoder.encode(nick, "UTF-8") + "&v=" + rev)
-                // Immutable account id prevents a reused nickname from inheriting
-                // the previous owner's in-memory image. Revision invalidates updates.
-                .memoryCacheKey("avatar_${accountId ?: nick.lowercase()}_$rev")
-                .diskCachePolicy(coil.request.CachePolicy.DISABLED)
-                .crossfade(false)
-                .build(),
-            contentDescription = null,
-            modifier = framedModifier,
-            contentScale = ContentScale.Crop,
-        )
-        return
-    }
-    val idx = id.coerceIn(0, AVATAR_DRAWABLES.lastIndex)
-    Image(
-        painter = painterResource(AVATAR_DRAWABLES[idx]),
-        contentDescription = AVATAR_PRESETS[idx].second,
-        modifier = framedModifier.background(MaterialTheme.colorScheme.surface),
-        contentScale = ContentScale.Crop,
-    )
 }

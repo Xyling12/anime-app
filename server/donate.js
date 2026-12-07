@@ -4,7 +4,7 @@
 const crypto = require('crypto');
 
 const DAY_MS = 24 * 3600 * 1000;
-const SUPPORTER_FRAMES = ['none', 'sakura', 'kitsune', 'neon'];
+const SUPPORTER_FRAMES = ['none', 'sakura', 'kitsune', 'neon', 'crimson'];
 const DEFAULT_FRAME = 'kitsune';
 const MIN_SUPPORTER_RUB = 50;
 const MONTHLY_COUNT_THRESHOLD = 5;

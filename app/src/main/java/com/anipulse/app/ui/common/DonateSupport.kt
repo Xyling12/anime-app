@@ -65,9 +65,10 @@ const val YOOMONEY_RECEIVER = "4100119648189567"
 private val PRESET_AMOUNTS = listOf(100, 250, 500, 1000)
 
 val SUPPORTER_FRAME_OPTIONS: List<Pair<String, String>> = listOf(
-    "kitsune" to "Кицунэ",
-    "sakura" to "Сакура",
-    "neon" to "Неон",
+    "kitsune" to "Огонь Кицунэ",
+    "sakura" to "Лепестки Сакуры",
+    "neon" to "Кибер-молния",
+    "crimson" to "Багряная луна",
     "none" to "Без рамки",
 )
 
@@ -76,6 +77,7 @@ fun supporterFrameColor(frame: String?): Color? = when (frame?.lowercase()) {
     "kitsune" -> Color(0xFFFBBF24)
     "sakura" -> Color(0xFFF472B6)
     "neon" -> Color(0xFF22D3EE)
+    "crimson" -> Color(0xFFF43F5E)
     else -> null
 }
 
