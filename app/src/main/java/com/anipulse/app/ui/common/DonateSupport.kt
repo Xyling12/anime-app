@@ -90,23 +90,24 @@ fun supporterDaysForAmount(amountRub: Int): Int {
     return ((amountRub / 100.0) * 30.0).toInt().coerceIn(30, 365)
 }
 
-/** Прямая ссылка на форму перевода ЮMoney с автопривязкой аккаунта (`label=ap_<userId>`). */
+/**
+ * Ссылка на серверный редирект /alapi/donate/pay, который создаёт свежую
+ * платёжную сессию ЮMoney (requestId) со стороны российского VPS и сразу
+ * открывает форму оплаты картой РФ или кошельком ЮMoney.
+ */
 fun buildYooMoneyQuickpayUrl(
     amountRub: Int,
     userId: Long = 0L,
-    receiver: String = YOOMONEY_RECEIVER,
+    @Suppress("UNUSED_PARAMETER") receiver: String = YOOMONEY_RECEIVER,
     paymentType: String = "AC",
 ): String {
-    val enc = { s: String -> URLEncoder.encode(s, "UTF-8") }
-    val labelPart = if (userId > 0L) "&label=${enc("ap_$userId")}" else ""
-    return "https://yoomoney.ru/quickpay/confirm" +
-        "?receiver=${enc(receiver)}" +
-        "&quickpay-form=button" +
-        "&paymentType=${enc(paymentType)}" +
-        "&sum=$amountRub" +
-        "&targets=AniPulse" +
-        "&successURL=${enc("$SUPPORT_PAGE_URL?paid=1")}" +
-        labelPart
+    val safeSum = amountRub.coerceIn(10, 50_000)
+    val safeType = if (paymentType.equals("PC", ignoreCase = true)) "PC" else "AC"
+    return buildString {
+        append("https://anipulsetv.ru/alapi/donate/pay?sum=").append(safeSum)
+        append("&type=").append(safeType)
+        if (userId > 0L) append("&uid=").append(userId)
+    }
 }
 
 /** Короткая ссылка для QR-кода на Android TV (крупный QR v3, читается с дивана). */

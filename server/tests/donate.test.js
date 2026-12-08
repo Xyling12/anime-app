@@ -14,6 +14,8 @@ const {
   supporterDaysForAmount,
   verifyYooMoneyNotification,
   buildDonateSummary,
+  buildYooMoneyQuickpayParams,
+  isSafeYooMoneyCheckoutUrl,
 } = require('../donate');
 
 const root = path.resolve(__dirname, '..', '..');
@@ -144,6 +146,22 @@ test('donate unit helpers validate labels, durations, signatures and monthly cou
   }, { nowMs: now });
   assert.equal(sHigh.showMonthlyCount, true);
   assert.equal(sHigh.monthlySupporters, 5);
+
+  const qp = buildYooMoneyQuickpayParams({
+    receiver: '4100119648189567',
+    amountRub: 250,
+    paymentType: 'AC',
+    userId: 42,
+  });
+  assert.equal(qp.get('receiver'), '4100119648189567');
+  assert.equal(qp.get('quickpay-form'), 'button');
+  assert.equal(qp.get('paymentType'), 'AC');
+  assert.equal(qp.get('sum'), '250');
+  assert.equal(qp.get('label'), 'ap_42');
+  assert.equal(qp.has('targets'), false);
+  assert.equal(isSafeYooMoneyCheckoutUrl('https://yoomoney.ru/transfer/quickpay?requestId=abc_123'), true);
+  assert.equal(isSafeYooMoneyCheckoutUrl('https://yoomoney.ru/transfer/quickpay/error?reason=default'), false);
+  assert.equal(isSafeYooMoneyCheckoutUrl('https://evil.example/transfer/quickpay?requestId=abc'), false);
 });
 
 test('YooMoney webhook grants supporter status, syncs across endpoints and stays idempotent', async () => {

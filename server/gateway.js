@@ -18,6 +18,8 @@ const {
   supporterPublicInfo,
   supporterCompactInfo,
   buildDonateSummary,
+  buildYooMoneyQuickpayParams,
+  isSafeYooMoneyCheckoutUrl,
 } = require('./donate');
 const {
   ByteLruCache,
@@ -2682,6 +2684,62 @@ async function handleDonateConfig(req, res) {
   });
 }
 
+/**
+ * Серверное создание платёжной сессии ЮMoney с редиректом 302 сразу на
+ * https://yoomoney.ru/transfer/quickpay?requestId=... — обходит сбои клиентских
+ * кросс-доменных POST-форм и мобильных браузеров.
+ */
+async function handleDonatePay(req, res) {
+  if (req.method !== 'GET') return jsonRes(res, 405, { error: 'method' });
+  if (tooMany(proxyIpHits, 'ym-pay:' + clientIp(req), 25, 60_000)) {
+    return jsonRes(res, 429, { error: 'rate limit' });
+  }
+  const parsed = new URL(req.url, 'http://local');
+  const rawSum = Number(parsed.searchParams.get('sum') || '250');
+  const rawType = parsed.searchParams.get('type') || 'AC';
+  const rawUid = Number(parsed.searchParams.get('uid') || '0');
+  const authed = authUser(req);
+  const effectiveUid = (Number.isSafeInteger(rawUid) && rawUid > 0)
+    ? rawUid
+    : (authed && Number.isSafeInteger(authed.id) && authed.id > 0 ? authed.id : 0);
+
+  const body = buildYooMoneyQuickpayParams({
+    receiver: YOOMONEY_RECEIVER,
+    amountRub: rawSum,
+    paymentType: rawType,
+    userId: effectiveUid,
+    successUrl: 'https://anipulsetv.ru/support?paid=1',
+  });
+
+  let checkoutUrl = '';
+  try {
+    const resp = await fetch('https://yoomoney.ru/quickpay/confirm', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'User-Agent': 'AniPulseGateway/1.2',
+      },
+      body: body.toString(),
+      redirect: 'manual',
+      signal: AbortSignal.timeout(10_000),
+    });
+    const loc = resp.headers.get('location') || '';
+    if (isSafeYooMoneyCheckoutUrl(loc)) {
+      checkoutUrl = loc;
+    }
+  } catch (err) {
+    console.warn('[donate/pay] yoomoney quickpay request failed:', err && err.message);
+  }
+
+  const targetUrl = checkoutUrl || `https://yoomoney.ru/to/${YOOMONEY_RECEIVER}`;
+  res.writeHead(302, {
+    Location: targetUrl,
+    'Cache-Control': 'no-store',
+    'Referrer-Policy': 'no-referrer',
+  });
+  res.end();
+}
+
 async function handleYooMoneyWebhook(req, res) {
   if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
   if (tooMany(proxyIpHits, 'ym-hook:' + clientIp(req), 60, 60_000)) {
@@ -4116,6 +4174,7 @@ async function route(req, res) {
     return handleAnilibriaFind(req, res);
   }
   if (req.url.startsWith('/alapi/donate/yoomoney-webhook')) return handleYooMoneyWebhook(req, res);
+  if (req.url.startsWith('/alapi/donate/pay')) return handleDonatePay(req, res);
   if (req.url.startsWith('/alapi/donate/config')) return handleDonateConfig(req, res);
   if (req.url.startsWith('/alapi/bugreport')) return handleBugReport(req, res);
   if (req.url.startsWith('/alapi/analytics/heartbeat')) return handleAnalyticsHeartbeat(req, res);

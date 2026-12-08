@@ -181,6 +181,37 @@ function buildDonateSummary(users, donationsDb, { nowMs = Date.now(), avatarOf, 
   };
 }
 
+/**
+ * Собирает POST-поля для официального эндпоинта https://yoomoney.ru/quickpay/confirm
+ * строго по актуальной спецификации ЮMoney (без устаревшего targets).
+ */
+function buildYooMoneyQuickpayParams({
+  receiver,
+  amountRub,
+  paymentType = 'AC',
+  userId = 0,
+  successUrl = 'https://anipulsetv.ru/support?paid=1',
+}) {
+  const safeSum = Math.max(10, Math.min(50000, Math.round(Number(amountRub) || 250)));
+  const safeType = String(paymentType || '').toUpperCase() === 'PC' ? 'PC' : 'AC';
+  const params = new URLSearchParams();
+  params.set('receiver', String(receiver || '').replace(/\D/g, ''));
+  params.set('quickpay-form', 'button');
+  params.set('paymentType', safeType);
+  params.set('sum', String(safeSum));
+  if (successUrl) params.set('successURL', String(successUrl));
+  const uid = Number(userId);
+  if (Number.isSafeInteger(uid) && uid > 0) {
+    params.set('label', `ap_${uid}`);
+  }
+  return params;
+}
+
+/** Жёсткая проверка redirect-ссылки ЮMoney — исключает open redirect. */
+function isSafeYooMoneyCheckoutUrl(url) {
+  return typeof url === 'string' && /^https:\/\/yoomoney\.ru\/transfer\/quickpay\?requestId=[A-Za-z0-9_%-]+$/.test(url);
+}
+
 module.exports = {
   DAY_MS,
   SUPPORTER_FRAMES,
@@ -195,4 +226,6 @@ module.exports = {
   supporterPublicInfo,
   supporterCompactInfo,
   buildDonateSummary,
+  buildYooMoneyQuickpayParams,
+  isSafeYooMoneyCheckoutUrl,
 };
