@@ -1752,6 +1752,30 @@ fun LeaderboardDialog(
             } else {
                 Text("Рейтинг зрителей", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
                 Text("Порядок по числу просмотренных серий", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                // Предупреждение о плановом сбросе таблицы лидеров при переходе на новую систему подсчёта.
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = com.anipulse.app.ui.theme.AniPulseTokens.RatingGold.copy(alpha = 0.12f),
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        com.anipulse.app.ui.theme.AniPulseTokens.RatingGold.copy(alpha = 0.38f),
+                    ),
+                ) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            "Обновление системы рейтинга",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = com.anipulse.app.ui.theme.AniPulseTokens.RatingGold,
+                        )
+                        Text(
+                            "Таблица рейтинга зрителей будет сброшена из-за изменения системы подсчёта. История просмотров, списки «Моё» и достижения сохранятся.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
                 Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     periods.forEach { (id, label) ->
                         val shape = RoundedCornerShape(8.dp)
