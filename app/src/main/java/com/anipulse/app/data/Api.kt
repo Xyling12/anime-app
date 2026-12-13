@@ -6,7 +6,12 @@ package com.anipulse.app.data
  * Сменить домен позже — только здесь.
  */
 object Api {
-    const val GATEWAY = "https://anipulsetv.ru/alapi/"
+    const val PRIMARY_HOST = "anipulsetv.ru"
+    const val FALLBACK_HOST = "anipulsetv.duckdns.org"
+    const val FALLBACK_PORT = 8443
+    val TRUSTED_HOSTS = setOf(PRIMARY_HOST, FALLBACK_HOST)
+
+    const val GATEWAY = "https://$PRIMARY_HOST/alapi/"
 
     const val SHIKIMORI = GATEWAY + "shikimori/"
     const val ANILIBRIA = GATEWAY + "anilibria/"

@@ -3,6 +3,7 @@ package com.anipulse.app.di
 import android.content.Context
 import com.anipulse.app.BuildConfig
 import com.anipulse.app.data.Api
+import com.anipulse.app.data.GatewayFailoverInterceptor
 import com.anipulse.app.data.anilibria.AnilibriaApi
 import com.anipulse.app.data.shikimori.ShikimoriApi
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
@@ -34,6 +35,7 @@ object NetworkModule {
         .readTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)
         .retryOnConnectionFailure(true)
+        .addInterceptor(GatewayFailoverInterceptor())
         .addInterceptor { chain ->
             chain.proceed(
                 chain.request().newBuilder()
@@ -75,7 +77,7 @@ object NetworkModule {
                 .addInterceptor { chain ->
                     val req = chain.request()
                     if (req.header("Authorization") != null &&
-                        (!req.url.isHttps || req.url.host != "anipulsetv.ru")
+                        (!req.url.isHttps || req.url.host !in Api.TRUSTED_HOSTS)
                     ) {
                         throw java.io.IOException("Blocked Authorization header for untrusted host")
                     }

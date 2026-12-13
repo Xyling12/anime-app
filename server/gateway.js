@@ -975,9 +975,17 @@ function isHttpsRequest(req) {
   const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
   return Boolean(req.socket && req.socket.encrypted) || proto === 'https';
 }
+const MIRROR_ORIGINS = new Set([
+  'https://anipulsetv.duckdns.org:8443',
+  ...String(process.env.ANIPULSE_MIRROR_ORIGINS || '')
+    .split(',')
+    .map(s => s.trim().replace(/\/+$/, ''))
+    .filter(Boolean),
+]);
 function isAllowedOrigin(origin) {
   if (!origin) return false;
   if (/^https:\/\/(www\.)?anipulsetv\.ru$/.test(origin)) return true;
+  if (MIRROR_ORIGINS.has(origin)) return true;
   if (process.env.ANIPULSE_DEV_CORS === '1' && /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin)) return true;
   return false;
 }
@@ -1067,7 +1075,26 @@ function recentHits(map, key, windowMs) {
   const now = Date.now();
   return (map.get(key) || []).filter(t => now - t < windowMs).length;
 }
+const EDGE_PROXY_SECRET = process.env.ANIPULSE_EDGE_SECRET || (() => {
+  try { return fs.readFileSync(dataPath('edge-proxy-secret'), 'utf8').trim(); } catch (_) { return ''; }
+})();
+function isTrustedEdgeProxy(req) {
+  if (!EDGE_PROXY_SECRET) return false;
+  const provided = String(req.headers['x-anipulse-edge-secret'] || '').trim();
+  if (!provided || provided.length !== EDGE_PROXY_SECRET.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(provided, 'utf8'), Buffer.from(EDGE_PROXY_SECRET, 'utf8'));
+  } catch (_) {
+    return false;
+  }
+}
 function clientIp(req) {
+  // Если запрос пришёл через наш зарубежный edge-прокси с валидным общим секретом,
+  // берём реальный IP клиента из X-Anipulse-Client-IP, чтобы VPN-пользователи не делили один лимит.
+  if (isTrustedEdgeProxy(req)) {
+    const edgeIp = String(req.headers['x-anipulse-client-ip'] || '').split(',')[0].trim();
+    if (/^[0-9a-fA-F:.]{3,45}$/.test(edgeIp)) return edgeIp;
+  }
   // Caddy ДОПИСЫВАЕТ реальный IP в конец X-Forwarded-For, не удаляя то, что прислал клиент —
   // поэтому доверяем ПОСЛЕДНЕМУ элементу, а не первому (иначе клиент подделывает [0] и обходит rate-limit).
   const xff = (req.headers['x-forwarded-for'] || '').split(',').map(s => s.trim()).filter(Boolean);
@@ -4403,11 +4430,6 @@ async function route(req, res) {
   }
   const isDirectLoopback = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket?.remoteAddress)
     && !req.headers['x-forwarded-for'];
-  const proxyLimit = isDirectLoopback ? 1200 : 300;
-  if (tooMany(proxyIpHits, `proxy:${clientIp(req)}`, proxyLimit, 60_000)) {
-    res.writeHead(429, { 'Content-Type': 'application/json; charset=utf-8', 'Retry-After': '60' });
-    return res.end(JSON.stringify({ error: 'too many proxy requests' }));
-  }
   if (alias === 'shikimori') {
     const detail = normalizedUrl.pathname.match(/^\/api\/animes\/(\d+)(?:\/.*)?$/);
     if (detail && BLOCKED_ANIME_IDS.has(Number(detail[1]))) {
@@ -4417,11 +4439,22 @@ async function route(req, res) {
   }
   // Постеры не меняются по URL — неделя клиентского кэша (дисковый кэш Coil),
   // повторные заходы в каталог больше не тянут картинки по сети вообще.
+  // Кэш проверяем ДО строгого IP-лимита на апстрим, чтобы пользователи за общим IP VPN
+  // не получали 429 на уже закэшированных ответах каталога и постеров.
   const store = policy.kind === 'json' ? jsonCache : cache;
   const hit = store.get(target);
   if (hit) {
+    if (!isDirectLoopback && tooMany(proxyIpHits, `proxy-hit:${clientIp(req)}`, 1800, 60_000)) {
+      res.writeHead(429, { 'Content-Type': 'application/json; charset=utf-8', 'Retry-After': '60' });
+      return res.end(JSON.stringify({ error: 'too many proxy requests' }));
+    }
     res.writeHead(hit.status, safeProxyHeaders(hit.ctype, { cacheHit: true }));
     return res.end(hit.body);
+  }
+  const proxyLimit = isDirectLoopback ? 1200 : 300;
+  if (tooMany(proxyIpHits, `proxy:${clientIp(req)}`, proxyLimit, 60_000)) {
+    res.writeHead(429, { 'Content-Type': 'application/json; charset=utf-8', 'Retry-After': '60' });
+    return res.end(JSON.stringify({ error: 'too many proxy requests' }));
   }
 
   // Сходить к источнику и положить удачный ответ в кэш. Один запрос на адрес,
