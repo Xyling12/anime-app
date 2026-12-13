@@ -48,13 +48,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.animation.AnimatedVisibilityScope
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionLayout
-import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -79,12 +73,6 @@ import com.anipulse.app.ui.catalog.CatalogScreen
 import com.anipulse.app.ui.player.PlayerScreen
 import com.anipulse.app.ui.theme.AnimeLibTheme
 import com.anipulse.app.ui.title.TitleScreen
-
-@OptIn(ExperimentalSharedTransitionApi::class)
-val LocalSharedTransitionScope = compositionLocalOf<SharedTransitionScope?> { null }
-
-@OptIn(ExperimentalSharedTransitionApi::class)
-val LocalAnimatedVisibilityScope = compositionLocalOf<AnimatedVisibilityScope?> { null }
 
 private data class Tab(val route: String, val label: String, val activeIcon: ImageVector, val inactiveIcon: ImageVector)
 
@@ -358,82 +346,71 @@ fun AnimeLibRoot(
             },
         ) { padding ->
         Box(Modifier.fillMaxSize().padding(if (currentTab != null) padding else androidx.compose.foundation.layout.PaddingValues(0.dp))) {
-            @OptIn(ExperimentalSharedTransitionApi::class)
-            SharedTransitionLayout {
-                CompositionLocalProvider(LocalSharedTransitionScope provides this@SharedTransitionLayout) {
-                    NavHost(
-                        navController = navController,
-                        startDestination = "home",
-                        modifier = Modifier,
-                        enterTransition = {
-                            fadeIn(tween(300)) + scaleIn(tween(300), initialScale = 0.98f)
+            NavHost(
+                navController = navController,
+                startDestination = "home",
+                modifier = Modifier,
+                enterTransition = {
+                    fadeIn(tween(300)) + scaleIn(tween(300), initialScale = 0.98f)
+                },
+                exitTransition = {
+                    fadeOut(tween(200)) + scaleOut(tween(200), targetScale = 1.02f)
+                },
+                popEnterTransition = { fadeIn(tween(300)) + scaleIn(tween(300), initialScale = 0.98f) },
+                popExitTransition = { fadeOut(tween(200)) + scaleOut(tween(200), targetScale = 1.02f) },
+            ) {
+                composable("home") {
+                    com.anipulse.app.ui.home.HomeScreen(
+                        onTitleClick = { id -> navController.navigate("title/$id") },
+                        onResume = { id, episode -> navController.navigate("title/$id?resumeEpisode=$episode") },
+                        onSchedule = { updates ->
+                            navController.switchTab("schedule")
+                            navController.getBackStackEntry("schedule").savedStateHandle["homeScheduleTab"] = if (updates) 1 else 0
                         },
-                        exitTransition = {
-                            fadeOut(tween(200)) + scaleOut(tween(200), targetScale = 1.02f)
+                        onRankings = { achievements ->
+                            navController.switchTab("profile")
+                            navController.getBackStackEntry("profile").savedStateHandle["homeRankings"] = achievements
                         },
-                        popEnterTransition = { fadeIn(tween(300)) + scaleIn(tween(300), initialScale = 0.98f) },
-                        popExitTransition = { fadeOut(tween(200)) + scaleOut(tween(200), targetScale = 1.02f) },
-                    ) {
-                        composable("home") {
-                            CompositionLocalProvider(LocalAnimatedVisibilityScope provides this@composable) {
-                                com.anipulse.app.ui.home.HomeScreen(
-                                    onTitleClick = { id -> navController.navigate("title/$id") },
-                                    onResume = { id, episode -> navController.navigate("title/$id?resumeEpisode=$episode") },
-                                    onSchedule = { updates ->
-                                        navController.switchTab("schedule")
-                                        navController.getBackStackEntry("schedule").savedStateHandle["homeScheduleTab"] = if (updates) 1 else 0
-                                    },
-                                    onRankings = { achievements ->
-                                        navController.switchTab("profile")
-                                        navController.getBackStackEntry("profile").savedStateHandle["homeRankings"] = achievements
-                                    },
-                                    onManageSupport = {
-                                        navController.switchTab("profile")
-                                        navController.getBackStackEntry("profile").savedStateHandle["openSupportSettings"] = true
-                                    },
-                                    onShowAll = { section ->
-                                        if (section == com.anipulse.app.ui.home.HomeSection.CONTINUE) {
-                                            navController.switchTab("library")
-                                            navController.getBackStackEntry("library")
-                                                .savedStateHandle["initialFilter"] = "watching"
-                                        } else {
-                                            navController.navigate("home_all/${section.route}")
-                                        }
-                                    },
-                                )
+                        onManageSupport = {
+                            navController.switchTab("profile")
+                            navController.getBackStackEntry("profile").savedStateHandle["openSupportSettings"] = true
+                        },
+                        onShowAll = { section ->
+                            if (section == com.anipulse.app.ui.home.HomeSection.CONTINUE) {
+                                navController.switchTab("library")
+                                navController.getBackStackEntry("library")
+                                    .savedStateHandle["initialFilter"] = "watching"
+                            } else {
+                                navController.navigate("home_all/${section.route}")
                             }
-                        }
-                        composable("home_all/{section}") { entry ->
-                            CompositionLocalProvider(LocalAnimatedVisibilityScope provides this@composable) {
-                                com.anipulse.app.ui.home.HomeAllScreen(
-                                    section = com.anipulse.app.ui.home.HomeSection.fromRoute(entry.arguments?.getString("section")),
-                                    onBack = { navController.popBackStack() },
-                                    onTitleClick = { id -> navController.navigate("title/$id") },
-                                )
-                            }
-                        }
+                        },
+                    )
+                }
+                composable("home_all/{section}") { entry ->
+                    com.anipulse.app.ui.home.HomeAllScreen(
+                        section = com.anipulse.app.ui.home.HomeSection.fromRoute(entry.arguments?.getString("section")),
+                        onBack = { navController.popBackStack() },
+                        onTitleClick = { id -> navController.navigate("title/$id") },
+                    )
+                }
                 composable("catalog") { entry ->
                     val initialGenreId = remember(entry) {
                         entry.savedStateHandle.remove<Long>("initialGenreId")
                     }
-                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this@composable) {
-                        CatalogScreen(
-                            onTitleClick = { id -> navController.navigate("title/$id") },
-                            initialGenreId = initialGenreId,
-                        )
-                    }
+                    CatalogScreen(
+                        onTitleClick = { id -> navController.navigate("title/$id") },
+                        initialGenreId = initialGenreId,
+                    )
                 }
                 composable("schedule") { entry ->
                     val requestedTab by remember(entry) {
                         entry.savedStateHandle.getStateFlow<Int?>("homeScheduleTab", null)
                     }.collectAsState()
-                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this@composable) {
-                        com.anipulse.app.ui.schedule.ScheduleScreen(
-                            onTitleClick = { id -> navController.navigate("title/$id") },
-                            requestedTab = requestedTab,
-                            onConsumeRequestedTab = { entry.savedStateHandle["homeScheduleTab"] = null as Int? },
-                        )
-                    }
+                    com.anipulse.app.ui.schedule.ScheduleScreen(
+                        onTitleClick = { id -> navController.navigate("title/$id") },
+                        requestedTab = requestedTab,
+                        onConsumeRequestedTab = { entry.savedStateHandle["homeScheduleTab"] = null as Int? },
+                    )
                 }
                 composable("library") { entry ->
                     val initialFilter = remember(entry) {
@@ -459,7 +436,7 @@ fun AnimeLibRoot(
                         onConsumeRequestedRankings = { entry.savedStateHandle["homeRankings"] = null as Boolean? },
                         requestedSupportSettings = requestedSupportSettings,
                         onConsumeRequestedSupportSettings = { entry.savedStateHandle["openSupportSettings"] = false },
-                    ) 
+                    )
                 }
 
                 composable(
@@ -471,19 +448,17 @@ fun AnimeLibRoot(
                     enterTransition = { pushEnter }, exitTransition = { pushExit },
                     popEnterTransition = { pushPopEnter }, popExitTransition = { pushPopExit },
                 ) { entry ->
-                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this@composable) {
-                        TitleScreen(
-                            resumeEpisode = entry.arguments?.getInt("resumeEpisode") ?: 0,
-                            onBack = { navController.popBackStack() },
-                            onPlay = { navController.navigate("player") },
-                            onOpenTitle = { id -> navController.navigate("title/$id") },
-                            onGenreClick = { genreId ->
-                                navController.switchTab("catalog")
-                                navController.getBackStackEntry("catalog")
-                                    .savedStateHandle["initialGenreId"] = genreId
-                            },
-                        )
-                    }
+                    TitleScreen(
+                        resumeEpisode = entry.arguments?.getInt("resumeEpisode") ?: 0,
+                        onBack = { navController.popBackStack() },
+                        onPlay = { navController.navigate("player") },
+                        onOpenTitle = { id -> navController.navigate("title/$id") },
+                        onGenreClick = { genreId ->
+                            navController.switchTab("catalog")
+                            navController.getBackStackEntry("catalog")
+                                .savedStateHandle["initialGenreId"] = genreId
+                        },
+                    )
                 }
 
                 composable(
@@ -506,10 +481,8 @@ fun AnimeLibRoot(
             }
         }
         }
-        }
         com.anipulse.app.ui.common.AchievementToastOverlay()
         }
-    }
     }
     }
 }

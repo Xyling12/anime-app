@@ -28,6 +28,7 @@ See [`CLAUDE.md`](CLAUDE.md) and [`docs/ANDROID_SECURITY.md`](docs/ANDROID_SECUR
 ## Build & QA conventions
 
 - Product flavors: `direct` (OTA self-update enabled) and `rustore` (store-compliant, OTA disabled).
+- **Bug & crash triage rule**: Before starting a bug-fix cycle, planning a new feature wave, or preparing any new release (`versionCode` bump), ALWAYS inspect live server crash & user bug reports first via `ssh root@anipulsetv.ru "node /opt/anipulse/bug-report-store.js --days 30"` (stored in `/opt/anipulse/bug-reports.jsonl`, no email access needed) and prioritize any recurring crashes or TV/mobile UX regressions on the latest release.
 - Verify changes with `./gradlew testDirectDebugUnitTest` and `node --test "server/tests/*.test.js"`, or run the unified preflight check: `powershell -ExecutionPolicy Bypass -File scripts\preflight.ps1` (add `-RunTests` for the full sequential suite).
 - Keep release versions synchronized across all 4 manifests: `app/build.gradle.kts` (`versionCode` + `versionName`), `server/app-version.json`, `server/deploy/app-version.json`, and `../anipulse-web/src/lib/app-meta.ts` (`APP_VERSION`).
 - On Windows, run Gradle builds and Next.js (`next build`) **sequentially**, and run `.\gradlew.bat --stop` after Gradle tasks to conserve virtual commit memory.

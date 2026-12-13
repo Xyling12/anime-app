@@ -1292,8 +1292,22 @@ function sendMail(to, subject, text, html) {
 }
 const BUGREPORT_FILE = dataPath('bugreport.json');
 const BUG_REPORTS_LOG = dataPath('bug-reports.jsonl');
+function bugReportConfig() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(BUGREPORT_FILE, 'utf8'));
+    if (raw && typeof raw === 'object') {
+      return {
+        emailEnabled: raw.emailEnabled !== false,
+        to: raw.to || null,
+      };
+    }
+  } catch (e) {}
+  return { emailEnabled: true, to: null };
+}
 function bugReportTo() {
-  try { return JSON.parse(fs.readFileSync(BUGREPORT_FILE, 'utf8')).to; } catch (e) {}
+  const cfg = bugReportConfig();
+  if (!cfg.emailEnabled) return null;
+  if (cfg.to) return cfg.to;
   try { return JSON.parse(fs.readFileSync(SMTP_FILE, 'utf8')).user; } catch (e) { return null; }
 }
 
@@ -2872,17 +2886,32 @@ async function handleDonatePay(req, res) {
 async function handleYooMoneyWebhook(req, res) {
   if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
   if (tooMany(proxyIpHits, 'ym-hook:' + clientIp(req), 60, 60_000)) {
+    console.warn('[yoomoney-webhook] rate limited');
     return jsonRes(res, 429, { error: 'rate limit' });
   }
   const raw = await readRawBody(req, 32 * 1024);
-  if (raw == null) return jsonRes(res, 400, { error: 'bad body' });
+  if (raw == null) {
+    console.warn('[yoomoney-webhook] bad body');
+    return jsonRes(res, 400, { error: 'bad body' });
+  }
   const params = Object.fromEntries(new URLSearchParams(raw).entries());
   const verified = verifyYooMoneyNotification(params, getYooMoneySecret());
   if (!verified.ok) {
+    console.warn('[yoomoney-webhook] rejected:', verified.reason, {
+      type: params.notification_type || '',
+      op: params.operation_id || '',
+      amount: params.amount || '',
+      currency: params.currency || '',
+      label: params.label || '',
+      test: params.test_notification || '',
+      keys: Object.keys(params).sort(),
+      sha1Len: String(params.sha1_hash || '').length,
+    });
     const code = verified.reason === 'secret_not_configured' ? 503 : 403;
     return jsonRes(res, code, { ok: false, reason: verified.reason });
   }
   if (verified.isTest) {
+    console.log('[yoomoney-webhook] test notification verified OK', { op: verified.operationId, label: params.label || '' });
     return jsonRes(res, 200, { ok: true, test: true });
   }
   const donationsDb = loadJson(DONATIONS_FILE, { operations: {}, history: [] });
@@ -2926,6 +2955,7 @@ async function handleYooMoneyWebhook(req, res) {
   donationsDb.history.push(record);
   if (donationsDb.history.length > 2000) donationsDb.history = donationsDb.history.slice(-2000);
   saveJson(DONATIONS_FILE, donationsDb);
+  console.log('[yoomoney-webhook] processed:', { op: record.operationId, amount: creditedAmount, label: params.label || '', grantedUserId, days: record.days });
   return jsonRes(res, 200, { ok: true, grantedUserId, days: record.days });
 }
 

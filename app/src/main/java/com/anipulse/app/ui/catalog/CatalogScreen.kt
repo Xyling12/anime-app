@@ -1,4 +1,3 @@
-@file:OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class)
 package com.anipulse.app.ui.catalog
 
 import androidx.compose.ui.focus.FocusDirection
@@ -341,6 +340,7 @@ fun CatalogScreen(
                         }
                     }
                 }
+                val uniqueItems = remember(state.items) { state.items.distinctBy { it.id } }
                 LazyVerticalGrid(
                     state = gridState,
                     columns = GridCells.Adaptive(155.dp),
@@ -348,7 +348,7 @@ fun CatalogScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    itemsIndexed(state.items, key = { _, a -> a.id }) { _, anime ->
+                    itemsIndexed(uniqueItems, key = { _, a -> a.id }) { _, anime ->
                         PosterCard(
                             anime = anime,
                             pulseRating = state.pulseRatings[anime.id],
@@ -368,7 +368,6 @@ fun CatalogScreen(
     }
 }
 
-@androidx.compose.animation.ExperimentalSharedTransitionApi
 @Composable
 fun PosterCard(anime: ShikiAnime, onClick: () -> Unit, pulseRating: Double? = null) {
     Surface(
@@ -405,9 +404,6 @@ fun PosterCard(anime: ShikiAnime, onClick: () -> Unit, pulseRating: Double? = nu
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            
-            val sharedTransitionScope = com.anipulse.app.ui.LocalSharedTransitionScope.current
-            val animatedVisibilityScope = com.anipulse.app.ui.LocalAnimatedVisibilityScope.current
             
             val preferFull = com.anipulse.app.ui.common.rememberAdaptiveLayout().widthClass != com.anipulse.app.ui.common.WidthClass.COMPACT
             var posterUrl by remember(anime.id, preferFull) {

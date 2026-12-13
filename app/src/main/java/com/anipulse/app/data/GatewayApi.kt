@@ -354,6 +354,7 @@ data class BugReportRequest(
     val contact: String? = null,
     val device: String? = null,
     val osVersion: String? = null,
+    val appVersion: String? = null,
 )
 
 @Serializable

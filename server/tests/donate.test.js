@@ -12,6 +12,7 @@ const { spawn } = require('node:child_process');
 const {
   parseDonateLabel,
   supporterDaysForAmount,
+  computeYooMoneySign,
   verifyYooMoneyNotification,
   buildDonateSummary,
   buildYooMoneyQuickpayParams,
@@ -266,4 +267,61 @@ test('YooMoney webhook grants supporter status, syncs across endpoints and stays
   const adminGrant = await api('/alapi/admin/supporter', 'POST', { nick: 'SupporterFan', days: 30 }, tokenAdmin);
   assert.equal(adminGrant.status, 200);
   assert.ok(adminGrant.json.supporter.until > firstUntil);
+});
+
+test('YooMoney 2026 HMAC-SHA256 sign verification matches official vector and grants supporter without sha1_hash', async () => {
+  // Официальный вектор из yoomoney.ru/docs/wallet/using-api/notification-p2p-incoming
+  const docParams = {
+    notification_type: 'p2p-incoming',
+    operation_id: '904035776918098009',
+    amount: '0.99',
+    withdraw_amount: '1.00',
+    currency: '643',
+    datetime: '2014-04-28T16:31:28Z',
+    sender: '41003188981230',
+    codepro: 'false',
+    label: 'YM.label.12345',
+    test_notification: 'false',
+    unaccepted: 'false',
+    sha1_hash: '8693ddf402fe5dcc4c4744d466cabada2628148c',
+  };
+  assert.equal(
+    computeYooMoneySign(docParams, 'secret123'),
+    '4bedafb2449a' + 'c38785e806398b87af91926322e64835692ebadd9b22c2edea41',
+  );
+
+  // Реальный формат 2026 года: без sha1_hash, только HMAC-SHA256 `sign`
+  const modernPayload = {
+    notification_type: 'card-incoming',
+    operation_id: 'op-modern-sign-1',
+    amount: '242.50',
+    withdraw_amount: '250.00',
+    currency: '643',
+    datetime: '2026-12-13T17:41:00Z',
+    sender: '',
+    codepro: 'false',
+    label: 'ap_1',
+    operation_label: '30f1',
+    bill_id: '',
+  };
+  modernPayload.sign = computeYooMoneySign(modernPayload, fixtureKey);
+
+  const verified = verifyYooMoneyNotification(modernPayload, fixtureKey);
+  assert.equal(verified.ok, true);
+  assert.equal(verified.userId, 1);
+
+  const badVerified = verifyYooMoneyNotification({ ...modernPayload, amount: '999.00' }, fixtureKey);
+  assert.equal(badVerified.ok, false);
+  assert.equal(badVerified.reason, 'sign_mismatch');
+
+  const res = await fetch(baseUrl + '/alapi/donate/yoomoney-webhook', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(modernPayload).toString(),
+  });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.grantedUserId, 1);
+  assert.equal(body.days, 75);
 });

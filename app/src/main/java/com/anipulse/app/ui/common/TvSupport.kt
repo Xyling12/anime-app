@@ -61,8 +61,8 @@ fun Modifier.tvFocusHighlight(
             scaleY = scale
         }
         .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
-        .then(
-            if (focused) Modifier.background(focusedBackground, shape).border(borderWidth, borderColor, shape)
-            else Modifier
-        )
+        // Цепочка модификаторов остаётся структурно постоянной — условный .then(if (focused) ...)
+        // пересоздаёт узлы в LazyRow/LazyColumn и срывает D-pad фокус на Android TV.
+        .background(if (focused) focusedBackground else Color.Transparent, shape)
+        .border(borderWidth, if (focused) borderColor else Color.Transparent, shape)
 }

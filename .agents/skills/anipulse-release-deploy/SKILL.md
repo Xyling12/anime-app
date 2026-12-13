@@ -9,6 +9,16 @@ description: >-
 
 # AniPulse Release, Deployment & Communications Runbook
 
+## 0. Pre-Release Bug & Crash Triage (ALWAYS Run Before Version Bump!)
+
+Before bumping `versionCode` / `versionName` or building release APKs, inspect live user bug reports and crash stack traces stored on `anipulsetv.ru` (`/opt/anipulse/bug-reports.jsonl`):
+
+```powershell
+ssh -o BatchMode=yes root@anipulsetv.ru "node /opt/anipulse/bug-report-store.js --days 30"
+```
+
+Review grouped crashes (`topCrashes`) and user messages (`recentUserReports`) — especially any issues on the latest release or Android TV — before shipping the next update.
+
 ## 1. Version Check & Four-Manifest Bump (BEFORE Any Build or Post!)
 
 **CRITICAL RULE — NEVER SKIP:**

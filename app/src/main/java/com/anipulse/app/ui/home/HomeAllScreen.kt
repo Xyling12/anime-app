@@ -53,7 +53,7 @@ import com.anipulse.app.ui.catalog.PosterCard
 import com.anipulse.app.ui.catalog.CatalogViewModel
 import com.anipulse.app.ui.common.topSafePadding
 
-@OptIn(ExperimentalMaterial3Api::class, androidx.compose.animation.ExperimentalSharedTransitionApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeAllScreen(
     section: HomeSection?,
@@ -147,15 +147,16 @@ fun HomeAllScreen(
             if ((state.isLoading || catalogState.isLoading) && anime.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             } else {
+                val uniqueAnime = androidx.compose.runtime.remember(anime) { anime.distinctBy { it.id } }
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(150.dp),
                     contentPadding = PaddingValues(16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    itemsIndexed(anime, key = { _, item -> item.id }) { index, item ->
-                        if (isCatalogSection && index >= anime.lastIndex - 5) {
-                            LaunchedEffect(anime.size) { catalogViewModel.loadNextPage() }
+                    itemsIndexed(uniqueAnime, key = { _, item -> item.id }) { index, item ->
+                        if (isCatalogSection && index >= uniqueAnime.lastIndex - 5) {
+                            LaunchedEffect(uniqueAnime.size) { catalogViewModel.loadNextPage() }
                         }
                         val rating = if (section == HomeSection.FOR_YOU) state.pulseRatings[item.id] else catalogState.pulseRatings[item.id]
                         PosterCard(item, onClick = { onTitleClick(item.id) }, pulseRating = rating)

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -87,6 +88,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -1453,29 +1455,53 @@ private fun AuthDialog(
     val isForgot = step == "forgot"
 
     val context = androidx.compose.ui.platform.LocalContext.current
+    val isTv = com.anipulse.app.ui.common.rememberIsTv()
+    val scrollState = rememberScrollState()
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         SecureDialogWindow()
-        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background.copy(alpha = 0.95f))) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background.copy(alpha = 0.95f))
+                .imePadding(),
+        ) {
             Text(
                 "‹",
-                modifier = Modifier.padding(start = 20.dp, top = 54.dp).clickable(onClick = onDismiss).padding(8.dp),
+                modifier = Modifier
+                    .padding(start = 20.dp, top = if (isTv) 18.dp else 54.dp)
+                    .tvFocusHighlight(CircleShape, scaleFocused = 1.05f)
+                    .clip(CircleShape)
+                    .clickable(onClick = onDismiss)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 style = MaterialTheme.typography.headlineMedium,
                 color = MaterialTheme.colorScheme.onBackground,
             )
         Surface(
-            modifier = Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = 22.dp),
+            modifier = Modifier
+                .align(Alignment.Center)
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = if (isTv) 14.dp else 24.dp),
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             tonalElevation = 0.dp,
         ) {
-            Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(Modifier.size(68.dp).clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-                    Text("A", style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Black)
-                    Text("⌁", modifier = Modifier.align(Alignment.BottomCenter), color = Color(0xFFFF4D8D), fontWeight = FontWeight.Bold)
+            Column(
+                Modifier
+                    .verticalScroll(scrollState)
+                    .padding(if (isTv) 18.dp else 22.dp),
+                verticalArrangement = Arrangement.spacedBy(if (isTv) 9.dp else 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (!isTv) {
+                    Box(Modifier.size(68.dp).clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+                        Text("A", style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Black)
+                        Text("⌁", modifier = Modifier.align(Alignment.BottomCenter), color = Color(0xFFFF4D8D), fontWeight = FontWeight.Bold)
+                    }
                 }
                 Text(
                     if (isRegister) "Создать аккаунт" else if (isForgot) "Восстановление пароля" else "Вход",
@@ -1483,66 +1509,144 @@ private fun AuthDialog(
                     fontWeight = FontWeight.Bold,
                 )
                 if (isForgot) {
-                    OutlinedTextField(value = email, onValueChange = { email = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Почта аккаунта") }, singleLine = true, enabled = !resetCodeSent, shape = RoundedCornerShape(12.dp))
+                    OutlinedTextField(
+                        value = email,
+                        onValueChange = { email = it },
+                        modifier = Modifier.fillMaxWidth().tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1f),
+                        label = { Text("Почта аккаунта") },
+                        singleLine = true,
+                        enabled = !resetCodeSent,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
+                        shape = RoundedCornerShape(12.dp),
+                    )
                     if (resetCodeSent) {
                         Text("Код отправлен на почту (проверьте и папку «Спам»).", style = MaterialTheme.typography.bodySmall)
                         OutlinedTextField(
                             value = code,
                             onValueChange = { code = it },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1f),
                             label = { Text("Код из письма") },
                             singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false, imeAction = ImeAction.Next),
                             shape = RoundedCornerShape(12.dp),
                         )
                         OutlinedTextField(
-                            value = pw, onValueChange = { pw = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Новый пароль") }, singleLine = true, shape = RoundedCornerShape(12.dp),
+                            value = pw,
+                            onValueChange = { pw = it },
+                            modifier = Modifier.fillMaxWidth().tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1f),
+                            label = { Text("Новый пароль") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
                             visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Done),
                         )
                     }
                 } else if (isRegister) {
-                    OutlinedTextField(value = nick, onValueChange = { nick = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Ник") }, singleLine = true, shape = RoundedCornerShape(12.dp))
-                    OutlinedTextField(value = email, onValueChange = { email = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Почта") }, singleLine = true, shape = RoundedCornerShape(12.dp))
+                    OutlinedTextField(
+                        value = nick,
+                        onValueChange = { nick = it },
+                        modifier = Modifier.fillMaxWidth().tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1f),
+                        label = { Text("Ник") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        shape = RoundedCornerShape(12.dp),
+                    )
+                    OutlinedTextField(
+                        value = email,
+                        onValueChange = { email = it },
+                        modifier = Modifier.fillMaxWidth().tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1f),
+                        label = { Text("Почта") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
+                        shape = RoundedCornerShape(12.dp),
+                    )
                 } else {
-                    OutlinedTextField(value = login, onValueChange = { login = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Ник или почта") }, singleLine = true, shape = RoundedCornerShape(12.dp))
+                    OutlinedTextField(
+                        value = login,
+                        onValueChange = { login = it },
+                        modifier = Modifier.fillMaxWidth().tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1f),
+                        label = { Text("Ник или почта") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        shape = RoundedCornerShape(12.dp),
+                    )
                 }
                 if (!isForgot) {
                     OutlinedTextField(
-                        value = pw, onValueChange = { pw = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Пароль") }, singleLine = true, shape = RoundedCornerShape(12.dp),
+                        value = pw,
+                        onValueChange = { pw = it },
+                        modifier = Modifier.fillMaxWidth().tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1f),
+                        label = { Text("Пароль") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
                         visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false,
+                            imeAction = if (isRegister) ImeAction.Next else ImeAction.Done,
+                        ),
                     )
                 }
                 if (isRegister) {
                     OutlinedTextField(
-                        value = pw2, onValueChange = { pw2 = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Подтверждение пароля") }, singleLine = true, shape = RoundedCornerShape(12.dp),
+                        value = pw2,
+                        onValueChange = { pw2 = it },
+                        modifier = Modifier.fillMaxWidth().tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1f),
+                        label = { Text("Подтверждение пароля") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
                         visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Done),
                     )
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .tvFocusHighlight(RoundedCornerShape(10.dp), scaleFocused = 1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { acceptedTerms = !acceptedTerms }
+                            .padding(vertical = 2.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         androidx.compose.material3.Checkbox(
                             checked = acceptedTerms,
-                            onCheckedChange = { acceptedTerms = it },
+                            onCheckedChange = null,
                         )
                         Text(
                             "Принимаю пользовательское соглашение и правила сообщества",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.clickable { openUrl(context, "https://anipulsetv.ru/terms") },
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f).padding(start = 8.dp),
                         )
+                        if (!isTv) {
+                            TextButton(onClick = { openUrl(context, "https://anipulsetv.ru/terms") }) {
+                                Text("Текст", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
                     }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .tvFocusHighlight(RoundedCornerShape(10.dp), scaleFocused = 1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { privacyConsent = !privacyConsent }
+                            .padding(vertical = 2.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         androidx.compose.material3.Checkbox(
                             checked = privacyConsent,
-                            onCheckedChange = { privacyConsent = it },
+                            onCheckedChange = null,
                         )
                         Text(
                             "Отдельно соглашаюсь на обработку персональных данных",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.clickable { openUrl(context, "https://anipulsetv.ru/personal-data-consent") },
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f).padding(start = 8.dp),
                         )
+                        if (!isTv) {
+                            TextButton(onClick = { openUrl(context, "https://anipulsetv.ru/personal-data-consent") }) {
+                                Text("Текст", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
                     }
                 }
                 if (step == "login") {
@@ -1550,30 +1654,58 @@ private fun AuthDialog(
                         "Забыли пароль?",
                         color = MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.clickable { step = "forgot"; pw = "" },
+                        modifier = Modifier
+                            .tvFocusHighlight(RoundedCornerShape(8.dp), scaleFocused = 1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { step = "forgot"; pw = "" }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
                     )
-                    Text(
-                        "Для входа через VK/Яндекс подтвердите документы ниже",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        androidx.compose.material3.Checkbox(checked = acceptedTerms, onCheckedChange = { acceptedTerms = it })
+                    if (!isTv) {
                         Text(
-                            "Принимаю пользовательское соглашение",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.clickable { openUrl(context, "https://anipulsetv.ru/terms") },
+                            "Для входа через VK/Яндекс подтвердите документы ниже",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                    }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        androidx.compose.material3.Checkbox(checked = privacyConsent, onCheckedChange = { privacyConsent = it })
-                        Text(
-                            "Соглашаюсь на обработку персональных данных",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.clickable { openUrl(context, "https://anipulsetv.ru/personal-data-consent") },
-                        )
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .tvFocusHighlight(RoundedCornerShape(10.dp), scaleFocused = 1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { acceptedTerms = !acceptedTerms }
+                                .padding(vertical = 2.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            androidx.compose.material3.Checkbox(checked = acceptedTerms, onCheckedChange = null)
+                            Text(
+                                "Принимаю пользовательское соглашение",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f).padding(start = 8.dp),
+                            )
+                            TextButton(onClick = { openUrl(context, "https://anipulsetv.ru/terms") }) {
+                                Text("Текст", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .tvFocusHighlight(RoundedCornerShape(10.dp), scaleFocused = 1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { privacyConsent = !privacyConsent }
+                                .padding(vertical = 2.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            androidx.compose.material3.Checkbox(checked = privacyConsent, onCheckedChange = null)
+                            Text(
+                                "Соглашаюсь на обработку персональных данных",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f).padding(start = 8.dp),
+                            )
+                            TextButton(onClick = { openUrl(context, "https://anipulsetv.ru/personal-data-consent") }) {
+                                Text("Текст", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
                     }
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
@@ -1583,40 +1715,63 @@ private fun AuthDialog(
                         Text("Подождите…", Modifier.padding(start = 10.dp), style = MaterialTheme.typography.bodySmall)
                     }
                 }
+                val primaryEnabled = !busy && when {
+                    isRegister -> acceptedTerms && privacyConsent
+                    else -> true
+                }
                 Button(
-                enabled = !busy && (isForgot || (acceptedTerms && privacyConsent)),
-                modifier = Modifier.fillMaxWidth().height(52.dp),
-                shape = RoundedCornerShape(12.dp),
-                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                ),
-                onClick = {
-                    when {
-                        isForgot && !resetCodeSent -> onForgot(email)
-                        isForgot -> onReset(email, code, pw)
-                        isRegister -> onRegister(nick, email, pw, pw2)
-                        else -> onLogin(login, pw)
-                    }
-                },
+                    enabled = primaryEnabled,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1.02f),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                    onClick = {
+                        when {
+                            isForgot && !resetCodeSent -> onForgot(email)
+                            isForgot -> onReset(email, code, pw)
+                            isRegister -> onRegister(nick, email, pw, pw2)
+                            else -> onLogin(login, pw)
+                        }
+                    },
                 ) { Text(if (isRegister) "Зарегистрироваться" else if (isForgot) { if (resetCodeSent) "Сменить пароль" else "Отправить код" } else "Войти", fontWeight = FontWeight.Bold) }
-                if (!isForgot) {
+                if (!isForgot && !isTv) {
                     Text("или войти через", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         val socialEnabled = acceptedTerms && privacyConsent
                         SocialButton(
-                            Modifier.weight(1f).clickable(enabled = socialEnabled) {
-                                openOAuth(context, "yandex", null, legalAccepted = acceptedTerms && privacyConsent, onStart = onOAuthStart)
-                            }, "Яндекс", "Я", Color(0xFFFC3F1D)
+                            Modifier
+                                .weight(1f)
+                                .tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1.02f)
+                                .clickable(enabled = socialEnabled) {
+                                    openOAuth(context, "yandex", null, legalAccepted = acceptedTerms && privacyConsent, onStart = onOAuthStart)
+                                }, "Яндекс", "Я", Color(0xFFFC3F1D)
                         )
                         SocialButton(
-                            Modifier.weight(1f).clickable(enabled = socialEnabled) {
-                                openOAuth(context, "vk", null, legalAccepted = acceptedTerms && privacyConsent, onStart = onOAuthStart)
-                            }, "VK", "VK", Color(0xFF0077FF)
+                            Modifier
+                                .weight(1f)
+                                .tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1.02f)
+                                .clickable(enabled = socialEnabled) {
+                                    openOAuth(context, "vk", null, legalAccepted = acceptedTerms && privacyConsent, onStart = onOAuthStart)
+                                }, "VK", "VK", Color(0xFF0077FF)
                         )
                     }
+                } else if (!isForgot && isTv) {
+                    Text(
+                        "На ТВ используйте вход или регистрацию по логину и паролю. Документы: anipulsetv.ru/terms",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
                 }
-                TextButton(onClick = onDismiss) { Text("Отмена") }
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp), scaleFocused = 1f),
+                ) { Text("Отмена") }
             }
         }
         }

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -41,6 +42,7 @@ import com.anipulse.app.ui.common.AnimeAchievementBadge
 import com.anipulse.app.ui.common.WidthClass
 import com.anipulse.app.ui.common.buildLocalPreviewAchievements
 import com.anipulse.app.ui.common.rememberAdaptiveLayout
+import com.anipulse.app.ui.common.rememberIsTv
 import com.anipulse.app.ui.common.tvFocusHighlight
 import com.anipulse.app.ui.theme.AniPulseTokens
 import kotlinx.coroutines.launch
@@ -75,31 +77,31 @@ fun HomeScreen(
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val adaptive = rememberAdaptiveLayout()
+    val isTv = rememberIsTv()
     var donateDialogOpen by remember { mutableStateOf(false) }
     LaunchedEffect(viewModel) { viewModel.refreshAchievement() }
 
-    PullToRefreshBox(
-        isRefreshing = state.isRefreshing,
-        onRefresh = viewModel::refresh,
-        modifier = Modifier.fillMaxSize(),
-    ) {
+    val homeContent: @Composable BoxScope.() -> Unit = {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            item(key = "home-start") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (continueItems.isNotEmpty()) {
+            if (continueItems.isNotEmpty()) {
+                item(key = "continue") {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         val ongoingAiredMap = remember(state.ongoing) {
                             state.ongoing.associate { it.id to it.episodesAired }
                         }
+                        val continueRowState = rememberLazyListState()
+                        val uniqueContinue = remember(continueItems) { continueItems.distinctBy { it.animeId } }
                         SectionTitle("Продолжить просмотр") { onShowAll(HomeSection.CONTINUE) }
                         LazyRow(
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 3.dp),
+                            state = continueRowState,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            items(continueItems, key = { it.animeId }) { item ->
+                            items(uniqueContinue, key = { it.animeId }) { item ->
                                 val aired = ongoingAiredMap[item.animeId] ?: 0
                                 val hasNewEpisode = aired > item.episode ||
                                     (aired >= item.episode && item.episode > 1 && item.positionMs < 5_000L)
@@ -185,7 +187,7 @@ fun HomeScreen(
                                         }
                                         IconButton(
                                             onClick = { onResume(item.animeId, resumeEpisode) },
-                                            modifier = Modifier.tvFocusHighlight(CircleShape, scaleFocused = 1.05f),
+                                            modifier = Modifier.tvFocusHighlight(CircleShape, scaleFocused = 1.03f),
                                         ) {
                                             Surface(color = Color(0xFFF1EAF2), shape = RoundedCornerShape(8.dp)) {
                                                 Icon(
@@ -224,8 +226,12 @@ fun HomeScreen(
                             }
                         }
                     }
+                }
+            }
 
-                    if (state.ongoing.isNotEmpty()) {
+            if (state.ongoing.isNotEmpty()) {
+                item(key = "ongoing") {
+                    Column {
                         AnimeRail("Сейчас выходит", state.ongoing, state.pulseRatings, onTitleClick) { onShowAll(HomeSection.ONGOING) }
                     }
                 }
@@ -253,7 +259,9 @@ fun HomeScreen(
             }
 
             if (state.forYou.isNotEmpty()) item(key = "forYou") {
-                AnimeRail("Для вас", state.forYou, state.pulseRatings, onTitleClick) { onShowAll(HomeSection.FOR_YOU) }
+                Column {
+                    AnimeRail("Для вас", state.forYou, state.pulseRatings, onTitleClick) { onShowAll(HomeSection.FOR_YOU) }
+                }
             }
             if (state.supporters.isNotEmpty()) item(key = "supporters") {
                 HomeSupportersCard(
@@ -265,10 +273,14 @@ fun HomeScreen(
                 )
             }
             if (state.popular.isNotEmpty()) item(key = "popular") {
-                AnimeRail("Популярное у пользователей", state.popular, state.pulseRatings, onTitleClick) { onShowAll(HomeSection.POPULAR) }
+                Column {
+                    AnimeRail("Популярное у пользователей", state.popular, state.pulseRatings, onTitleClick) { onShowAll(HomeSection.POPULAR) }
+                }
             }
             if (state.topRated.isNotEmpty()) item(key = "topRated") {
-                AnimeRail("Высший рейтинг", state.topRated, state.pulseRatings, onTitleClick) { onShowAll(HomeSection.TOP_RATED) }
+                Column {
+                    AnimeRail("Высший рейтинг", state.topRated, state.pulseRatings, onTitleClick) { onShowAll(HomeSection.TOP_RATED) }
+                }
             }
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
@@ -280,6 +292,18 @@ fun HomeScreen(
                 onDismiss = { donateDialogOpen = false },
             )
         }
+    }
+
+    if (isTv) {
+        // На Android TV отключаем touch PullToRefreshBox, чтобы D-pad навигация вверх/в стороны не срывалась.
+        Box(modifier = Modifier.fillMaxSize(), content = homeContent)
+    } else {
+        PullToRefreshBox(
+            isRefreshing = state.isRefreshing,
+            onRefresh = viewModel::refresh,
+            modifier = Modifier.fillMaxSize(),
+            content = homeContent,
+        )
     }
 }
 
@@ -638,14 +662,20 @@ private fun AnimeRail(
 ) {
     val isTablet = rememberAdaptiveLayout().widthClass != WidthClass.COMPACT
     val posterWidth = if (isTablet) 136.dp else 116.dp
+    val railState = rememberLazyListState()
+    val uniqueItems = remember(items) { items.distinctBy { it.id } }
     SectionTitle(title, onAll)
-    Spacer(Modifier.height(6.dp))
-    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        items(items, key = { it.id }) { anime ->
+    Spacer(Modifier.height(4.dp))
+    LazyRow(
+        state = railState,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        items(uniqueItems, key = { it.id }) { anime ->
             Column(
                 Modifier
                     .width(posterWidth)
-                    .tvFocusHighlight(RoundedCornerShape(14.dp))
+                    .tvFocusHighlight(RoundedCornerShape(14.dp), scaleFocused = 1.02f)
                     .clip(RoundedCornerShape(14.dp))
                     .clickable { onClick(anime.id) }
                     .padding(3.dp),
@@ -788,11 +818,12 @@ private fun HomeSupportersCard(
                     )
                 }
             }
+            val uniqueSupporters = remember(supporters) { supporters.distinctBy { it.userId }.take(16) }
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(vertical = 2.dp),
             ) {
-                items(supporters.take(16), key = { it.userId }) { patron ->
+                items(uniqueSupporters, key = { it.userId }) { patron ->
                     val chipShape = CircleShape
                     Surface(
                         shape = chipShape,

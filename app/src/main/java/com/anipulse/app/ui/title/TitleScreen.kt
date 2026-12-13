@@ -1,4 +1,4 @@
-@file:OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 package com.anipulse.app.ui.title
 
 import com.anipulse.app.ui.common.tvFocusHighlight
@@ -240,8 +240,6 @@ fun TitleScreen(
         )
     }
 
-    val sharedTransitionScope = com.anipulse.app.ui.LocalSharedTransitionScope.current
-    val animatedVisibilityScope = com.anipulse.app.ui.LocalAnimatedVisibilityScope.current
     val animeId = viewModel.animeId
     
     when {
@@ -407,7 +405,7 @@ fun TitleScreen(
                             contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            items(d.genres, key = { it.id }) { g ->
+                            items(d.genres.distinctBy { it.id }, key = { it.id }) { g ->
                                 Surface(
                                     modifier = Modifier
                                         .tvFocusHighlight(RoundedCornerShape(10.dp))

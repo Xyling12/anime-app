@@ -423,6 +423,7 @@ class ProfileViewModel @Inject constructor(
                 contact = contact.trim().ifBlank { null },
                 device = android.os.Build.MODEL,
                 osVersion = "Android ${android.os.Build.VERSION.RELEASE}",
+                appVersion = "${com.anipulse.app.BuildConfig.VERSION_NAME} (${com.anipulse.app.BuildConfig.VERSION_CODE})",
             )
             runCatching { gateway.sendBugReport(settings.authToken?.let { "Bearer $it" }, body) }
                 .onSuccess { _state.update { it.copy(bugReportBusy = false, bugReportSent = true) } }

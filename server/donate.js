@@ -35,9 +35,30 @@ function supporterDaysForAmount(amountRub) {
   return Math.max(30, Math.min(365, Math.round((amount / 100) * 30)));
 }
 
+function encodeRfc3986(value) {
+  return encodeURIComponent(String(value ?? ''))
+    .replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+}
+
 /**
- * Проверяет подпись HTTP-уведомления ЮMoney по официальной формуле SHA-1:
- * notification_type&operation_id&amount&currency&datetime&sender&codepro&notification_secret&label
+ * Вычисляет официальную подпись ЮMoney `sign` (HMAC-SHA256 HEX, RFC 3986,
+ * все параметры уведомления кроме `sign`, отсортированные по ключам A-Z).
+ */
+function computeYooMoneySign(params, secret) {
+  const keys = Object.keys(params || {})
+    .filter(k => k !== 'sign')
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const dataString = keys.map(k => `${k}=${encodeRfc3986(params[k])}`).join('&');
+  return crypto
+    .createHmac('sha256', String(secret).trim())
+    .update(dataString, 'utf8')
+    .digest('hex');
+}
+
+/**
+ * Проверяет подпись HTTP-уведомления ЮMoney:
+ * 1) Актуальный стандарт с 2026 года — `sign` (HMAC-SHA256, 64 hex-символа).
+ * 2) Устаревший фолбэк — `sha1_hash` (SHA-1, 40 hex-символов), если `sign` не передан.
  */
 function verifyYooMoneyNotification(params, secret) {
   if (!secret || typeof secret !== 'string' || !secret.trim()) {
@@ -46,30 +67,44 @@ function verifyYooMoneyNotification(params, secret) {
   if (!params || typeof params !== 'object') {
     return { ok: false, reason: 'empty_params' };
   }
-  const provided = String(params.sha1_hash || '').trim().toLowerCase();
-  if (!/^[a-f0-9]{40}$/.test(provided)) {
-    return { ok: false, reason: 'bad_hash_format' };
-  }
-  const fields = [
-    params.notification_type ?? '',
-    params.operation_id ?? '',
-    params.amount ?? '',
-    params.currency ?? '',
-    params.datetime ?? '',
-    params.sender ?? '',
-    params.codepro ?? '',
-    secret.trim(),
-    params.label ?? '',
-  ];
-  const expected = crypto
-    .createHash('sha1')
-    .update(fields.join('&'), 'utf8')
-    .digest('hex');
 
-  const a = Buffer.from(provided, 'hex');
-  const b = Buffer.from(expected, 'hex');
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-    return { ok: false, reason: 'hash_mismatch' };
+  const providedSign = String(params.sign || '').trim().toLowerCase();
+  if (providedSign) {
+    if (!/^[a-f0-9]{64}$/.test(providedSign)) {
+      return { ok: false, reason: 'bad_sign_format' };
+    }
+    const expectedSign = computeYooMoneySign(params, secret);
+    const a = Buffer.from(providedSign, 'hex');
+    const b = Buffer.from(expectedSign, 'hex');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return { ok: false, reason: 'sign_mismatch' };
+    }
+  } else {
+    const provided = String(params.sha1_hash || '').trim().toLowerCase();
+    if (!/^[a-f0-9]{40}$/.test(provided)) {
+      return { ok: false, reason: 'bad_hash_format' };
+    }
+    const fields = [
+      params.notification_type ?? '',
+      params.operation_id ?? '',
+      params.amount ?? '',
+      params.currency ?? '',
+      params.datetime ?? '',
+      params.sender ?? '',
+      params.codepro ?? '',
+      secret.trim(),
+      params.label ?? '',
+    ];
+    const expected = crypto
+      .createHash('sha1')
+      .update(fields.join('&'), 'utf8')
+      .digest('hex');
+
+    const a = Buffer.from(provided, 'hex');
+    const b = Buffer.from(expected, 'hex');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return { ok: false, reason: 'hash_mismatch' };
+    }
   }
   if (String(params.codepro || '').toLowerCase() === 'true') {
     return { ok: false, reason: 'codepro_protected' };
@@ -221,6 +256,7 @@ module.exports = {
   normalizeSupporterFrame,
   parseDonateLabel,
   supporterDaysForAmount,
+  computeYooMoneySign,
   verifyYooMoneyNotification,
   applySupporterGrant,
   supporterPublicInfo,

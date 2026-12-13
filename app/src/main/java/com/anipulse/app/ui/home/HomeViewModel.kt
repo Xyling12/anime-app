@@ -165,9 +165,9 @@ class HomeViewModel @Inject constructor(
             if (!initial) refreshAchievement()
             val ong = ongoing.await().ifEmpty {
                 schedule.await().map { it.entry.anime }.distinctBy { it.id }.take(20)
-            }
-            val popularItems = popular.await()
-            val rankedItems = ranked.await()
+            }.distinctBy { it.id }
+            val popularItems = popular.await().distinctBy { it.id }
+            val rankedItems = ranked.await().distinctBy { it.id }
             _state.update {
                 it.copy(
                     featured = ong.firstOrNull { anime -> anime.episodesAired > 0 } ?: ong.firstOrNull(),
@@ -203,7 +203,7 @@ class HomeViewModel @Inject constructor(
         val supporters = async { runCatching { gateway.donateConfig().supporters }.getOrDefault(emptyList()) }
         val recent = updates.await()
         val top = leaders.await()
-        val patrons = supporters.await()
+        val patrons = supporters.await().distinctBy { it.userId }
         _state.update { it.copy(upcoming = upcoming.take(3), updates = recent, leaders = top, supporters = patrons) }
     }
 

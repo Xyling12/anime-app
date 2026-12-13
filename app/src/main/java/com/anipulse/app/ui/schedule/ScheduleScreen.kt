@@ -1,4 +1,3 @@
-@file:OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class)
 package com.anipulse.app.ui.schedule
 
 import com.anipulse.app.ui.common.tvFocusHighlight
@@ -184,7 +183,7 @@ private fun ScheduleList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> U
                         }
                     }
                 }
-                items(entries, key = { "e-${selectedDay.date}-${it.anime.id}" }) { e ->
+                items(entries.distinctBy { "${it.anime.id}-${it.nextEpisode}" }, key = { "e-${selectedDay.date}-${it.anime.id}-${it.nextEpisode}" }) { e ->
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -210,8 +209,6 @@ private fun ScheduleList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> U
                             border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         ) {
                             Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                val sharedTransitionScope = com.anipulse.app.ui.LocalSharedTransitionScope.current
-                                val animatedVisibilityScope = com.anipulse.app.ui.LocalAnimatedVisibilityScope.current
                                 AsyncImage(
                                     model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
                                         .data(posterPreviewOf(e.anime.id, e.anime.image))
