@@ -86,3 +86,37 @@ test('installs map is capped and evicts oldest lastSeen while keeping totalInsta
   assert.deepEqual(Object.keys(store.installs).sort(), ['middle', 'newest']);
   assert.equal(store.archivedInstalls, 6);
 });
+
+test('records first-touch source and deviceType in 30-day summary without overwriting channel with direct', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'anipulse-analytics-'));
+  const file = path.join(directory, 'analytics.json');
+  const t0 = Date.UTC(2026, 11, 14, 10, 0, 0);
+  analytics.recordHeartbeat(file, {
+    installId: '44444444-4444-4444-4444-444444444444',
+    platform: 'android',
+    version: '1.2.2',
+    event: 'start',
+    source: 'rustore',
+    deviceType: 'tv',
+  }, null, t0);
+  analytics.recordHeartbeat(file, {
+    installId: '44444444-4444-4444-4444-444444444444',
+    platform: 'android',
+    version: '1.2.2',
+    event: 'heartbeat',
+    source: 'direct',
+    deviceType: 'tv',
+  }, null, t0 + 60000);
+  analytics.recordHeartbeat(file, {
+    installId: '55555555-5555-5555-5555-555555555555',
+    platform: 'web',
+    version: 'web',
+    event: 'start',
+    source: 'yandex',
+    deviceType: 'web_mobile',
+  }, null, t0 + 60000);
+  const s = analytics.summary(file, t0 + 60000);
+  assert.deepEqual(s.sources, { rustore: 1, yandex: 1 });
+  assert.deepEqual(s.deviceTypes, { tv: 1, web_mobile: 1 });
+  fs.rmSync(directory, { recursive: true, force: true });
+});

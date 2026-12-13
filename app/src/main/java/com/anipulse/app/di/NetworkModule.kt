@@ -3,6 +3,7 @@ package com.anipulse.app.di
 import android.content.Context
 import com.anipulse.app.BuildConfig
 import com.anipulse.app.data.Api
+import com.anipulse.app.data.ClientTelemetry
 import com.anipulse.app.data.GatewayFailoverInterceptor
 import com.anipulse.app.data.anilibria.AnilibriaApi
 import com.anipulse.app.data.shikimori.ShikimoriApi
@@ -29,21 +30,32 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    fun okHttp(@ApplicationContext context: Context): OkHttpClient = OkHttpClient.Builder()
-        .cache(Cache(File(context.cacheDir, "http_cache"), 32L * 1024L * 1024L))
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .retryOnConnectionFailure(true)
-        .addInterceptor(GatewayFailoverInterceptor())
-        .addInterceptor { chain ->
-            chain.proceed(
-                chain.request().newBuilder()
+    fun okHttp(@ApplicationContext context: Context): OkHttpClient {
+        val installSource = ClientTelemetry.detectInstallSource(context)
+        val deviceType = ClientTelemetry.detectDeviceType(context)
+        return OkHttpClient.Builder()
+            .cache(Cache(File(context.cacheDir, "http_cache"), 32L * 1024L * 1024L))
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .retryOnConnectionFailure(true)
+            .addInterceptor(GatewayFailoverInterceptor())
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val builder = req.newBuilder()
                     .header("User-Agent", "AniPulse/${BuildConfig.VERSION_NAME} (Android)")
-                    .build()
-            )
-        }
-        .build()
+                if (req.url.isHttps &&
+                    req.url.host in Api.TRUSTED_HOSTS &&
+                    req.url.encodedPath.endsWith("/analytics/heartbeat")
+                ) {
+                    builder
+                        .header("X-AniPulse-Source", installSource)
+                        .header("X-AniPulse-Device", deviceType)
+                }
+                chain.proceed(builder.build())
+            }
+            .build()
+    }
 
     private fun retrofit(client: OkHttpClient, baseUrl: String): Retrofit =
         Retrofit.Builder()

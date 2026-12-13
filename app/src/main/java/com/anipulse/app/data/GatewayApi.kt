@@ -70,6 +70,8 @@ data class AdminAnalytics(
     val totalDownloads: Int = 0,
     val registeredUsers: Int = 0,
     val versions: Map<String, Int> = emptyMap(),
+    val sources: Map<String, Int> = emptyMap(),
+    val deviceTypes: Map<String, Int> = emptyMap(),
 )
 
 @Serializable

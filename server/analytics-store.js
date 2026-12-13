@@ -156,12 +156,26 @@ function prune(store, now, maxInstalls = MAX_INSTALLS) {
   store.archivedInstalls = archived;
 }
 
+const DEVICE_TYPES = new Set(['phone', 'tablet', 'tv', 'web_mobile', 'web_desktop']);
+
+function normalizeSource(value) {
+  const s = cleanText(value, 40).toLowerCase();
+  return s && s !== 'unknown' ? s : '';
+}
+
+function normalizeDeviceType(value) {
+  const s = String(value || '').trim().toLowerCase();
+  return DEVICE_TYPES.has(s) ? s : '';
+}
+
 function recordHeartbeat(file, body, userId = null, now = Date.now()) {
   const installId = cleanText(body && body.installId, 80);
   if (!/^[a-f0-9-]{16,80}$/i.test(installId)) return null;
   const platform = ['android', 'web'].includes(body && body.platform) ? body.platform : 'android';
   const version = cleanText(body && body.version, 40) || 'unknown';
   const event = ['start', 'heartbeat', 'stop'].includes(body && body.event) ? body.event : 'heartbeat';
+  const source = normalizeSource(body && body.source);
+  const deviceType = normalizeDeviceType(body && body.deviceType);
   const entry = getEntry(file);
   const store = entry.store;
   const existing = store.installs[installId];
@@ -172,6 +186,13 @@ function recordHeartbeat(file, body, userId = null, now = Date.now()) {
   install.lastSeen = now;
   install.platform = platform;
   install.version = version;
+  // Атрибуция источника — first-touch: не перетираем известный канал словом direct при повторных визитах.
+  if (source && (!install.source || (install.source === 'direct' && source !== 'direct'))) {
+    install.source = source;
+  }
+  if (deviceType) {
+    install.deviceType = deviceType;
+  }
   install.userId = userId || install.userId || null;
   install.totalMs = (Number(install.totalMs) || 0) + delta;
   install.online = event !== 'stop';
@@ -240,8 +261,14 @@ function summary(file, now = Date.now()) {
   const store = getEntry(file).store;
   const online = Object.values(store.installs).filter(item => item.online && now - Number(item.lastSeen) <= 5 * 60000);
   const versions = {};
+  const sources = {};
+  const deviceTypes = {};
   for (const item of Object.values(store.installs)) {
-    if (now - Number(item.lastSeen) <= 30 * DAY_MS) versions[item.version || 'unknown'] = (versions[item.version || 'unknown'] || 0) + 1;
+    if (now - Number(item.lastSeen) <= 30 * DAY_MS) {
+      versions[item.version || 'unknown'] = (versions[item.version || 'unknown'] || 0) + 1;
+      if (item.source) sources[item.source] = (sources[item.source] || 0) + 1;
+      if (item.deviceType) deviceTypes[item.deviceType] = (deviceTypes[item.deviceType] || 0) + 1;
+    }
   }
   return {
     generatedAt: now,
@@ -254,6 +281,8 @@ function summary(file, now = Date.now()) {
     totalInstalls: (Number(store.archivedInstalls) || 0) + Object.keys(store.installs).length,
     totalDownloads: Number(store.totalDownloads) || 0,
     versions,
+    sources,
+    deviceTypes,
   };
 }
 

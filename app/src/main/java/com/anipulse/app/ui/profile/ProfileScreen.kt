@@ -1344,11 +1344,57 @@ private fun AdminAnalyticsCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                if (value.sources.isNotEmpty()) {
+                    val sourcesSummary = value.sources.entries
+                        .sortedByDescending { it.value }
+                        .take(6)
+                        .joinToString(" · ") { (k, v) -> "${formatAnalyticsSource(k)}: $v" }
+                    Text(
+                        "Источники (30 дн.): $sourcesSummary",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (value.deviceTypes.isNotEmpty()) {
+                    val devicesSummary = value.deviceTypes.entries
+                        .sortedByDescending { it.value }
+                        .joinToString(" · ") { (k, v) -> "${formatAnalyticsDevice(k)}: $v" }
+                    Text(
+                        "Устройства (30 дн.): $devicesSummary",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             } else {
                 Text("Статистика временно недоступна", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
+}
+
+private fun formatAnalyticsSource(key: String): String = when (key) {
+    "rustore", "rustore_store" -> "RuStore"
+    "yandex_tv" -> "Яндекс ТВ"
+    "telegram" -> "Telegram"
+    "4pda" -> "4PDA"
+    "browser_apk" -> "APK браузер"
+    "direct_apk" -> "Direct APK"
+    "yandex" -> "Яндекс"
+    "google" -> "Google"
+    "vk" -> "VK"
+    "youtube" -> "YouTube"
+    "tiktok" -> "TikTok"
+    "direct" -> "Прямые"
+    else -> key
+}
+
+private fun formatAnalyticsDevice(key: String): String = when (key) {
+    "phone" -> "Телефон"
+    "tablet" -> "Планшет"
+    "tv" -> "Android TV"
+    "web_mobile" -> "Веб (моб.)"
+    "web_desktop" -> "Веб (ПК)"
+    else -> key
 }
 
 @Composable

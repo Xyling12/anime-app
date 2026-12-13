@@ -1343,9 +1343,14 @@ const ANALYTICS_FILE = dataPath('analytics.json');
 async function handleAnalyticsHeartbeat(req, res) {
   if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
   if (tooMany(analyticsIpHits, 'analytics:' + clientIp(req), 180, 60 * 60 * 1000)) return jsonRes(res, 429, { error: 'rate limit' });
-  const body = await readBody(req, 4096);
+  const body = await readBody(req, 4096) || {};
+  const payload = {
+    ...body,
+    source: body.source || req.headers['x-anipulse-source'] || '',
+    deviceType: body.deviceType || req.headers['x-anipulse-device'] || '',
+  };
   const user = authUserEarly(req);
-  const result = analyticsStore.recordHeartbeat(ANALYTICS_FILE, body, user && user.id);
+  const result = analyticsStore.recordHeartbeat(ANALYTICS_FILE, payload, user && user.id);
   if (!result) return jsonRes(res, 400, { error: 'invalid install id' });
   return jsonRes(res, 200, result);
 }
