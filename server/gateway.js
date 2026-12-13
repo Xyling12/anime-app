@@ -5,6 +5,7 @@ const fs = require('fs');
 const pathModule = require('path');
 const { URL } = require('url');
 const analyticsStore = require('./analytics-store');
+const bugReportStore = require('./bug-report-store');
 const { createRateLimiter } = require('./upstream-throttle');
 const {
   buildAnilibriaSearchQueries,
@@ -1290,6 +1291,7 @@ function sendMail(to, subject, text, html) {
   } catch (e) {}
 }
 const BUGREPORT_FILE = dataPath('bugreport.json');
+const BUG_REPORTS_LOG = dataPath('bug-reports.jsonl');
 function bugReportTo() {
   try { return JSON.parse(fs.readFileSync(BUGREPORT_FILE, 'utf8')).to; } catch (e) {}
   try { return JSON.parse(fs.readFileSync(SMTP_FILE, 'utf8')).user; } catch (e) { return null; }
@@ -1348,24 +1350,43 @@ async function handleBugReport(req, res) {
   if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
   if (tooMany(analyticsIpHits, 'bug:' + clientIp(req), 3, 60 * 60 * 1000)) return jsonRes(res, 429, { error: 'Слишком много репортов, попробуйте позже' });
   const to = bugReportTo();
-  if (!to) return jsonRes(res, 503, { error: 'Отправка отчётов временно недоступна' });
   const b = await readBody(req);
   const text = sanitizeText(b && b.text, 2000);
   if (!text) return jsonRes(res, 400, { error: 'Опишите проблему' });
   const contact = sanitizeText(b && b.contact, 120);
   const device = sanitizeText(b && b.device, 80);
   const osVersion = sanitizeText(b && b.osVersion, 40);
+  const appVersion = sanitizeText(b && b.appVersion, 40);
   const user = authUserEarly(req);
-  const lines = [
-    user ? 'Аккаунт ID: ' + user.id : 'Аккаунт: гость',
-    contact ? 'Контакт для ответа: ' + contact : null,
-    device ? 'Устройство: ' + device : null,
-    osVersion ? 'Android: ' + osVersion : null,
-    '',
+  const record = bugReportStore.buildBugReportRecord({
     text,
-  ].filter(Boolean);
-  sendMail(to, 'Баг-репорт AniPulse', lines.join('\n'));
-  return jsonRes(res, 200, { ok: true });
+    contact,
+    device,
+    osVersion,
+    appVersion,
+    userId: user ? user.id : null,
+  });
+  let saved = false;
+  try {
+    bugReportStore.recordBugReport(BUG_REPORTS_LOG, record);
+    saved = true;
+  } catch (error) {
+    console.error('bug report persist failed:', error.code || error.message);
+  }
+  if (!to && !saved) return jsonRes(res, 503, { error: 'Отправка отчётов временно недоступна' });
+  if (to) {
+    const lines = [
+      user ? 'Аккаунт ID: ' + user.id : 'Аккаунт: гость',
+      record.appVersion ? 'Версия: ' + record.appVersion : null,
+      contact ? 'Контакт для ответа: ' + contact : null,
+      device ? 'Устройство: ' + device : null,
+      osVersion ? 'Android: ' + osVersion : null,
+      '',
+      text,
+    ].filter(Boolean);
+    sendMail(to, record.kind === 'crash' ? 'Краш-репорт AniPulse' : 'Баг-репорт AniPulse', lines.join('\n'));
+  }
+  return jsonRes(res, 200, { ok: true, id: record.id });
 }
 function newVerifyCode(u) {
   u.verifyCode = String(crypto.randomInt(100000, 1000000));
