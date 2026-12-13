@@ -576,9 +576,11 @@ private fun NativePlayer(
     var sleepTimerEndMs by remember { mutableLongStateOf(0L) }
     var sleepTimerMinutes by remember { mutableIntStateOf(0) }
     var sleepAtEpisodeEnd by remember { mutableStateOf(false) }
-    // Выбранное качество: запоминаем выбор пользователя между сериями (0 = авто до 720p).
-    var selectedQuality by remember(state.stream, state.preferredQuality) {
-        mutableStateOf(state.stream?.pickQuality(state.preferredQuality))
+    val isTv = rememberIsTv()
+    val preferFullHd = isTv || config.smallestScreenWidthDp >= 600
+    // Выбранное качество: запоминаем выбор пользователя между сериями (0 = авто: до 1080p на ТВ/планшетах, до 720p на телефонах).
+    var selectedQuality by remember(state.stream, state.preferredQuality, preferFullHd) {
+        mutableStateOf(state.stream?.pickQuality(state.preferredQuality, preferFullHd))
     }
     // Флаги авто-пропуска (сброс на каждой новой серии)
     var recapSkipped by remember(state.episode) { mutableStateOf(false) }
@@ -766,7 +768,6 @@ private fun NativePlayer(
             }
         }
     }
-    val isTv = rememberIsTv()
     val playerFocusRequester = remember { FocusRequester() }
     val playButtonFocusRequester = remember { FocusRequester() }
     val settingsButtonFocusRequester = remember { FocusRequester() }
@@ -1754,23 +1755,70 @@ private fun NativePlayer(
         // Меню выбора качества
         AnimatedVisibility(visible = qualityMenu, modifier = Modifier.align(Alignment.CenterEnd)) {
             val qualities = state.stream?.byQuality?.keys?.sortedDescending().orEmpty()
+            val fullHdAltDub = if (1080 !in qualities) {
+                state.dubs.firstOrNull { it.has1080 && it.id != state.selectedDub?.id }
+            } else {
+                null
+            }
             Column(
-                Modifier.fillMaxHeight().background(Color(0xE6000000)).padding(12.dp)
+                Modifier.fillMaxHeight().widthIn(min = 190.dp, max = 260.dp).background(Color(0xE6000000)).padding(12.dp)
                     .pointerInput(Unit) { detectTapGestures { } },
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text("Качество", color = Color.White, fontWeight = FontWeight.SemiBold)
+                FilterChip(
+                    selected = state.preferredQuality == 0,
+                    onClick = {
+                        viewModel.setPreferredQuality(0)
+                        selectedQuality = state.stream?.pickQuality(0, preferFullHd)
+                        qualityMenu = false
+                    },
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                    label = { Text(if (preferFullHd) "Авто (до 1080p)" else "Авто") },
+                )
                 qualities.forEach { q ->
                     FilterChip(
                         selected = q == (selectedQuality ?: qualities.firstOrNull()),
                         onClick = {
-                            viewModel.setPreferredQuality(q)
+                            val isMaxOnNonFhd = q == qualities.firstOrNull() && 1080 !in qualities
+                            if (preferFullHd && isMaxOnNonFhd && (state.preferredQuality == 0 || state.preferredQuality == 1080)) {
+                                // Выбор 720p как максимума на Kodik-тайтле не должен резать 1080p на следующих тайтлах.
+                                viewModel.setPreferredQuality(0)
+                            } else {
+                                viewModel.setPreferredQuality(q)
+                            }
                             selectedQuality = q
                             qualityMenu = false
                         },
                         modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
                         label = { Text("${q}p") },
                     )
+                }
+                if (1080 !in qualities && qualities.isNotEmpty()) {
+                    if (fullHdAltDub != null) {
+                        androidx.compose.material3.HorizontalDivider(color = Color(0x33FFFFFF), modifier = Modifier.padding(vertical = 2.dp))
+                        Text(
+                            "1080p доступно в другой озвучке:",
+                            color = Color(0xFFB3B0C4),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                viewModel.selectDub(fullHdAltDub)
+                                qualityMenu = false
+                            },
+                            modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                            label = { Text("1080p · ${fullHdAltDub.title}") },
+                        )
+                    } else {
+                        Text(
+                            "Максимум для этого тайтла: ${qualities.first()}p",
+                            color = Color(0xFF9D9AB0),
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
                 }
             }
         }

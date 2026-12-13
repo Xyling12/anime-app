@@ -5,6 +5,12 @@ enum class VideoSourceType { ANILIBRIA, KODIK }
 
 enum class DubType { VOICE, SUB }
 
+private val ANILIBRIA_VOICE_TITLE_RE = Regex("(?i)(anilibria|aniliberty|анилибр)")
+
+/** Проверяет, что название относится к озвучке студии AniLibria / AniLiberty (без субтитров). */
+internal fun isAnilibriaVoiceTitle(title: String): Boolean =
+    ANILIBRIA_VOICE_TITLE_RE.containsMatchIn(title)
+
 /**
  * Один вариант озвучки/субтитров для тайтла.
  * [ref] — непрозрачный для UI идентификатор, по которому источник умеет
@@ -47,17 +53,25 @@ data class EpisodeStream(
     val isNative: Boolean get() = byQuality.isNotEmpty()
     fun bestQuality(): Int? = byQuality.keys.maxOrNull()
 
-    /** Качество по умолчанию: лучшее до 720p включительно (1080p часто лагает на моб.сети). */
-    fun defaultQuality(): Int? =
-        byQuality.keys.filter { it <= 720 }.maxOrNull() ?: byQuality.keys.minOrNull()
+    /**
+     * Качество по умолчанию: на ТВ/планшетах (preferFullHd = true) сразу до 1080p,
+     * на телефонах — лучшее до 720p включительно ради стабильности на мобильной сети.
+     */
+    fun defaultQuality(preferFullHd: Boolean = false): Int? =
+        if (preferFullHd) {
+            byQuality.keys.maxOrNull()
+        } else {
+            byQuality.keys.filter { it <= 720 }.maxOrNull() ?: byQuality.keys.minOrNull()
+        }
 
     /**
      * Подбор качества с учётом настройки пользователя:
-     * 0 — авто (лучшее до 720p); иначе точное совпадение, ближайшее ниже или минимальное выше.
+     * 0 — авто (до 1080p при preferFullHd, иначе до 720p);
+     * иначе точное совпадение, ближайшее ниже или минимальное выше.
      */
-    fun pickQuality(preferred: Int): Int? {
+    fun pickQuality(preferred: Int, preferFullHd: Boolean = false): Int? {
         if (byQuality.isEmpty()) return null
-        if (preferred <= 0) return defaultQuality()
+        if (preferred <= 0) return defaultQuality(preferFullHd)
         if (preferred in byQuality) return preferred
         return byQuality.keys.filter { it <= preferred }.maxOrNull() ?: byQuality.keys.minOrNull()
     }

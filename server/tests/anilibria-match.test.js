@@ -3,10 +3,25 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const {
+  buildAnilibriaSearchQueries,
   strictSeasonNamesMatch,
   pickAnilibriaRelease,
   summarizeAnilibriaRelease,
 } = require('../anilibria-match');
+
+test('buildAnilibriaSearchQueries keeps originals and adds base titles without subtitle/year', () => {
+  const queries = buildAnilibriaSearchQueries([
+    'Магия и мускулы: Экзамен на звание Вестника Бога',
+    'Hunter x Hunter (2011)',
+    'Hunter x Hunter (2011)',
+  ]);
+  assert.deepEqual(queries, [
+    'Магия и мускулы: Экзамен на звание Вестника Бога',
+    'Hunter x Hunter (2011)',
+    'Магия и мускулы',
+    'Hunter x Hunter',
+  ]);
+});
 
 test('pickAnilibriaRelease matches exact shikimori.id or mal.id over conflicting titles', () => {
   const candidates = [

@@ -64,6 +64,7 @@ data class ShikiAnimeDetails(
     val studios: List<ShikiStudio> = emptyList(),
     val duration: Int = 0,
     val rating: String? = null,
+    val english: List<String> = emptyList(),
 )
 
 // Картинки Shikimori тоже блокируются в РФ → грузим через шлюз (см. Api.SHIKIMORI_IMAGES).

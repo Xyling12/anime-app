@@ -16,9 +16,11 @@ class EpisodeStreamQualityTest {
     )
 
     @Test
-    fun `auto quality picks best up to 720p`() {
+    fun `auto quality picks best up to 720p on mobile and 1080p when preferFullHd is enabled`() {
         assertEquals(720, fullStream.pickQuality(0))
+        assertEquals(1080, fullStream.pickQuality(0, preferFullHd = true))
         assertEquals(480, EpisodeStream(mapOf(480 to "u1", 1080 to "u2")).pickQuality(0))
+        assertEquals(1080, EpisodeStream(mapOf(480 to "u1", 1080 to "u2")).pickQuality(0, preferFullHd = true))
         assertEquals(1080, EpisodeStream(mapOf(1080 to "u1")).pickQuality(0))
     }
 

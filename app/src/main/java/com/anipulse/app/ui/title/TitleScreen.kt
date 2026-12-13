@@ -474,9 +474,44 @@ fun TitleScreen(
                 item {
                     val voices = state.dubs.filter { it.type != DubType.SUB }
                     val subtitles = state.dubs.filter { it.type == DubType.SUB }
+                    val fullHdDub = voices.firstOrNull { it.has1080 }
                     val selected = state.selectedDub
                     Column(contentWidth.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Озвучки и субтитры", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Озвучки и субтитры", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            if (fullHdDub != null) {
+                                val isActive1080 = selected?.id == fullHdDub.id
+                                Surface(
+                                    modifier = Modifier
+                                        .tvFocusHighlight(RoundedCornerShape(20.dp))
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .clickable { viewModel.selectDub(fullHdDub) },
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = if (isActive1080) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                    } else {
+                                        com.anipulse.app.ui.theme.AniPulseTokens.CardSurface
+                                    },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isActive1080) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                                        else MaterialTheme.colorScheme.outlineVariant,
+                                    ),
+                                ) {
+                                    Text(
+                                        text = "1080p Full HD · ${fullHdDub.title}",
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isActive1080) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
                         when {
                             state.loadingDubs -> Text("Ищем озвучки…")
                             state.dubs.isEmpty() -> Text("Видео не найдено")

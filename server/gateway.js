@@ -7,6 +7,7 @@ const { URL } = require('url');
 const analyticsStore = require('./analytics-store');
 const { createRateLimiter } = require('./upstream-throttle');
 const {
+  buildAnilibriaSearchQueries,
   pickAnilibriaRelease,
   summarizeAnilibriaRelease,
 } = require('./anilibria-match');
@@ -142,6 +143,7 @@ setInterval(() => {
   const now = Date.now();
   cache.prune(now);
   jsonCache.prune(now);
+  anilibriaFindCache.prune(now);
   for (const [k, v] of posterCache) { if (v.exp <= now) posterCache.delete(k); }
 }, 5 * 60 * 1000).unref();
 
@@ -765,46 +767,148 @@ async function handleAnilibriaUpdates(res) {
 const anilibriaFindCache = new ByteLruCache({ maxBytes: 8 * 1024 * 1024, maxEntries: 600 });
 const anilibriaFindInflight = new Map();
 
+// Лёгкий фоновый индекс каталога AniLiberty: shikimoriId / malId -> releaseId (~1900 релизов, <200 КБ RAM).
+// Убирает промахи текстового поиска, когда названия в Shikimori и AniLiberty различаются.
+const ANILIBRIA_INDEX_TTL_MS = 6 * 60 * 60 * 1000;
+const anilibriaCatalogIndex = {
+  byId: new Map(), // shikimoriId или malId -> releaseId
+  updatedAt: 0,
+  refreshPromise: null,
+};
+
+function scheduleAnilibriaIndexRefresh() {
+  if (anilibriaCatalogIndex.refreshPromise) return anilibriaCatalogIndex.refreshPromise;
+  if (anilibriaCatalogIndex.updatedAt && Date.now() - anilibriaCatalogIndex.updatedAt < ANILIBRIA_INDEX_TTL_MS) {
+    return Promise.resolve();
+  }
+  const job = (async () => {
+    const nextMap = new Map();
+    const maxPages = 80;
+    let page = 1;
+    let totalPages = 1;
+    while (page <= totalPages && page <= maxPages) {
+      const r = await fetchJsonUpstream(
+        `${UPSTREAMS.anilibria}/api/v1/anime/catalog/releases?limit=50&page=${page}&include=id,shikimori,mal`,
+        { maxBytes: 512 * 1024 },
+        1,
+      );
+      if (r.status < 200 || r.status >= 300) throw new Error(`anilibria catalog HTTP ${r.status}`);
+      const payload = JSON.parse(r.body.toString());
+      const items = Array.isArray(payload?.data) ? payload.data : [];
+      for (const item of items) {
+        const relId = Number(item?.id || 0);
+        if (!relId) continue;
+        const shikiId = Number(item?.shikimori?.id || 0);
+        const malId = Number(item?.mal?.id || 0);
+        if (shikiId > 0 && !nextMap.has(shikiId)) nextMap.set(shikiId, relId);
+        if (malId > 0 && !nextMap.has(malId)) nextMap.set(malId, relId);
+      }
+      const pagTotal = Number(payload?.meta?.pagination?.total_pages || 1);
+      if (Number.isFinite(pagTotal) && pagTotal > 0) totalPages = pagTotal;
+      page += 1;
+      if (page <= totalPages) await new Promise((resolve) => setTimeout(resolve, 120));
+    }
+    if (nextMap.size > 0) {
+      anilibriaCatalogIndex.byId = nextMap;
+      anilibriaCatalogIndex.updatedAt = Date.now();
+    }
+  })()
+    .catch((err) => {
+      console.error('anilibria index refresh failed:', err && err.message ? err.message : err);
+    })
+    .finally(() => {
+      anilibriaCatalogIndex.refreshPromise = null;
+    });
+  anilibriaCatalogIndex.refreshPromise = job;
+  return job;
+}
+
+if (require.main === module) {
+  setTimeout(() => { scheduleAnilibriaIndexRefresh(); }, 5000).unref();
+  setInterval(() => { scheduleAnilibriaIndexRefresh(); }, ANILIBRIA_INDEX_TTL_MS).unref();
+}
+
+async function fetchAnilibriaReleaseSummary(releaseId) {
+  const fullResp = await fetchJsonUpstream(
+    `${UPSTREAMS.anilibria}/api/v1/anime/releases/${releaseId}`,
+    { maxBytes: 2 * 1024 * 1024 },
+  );
+  if (fullResp.status < 200 || fullResp.status >= 300) return null;
+  const summary = summarizeAnilibriaRelease(JSON.parse(fullResp.body.toString()));
+  return summary && summary.found ? summary : null;
+}
+
 async function resolveAnilibriaReleaseById(shikimoriId, rawNames) {
   const idNum = Number(shikimoriId);
+  let hadUpstreamError = false;
+
+  // Приоритет 1: мгновенное точное сопоставление по фоновому ID-индексу каталога AniLiberty.
+  if (idNum > 0) {
+    if (!anilibriaCatalogIndex.updatedAt || Date.now() - anilibriaCatalogIndex.updatedAt >= ANILIBRIA_INDEX_TTL_MS) {
+      scheduleAnilibriaIndexRefresh();
+    }
+    const indexedReleaseId = anilibriaCatalogIndex.byId.get(idNum);
+    if (indexedReleaseId) {
+      try {
+        const summary = await fetchAnilibriaReleaseSummary(indexedReleaseId);
+        if (summary) return { result: summary, hadUpstreamError: false };
+      } catch (_) {
+        hadUpstreamError = true;
+      }
+    }
+  }
+
   let names = String(rawNames || '')
     .split('|')
     .map(s => s.trim())
     .filter(Boolean);
   if (!names.length && idNum > 0) {
     try {
-      const shiki = await fetchJsonUpstream(`${UPSTREAMS.shikimori}/api/animes/${idNum}`, { maxBytes: 512 * 1024 });
-      if (shiki.status >= 200 && shiki.status < 300) {
-        const meta = JSON.parse(shiki.body.toString());
-        names = [meta.russian, meta.name, ...(Array.isArray(meta.english) ? meta.english : [])]
-          .map(s => String(s || '').trim())
-          .filter(Boolean);
+      if (await shikiTurn()) {
+        const shiki = await fetchJsonUpstream(`${UPSTREAMS.shikimori}/api/animes/${idNum}`, { maxBytes: 512 * 1024 });
+        if (shiki.status >= 200 && shiki.status < 300) {
+          const meta = JSON.parse(shiki.body.toString());
+          names = [meta.russian, meta.name, ...(Array.isArray(meta.english) ? meta.english : [])]
+            .map(s => String(s || '').trim())
+            .filter(Boolean);
+        } else {
+          hadUpstreamError = true;
+        }
+      } else {
+        hadUpstreamError = true;
       }
-    } catch (_) { /* если Shikimori недоступен — вернём not found */ }
+    } catch (_) {
+      hadUpstreamError = true;
+    }
   }
-  const uniqueNames = [...new Set(names)].slice(0, 4);
+  const uniqueNames = buildAnilibriaSearchQueries(names, 6);
   for (const name of uniqueNames) {
     try {
       const r = await fetchJsonUpstream(
         `${UPSTREAMS.anilibria}/api/v1/app/search/releases?query=${encodeURIComponent(name)}`,
         { maxBytes: 512 * 1024 },
       );
-      if (r.status < 200 || r.status >= 300) continue;
+      if (r.status < 200 || r.status >= 300) {
+        hadUpstreamError = true;
+        continue;
+      }
       const list = JSON.parse(r.body.toString());
       const match = pickAnilibriaRelease(list, idNum, uniqueNames);
       if (match && match.id) {
-        const fullResp = await fetchJsonUpstream(
-          `${UPSTREAMS.anilibria}/api/v1/anime/releases/${match.id}`,
-          { maxBytes: 2 * 1024 * 1024 },
-        );
-        if (fullResp.status >= 200 && fullResp.status < 300) {
-          const summary = summarizeAnilibriaRelease(JSON.parse(fullResp.body.toString()));
-          if (summary && summary.found) return summary;
+        const summary = await fetchAnilibriaReleaseSummary(match.id);
+        if (summary) {
+          if (idNum > 0) anilibriaCatalogIndex.byId.set(idNum, match.id);
+          return { result: summary, hadUpstreamError: false };
         }
       }
-    } catch (_) { /* пробуем следующее название */ }
+    } catch (_) {
+      hadUpstreamError = true;
+    }
   }
-  return { found: false, id: 0, alias: '', episodesCount: 0, has1080: false, episodes: [] };
+  return {
+    result: { found: false, id: 0, alias: '', episodesCount: 0, has1080: false, episodes: [] },
+    hadUpstreamError,
+  };
 }
 
 async function handleAnilibriaFind(req, res) {
@@ -823,9 +927,13 @@ async function handleAnilibriaFind(req, res) {
     }
     let pending = anilibriaFindInflight.get(cacheKey);
     if (!pending) {
-      pending = resolveAnilibriaReleaseById(idNum, rawNames).then((result) => {
+      pending = resolveAnilibriaReleaseById(idNum, rawNames).then(({ result, hadUpstreamError }) => {
         const buf = Buffer.from(JSON.stringify(result));
-        const ttl = result.found ? 15 * 60 * 1000 : 10 * 60 * 1000;
+        const ttl = result.found
+          ? 15 * 60 * 1000
+          : hadUpstreamError
+            ? 60 * 1000
+            : 10 * 60 * 1000;
         anilibriaFindCache.set(cacheKey, { body: buf, exp: Date.now() + ttl });
         return buf;
       });

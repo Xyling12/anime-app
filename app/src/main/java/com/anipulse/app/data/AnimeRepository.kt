@@ -60,7 +60,10 @@ class AnimeRepository @Inject constructor(
     suspend fun dubs(details: ShikiAnimeDetails): List<Dub> =
         video.dubs(
             malId = details.id,
-            names = listOfNotNull(details.name, details.russian),
+            names = (listOfNotNull(details.russian, details.name) + details.english)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct(),
         )
 
     suspend fun dubs(id: Long): List<Dub> = dubs(details(id))

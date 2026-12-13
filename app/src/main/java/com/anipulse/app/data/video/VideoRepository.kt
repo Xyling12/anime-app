@@ -14,6 +14,7 @@ import okhttp3.Request
 import javax.inject.Inject
 import javax.inject.Singleton
 
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 
 /**
@@ -27,6 +28,7 @@ class VideoRepository @Inject constructor(
     private val client: OkHttpClient,
 ) {
     private val sources: List<VideoSource> = listOf(anilibria, kodik)
+    private val kodikFallbacks = ConcurrentHashMap<String, Dub>()
 
     private inline fun <T> runSuspendCatching(block: () -> T): Result<T> = try {
         Result.success(block())
@@ -48,23 +50,75 @@ class VideoRepository @Inject constructor(
     }
 
     suspend fun dubs(malId: Long, names: List<String>): List<Dub> = coroutineScope {
-        sources
-            .map { src -> async { runSuspendCatching { src.findDubs(malId, names) }.getOrDefault(emptyList()) } }
-            .flatMap { it.await() }
+        val alDeferred = async { runSuspendCatching { anilibria.findDubs(malId, names) }.getOrDefault(emptyList()) }
+        val kodikDeferred = async { runSuspendCatching { kodik.findDubs(malId, names) }.getOrDefault(emptyList()) }
+        val merged = mergeRepositoryDubs(alDeferred.await(), kodikDeferred.await())
+        if (merged.fallbacks.isNotEmpty()) {
+            if (kodikFallbacks.size > 200) kodikFallbacks.clear()
+            kodikFallbacks.putAll(merged.fallbacks)
+        }
+        merged.dubs
     }
 
     suspend fun stream(dub: Dub, episode: Int): EpisodeStream? {
         val source = sources.firstOrNull { it.type == dub.source } ?: return null
-        return try {
+        val primary = try {
             source.episodeStream(dub, episode)
         } catch (e: CancellationException) {
             throw e
         } catch (e: EpisodeNotFoundException) {
+            val fallback = kodikFallbacks[dub.id]
+            if (dub.source == VideoSourceType.ANILIBRIA && fallback != null) {
+                return try { kodik.episodeStream(fallback, episode) } catch (ce: CancellationException) { throw ce } catch (nf: EpisodeNotFoundException) { throw nf } catch (_: Throwable) { null }
+            }
             throw e
         } catch (_: Throwable) {
             null
         }
+        if (primary != null) return primary
+        // Если нативной серии AniLibria ещё нет или CDN недоступен — незаметно берём её зеркало из Kodik.
+        val fallback = kodikFallbacks[dub.id]
+        if (dub.source == VideoSourceType.ANILIBRIA && fallback != null) {
+            return try {
+                kodik.episodeStream(fallback, episode)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: EpisodeNotFoundException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        return null
     }
+}
+
+internal data class MergedDubsResult(
+    val dubs: List<Dub>,
+    val fallbacks: Map<String, Dub>,
+)
+
+/**
+ * Убирает дубликат озвучки AniLibria.TV / AniLiberty из Kodik, когда уже есть прямой
+ * поток AniLibria (до 1080p), сохраняя зеркало Kodik как фолбэк для ещё не вышедших серий.
+ * Субтитры AniLibria (суб) остаются отдельной дорожкой.
+ */
+internal fun mergeRepositoryDubs(anilibriaDubs: List<Dub>, kodikDubs: List<Dub>): MergedDubsResult {
+    if (anilibriaDubs.isEmpty()) return MergedDubsResult(kodikDubs, emptyMap())
+    val primaryAl = anilibriaDubs.first()
+    val matchingKodik = kodikDubs.filter { it.type == DubType.VOICE && isAnilibriaVoiceTitle(it.title) }
+    if (matchingKodik.isEmpty()) return MergedDubsResult(anilibriaDubs + kodikDubs, emptyMap())
+
+    val bestMirror = matchingKodik.maxByOrNull { it.episodesCount } ?: matchingKodik.first()
+    val upgradedAl = primaryAl.copy(
+        episodesCount = maxOf(primaryAl.episodesCount, bestMirror.episodesCount),
+    )
+    val restAl = anilibriaDubs.drop(1)
+    val filteredKodik = kodikDubs.filterNot { it.type == DubType.VOICE && isAnilibriaVoiceTitle(it.title) }
+    return MergedDubsResult(
+        dubs = listOf(upgradedAl) + restAl + filteredKodik,
+        fallbacks = mapOf(upgradedAl.id to bestMirror),
+    )
 }
 
 private val aniSkipJson = Json { ignoreUnknownKeys = true }

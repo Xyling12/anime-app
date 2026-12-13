@@ -437,12 +437,21 @@ internal fun orderDubsForUser(
     preferredDubType: String,
 ): List<Dub> {
     if (dubs.size <= 1) return dubs
+    val lastIsKodikAnilibriaVoice = !lastDubId.isNullOrBlank() &&
+        !lastDubId.contains(":sub:", ignoreCase = true) &&
+        !lastDubId.contains("(суб)", ignoreCase = true) &&
+        com.anipulse.app.data.video.isAnilibriaVoiceTitle(lastDubId)
     val matchesLast: (Dub) -> Boolean = { dub ->
-        !lastDubId.isNullOrBlank() && (dub.id == lastDubId || dub.title.equals(lastDubId, ignoreCase = true))
+        !lastDubId.isNullOrBlank() && (
+            dub.id == lastDubId ||
+                dub.title.equals(lastDubId, ignoreCase = true) ||
+                (lastIsKodikAnilibriaVoice && dub.source == com.anipulse.app.data.video.VideoSourceType.ANILIBRIA && dub.type == com.anipulse.app.data.video.DubType.VOICE)
+            )
     }
     val preferredType = if (preferredDubType == "sub") com.anipulse.app.data.video.DubType.SUB else com.anipulse.app.data.video.DubType.VOICE
     return dubs.sortedWith(
         compareByDescending<Dub> { matchesLast(it) }
             .thenByDescending { it.type == preferredType }
+            .thenByDescending { it.has1080 }
     )
 }

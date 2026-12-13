@@ -40,4 +40,18 @@ class DubOrderingTest {
         assertEquals("AniDUB", byTitle.first().title)
         assertEquals(DubType.SUB, byTitle[1].type)
     }
+
+    @Test
+    fun `upgrades legacy Kodik AniLiberty or AniLibria voice lastDubId to native 1080p AniLibria`() {
+        val mixed = listOf(
+            Dub("kodik:1:voice:anidub", VideoSourceType.KODIK, "AniDUB", DubType.VOICE, 12, "//a"),
+            Dub("anilibria:99", VideoSourceType.ANILIBRIA, "AniLibria", DubType.VOICE, 12, "99", has1080 = true),
+            Dub("kodik:1:sub:anilibria", VideoSourceType.KODIK, "AniLibria (суб)", DubType.SUB, 12, "//c"),
+        )
+        val fromLiberty = orderDubsForUser(mixed, lastDubId = "kodik:1:voice:aniliberty", preferredDubType = "voice")
+        assertEquals("anilibria:99", fromLiberty.first().id)
+
+        val defaultVoice = orderDubsForUser(mixed, lastDubId = null, preferredDubType = "voice")
+        assertEquals("anilibria:99", defaultVoice.first().id)
+    }
 }

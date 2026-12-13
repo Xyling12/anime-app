@@ -9,6 +9,35 @@ function normalizeTitle(raw) {
 }
 
 /**
+ * Формирует список поисковых запросов для AniLiberty из названий Shikimori:
+ * сначала исходные варианты, затем укороченные базовые части до двоеточия/тире/года в скобках.
+ * Длинные подзаголовки в Shikimori часто ломают полнотекстовый поиск AniLiberty.
+ */
+function buildAnilibriaSearchQueries(names, limit = 6) {
+  const out = [];
+  const seen = new Set();
+  const push = (raw) => {
+    const cleaned = String(raw || '').replace(/\s+/g, ' ').trim();
+    if (cleaned.length < 2) return;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(cleaned);
+  };
+  const list = Array.isArray(names) ? names : [];
+  for (const name of list) push(name);
+  for (const name of list) {
+    const s = String(name || '').trim();
+    if (!s) continue;
+    const noYear = s.replace(/\s*\(\d{4}\)\s*$/u, '').trim();
+    if (noYear && noYear !== s) push(noYear);
+    const beforeDelim = noYear.split(/[:—–]/)[0].trim();
+    if (beforeDelim && beforeDelim.length >= 4 && beforeDelim !== noYear) push(beforeDelim);
+  }
+  return out.slice(0, limit);
+}
+
+/**
  * Строгое сравнение названий: точное совпадение либо длинное вхождение (>= 80% длины)
  * при обязательном совпадении цифр (номеров сезонов/частей).
  */
@@ -117,6 +146,7 @@ function summarizeAnilibriaRelease(full) {
 
 module.exports = {
   normalizeTitle,
+  buildAnilibriaSearchQueries,
   strictSeasonNamesMatch,
   pickAnilibriaRelease,
   summarizeAnilibriaRelease,

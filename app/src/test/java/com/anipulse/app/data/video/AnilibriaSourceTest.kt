@@ -39,4 +39,17 @@ class AnilibriaSourceTest {
         )
         org.junit.Assert.assertEquals("AniLibria · 1080p · 28 сер.", fhd.displayLabel())
     }
+
+    @Test
+    fun `mergeRepositoryDubs deduplicates Kodik AniLiberty voice while keeping subtitles and fallback`() {
+        val al = Dub("anilibria:10290", VideoSourceType.ANILIBRIA, "AniLibria", DubType.VOICE, 12, "10290", has1080 = true)
+        val kodikLiberty = Dub("kodik:21:voice:aniliberty", VideoSourceType.KODIK, "AniLiberty", DubType.VOICE, 14, "//k1")
+        val kodikSub = Dub("kodik:21:sub:anilibria", VideoSourceType.KODIK, "AniLibria (суб)", DubType.SUB, 14, "//k2")
+        val kodikAnidub = Dub("kodik:21:voice:anidub", VideoSourceType.KODIK, "AniDUB", DubType.VOICE, 14, "//k3")
+
+        val merged = mergeRepositoryDubs(listOf(al), listOf(kodikAnidub, kodikLiberty, kodikSub))
+        org.junit.Assert.assertEquals(listOf("anilibria:10290", "kodik:21:voice:anidub", "kodik:21:sub:anilibria"), merged.dubs.map { it.id })
+        org.junit.Assert.assertEquals(14, merged.dubs.first().episodesCount)
+        org.junit.Assert.assertEquals(kodikLiberty, merged.fallbacks["anilibria:10290"])
+    }
 }
