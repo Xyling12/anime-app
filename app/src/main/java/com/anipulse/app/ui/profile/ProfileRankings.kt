@@ -20,6 +20,7 @@ internal class ProfileRankings(
     private val loadStats: suspend (String) -> UserStatsDto,
     private val loadLeaderboard: suspend (String?, String) -> LeaderboardResponse,
 ) {
+    var onStatsLoaded: (UserStatsDto) -> Unit = {}
     private var request: Job? = null
 
     fun cancel() {
@@ -47,6 +48,7 @@ internal class ProfileRankings(
             val stats = statsRequest.await()
             ensureActive()
             if (authToken() != token) return@launch
+            if (stats != null) onStatsLoaded(stats)
             val result = board.getOrNull()?.takeIf { it.period == selected }
             state.update { current ->
                 val allTimeRow = result?.myRank?.takeIf { selected == "all" }

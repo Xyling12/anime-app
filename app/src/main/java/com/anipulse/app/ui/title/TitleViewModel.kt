@@ -9,11 +9,15 @@ import com.anipulse.app.data.db.EpisodeProgress
 import com.anipulse.app.data.db.Favorite
 import com.anipulse.app.data.db.FavoriteDao
 import com.anipulse.app.data.db.ProgressDao
+import com.anipulse.app.data.download.DownloadEvent
 import com.anipulse.app.data.shikimori.ShikiAnimeDetails
 import com.anipulse.app.data.shikimori.ShikiRelatedNode
 import com.anipulse.app.data.video.Dub
 import com.anipulse.app.data.video.PlaybackSession
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,6 +26,8 @@ import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 import retrofit2.HttpException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 
 data class TitleState(
@@ -35,7 +41,8 @@ data class TitleState(
     val isFavorite: Boolean = false,
     val status: String = "none", // watching / planned / completed / none
     val downloadedEpisodes: Set<Int> = emptySet(),
-    val downloadingEpisode: Pair<Int, Int>? = null, // (episode, percent)
+    val activeDownloads: Map<Int, Int?> = emptyMap(),
+    val preparingDownloads: Set<Int> = emptySet(),
     val downloadMessage: String? = null,           // итог загрузки для тоста (null = показывать нечего)
     // Соцчасть
     val ratingAvg: Double? = null,
@@ -50,7 +57,9 @@ data class TitleState(
     val episodeNotifyEnabled: Boolean = false,
     // Связанные тайтлы (sequel/prequel/side_story/…) — порядок просмотра.
     val related: List<ShikiRelatedNode> = emptyList(),
-)
+) {
+    fun isDownloadActive(episode: Int): Boolean = episode in preparingDownloads || episode in activeDownloads
+}
 
 @HiltViewModel
 class TitleViewModel @Inject constructor(
@@ -72,6 +81,8 @@ class TitleViewModel @Inject constructor(
 
     private val _state = MutableStateFlow(TitleState())
     val state: StateFlow<TitleState> = _state.asStateFlow()
+    private val downloadPreparations = mutableMapOf<Int, Job>()
+    private val downloadStreamMutex = Mutex()
 
     init {
         load()
@@ -93,17 +104,9 @@ class TitleViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            downloadManager.downloadState.collect { dState ->
-                when (dState) {
-                    is com.anipulse.app.data.download.DownloadState.Downloading -> {
-                        if (dState.animeId == animeId) {
-                            _state.update { it.copy(downloadingEpisode = dState.episode to dState.progressPercent) }
-                        } else {
-                            _state.update { it.copy(downloadingEpisode = null) }
-                        }
-                    }
-                    else -> _state.update { it.copy(downloadingEpisode = null) }
-                }
+            downloadManager.activeDownloads.collect { jobs ->
+                val episodes = jobs.filterKeys { it.first == animeId }.mapKeys { it.key.second }
+                _state.update { it.copy(activeDownloads = episodes) }
             }
         }
         // Раньше ошибка загрузки нигде не показывалась: кружок прогресса просто
@@ -111,9 +114,9 @@ class TitleViewModel @Inject constructor(
         viewModelScope.launch {
             downloadManager.events.collect { event ->
                 val message = when {
-                    event is com.anipulse.app.data.download.DownloadState.Error && event.animeId == animeId ->
+                    event is DownloadEvent.Error && event.animeId == animeId ->
                         "Серия ${event.episode} не скачалась. ${event.message}"
-                    event is com.anipulse.app.data.download.DownloadState.Completed && event.animeId == animeId ->
+                    event is DownloadEvent.Completed && event.animeId == animeId ->
                         "Серия ${event.episode} скачана — её можно смотреть без интернета"
                     else -> null
                 }
@@ -367,78 +370,53 @@ class TitleViewModel @Inject constructor(
     }
 
     fun startDownload(episode: Int) {
-        val dub = _state.value.selectedDub ?: _state.value.dubs.firstOrNull() ?: return
-        val details = _state.value.details ?: return
+        val state = _state.value
+        if (episode !in 1..episodeCount() || state.isDownloadActive(episode) || episode in state.downloadedEpisodes) return
+        val dub = state.selectedDub ?: state.dubs.firstOrNull() ?: return
+        val details = state.details ?: return
         val title = details.russian?.ifBlank { null } ?: details.name
-        viewModelScope.launch {
-            val stream = runCatching { repo.episodeStream(dub, episode) }.getOrNull()
-            // Только прямой поток. embedUrl — HTML-страница плеера, а не видео:
-            // раньше в этом случае сохранялась она под именем .mp4.
-            val picked = stream?.pickQuality(settings.preferredQuality)
-            val url = stream?.byQuality?.let { q -> (picked?.let { q[it] }) ?: q[720] ?: q[480] ?: q.values.firstOrNull() }
-            if (url.isNullOrBlank()) {
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val stream = downloadStreamMutex.withLock { repo.episodeStream(dub, episode) }
+                val url = stream?.let { video -> video.pickQuality(settings.preferredQuality)?.let(video.byQuality::get) }
+                if (url.isNullOrBlank()) {
+                    downloadManager.reportError(
+                        animeId, episode, "Не удалось получить ссылку на видео. Попробуйте другую озвучку",
+                    )
+                    return@launch
+                }
+                downloadManager.enqueue(
+                    animeId = animeId,
+                    episode = episode,
+                    title = title,
+                    dubTitle = dub.title,
+                    streamUrl = url,
+                    posterId = details.id.toString(),
+                    image = details.image?.original ?: details.image?.preview,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
                 downloadManager.reportError(
                     animeId, episode, "Не удалось получить ссылку на видео. Попробуйте другую озвучку",
                 )
-                return@launch
+            } finally {
+                downloadPreparations.remove(episode)
+                _state.update { it.copy(preparingDownloads = it.preparingDownloads - episode) }
             }
-            downloadManager.enqueue(
-                animeId = animeId,
-                episode = episode,
-                title = title,
-                dubTitle = dub.title,
-                streamUrl = url,
-                posterId = details.id.toString(),
-                image = details.image?.original ?: details.image?.preview,
-            )
         }
+        downloadPreparations[episode] = job
+        _state.update { it.copy(preparingDownloads = it.preparingDownloads + episode) }
+        job.start()
     }
 
-    /** Поставить в очередь до [maxCount] следующих непросмотренных и ещё не скачанных серий. */
-    fun downloadNextEpisodes(maxCount: Int = 5) {
-        val dub = _state.value.selectedDub ?: _state.value.dubs.firstOrNull() ?: return
-        val details = _state.value.details ?: return
-        val total = episodeCount()
-        if (total <= 0) return
-        val startEp = resumeTarget().first.coerceIn(1, total)
-        val progress = _state.value.progress
-        val targets = (startEp..total)
-            .filter { ep -> progress[ep]?.watched != true && !downloadManager.isDownloaded(animeId, ep) }
-            .take(maxCount)
-        if (targets.isEmpty()) {
-            _state.update { it.copy(downloadMessage = "Следующие серии уже скачаны") }
-            return
-        }
-        val title = details.russian?.ifBlank { null } ?: details.name
-        val posterId = details.id.toString()
-        val image = details.image?.original ?: details.image?.preview
-        _state.update { it.copy(downloadMessage = "Подготавливаем загрузку (${targets.size} сер.)…") }
-        viewModelScope.launch {
-            var queued = 0
-            for (ep in targets) {
-                val stream = runCatching { repo.episodeStream(dub, ep) }.getOrNull()
-                val picked = stream?.pickQuality(settings.preferredQuality)
-                val url = stream?.byQuality?.let { q -> (picked?.let { q[it] }) ?: q[720] ?: q[480] ?: q.values.firstOrNull() }
-                if (!url.isNullOrBlank()) {
-                    downloadManager.enqueue(
-                        animeId = animeId,
-                        episode = ep,
-                        title = title,
-                        dubTitle = dub.title,
-                        streamUrl = url,
-                        posterId = posterId,
-                        image = image,
-                    )
-                    queued++
-                }
-            }
-            _state.update {
-                it.copy(
-                    downloadMessage = if (queued > 0) "Поставлено в очередь: $queued сер."
-                    else "Не удалось получить ссылки на видео для этой озвучки"
-                )
-            }
-        }
+    /** До пяти следующих непросмотренных серий, которых ещё нет в загрузках. */
+    fun nextDownloadEpisodes(): List<Int> {
+        val state = _state.value
+        return (resumeTarget().first..episodeCount()).asSequence()
+            .filter { state.progress[it]?.watched != true && it !in state.downloadedEpisodes && !state.isDownloadActive(it) }
+            .take(5)
+            .toList()
     }
 
     fun clearDownloadMessage() = _state.update { it.copy(downloadMessage = null) }
@@ -448,6 +426,7 @@ class TitleViewModel @Inject constructor(
     }
 
     fun cancelDownload(episode: Int) {
+        downloadPreparations[episode]?.cancel()
         downloadManager.cancelDownload(animeId, episode)
     }
 }

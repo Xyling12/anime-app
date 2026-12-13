@@ -9,6 +9,7 @@ import android.content.Context
 object PlayerUiPrefs {
     private const val PREFS_NAME = "anipulse_player_ui"
     private const val KEY_ANIME4K = "anime4k_enabled"
+    private const val KEY_AUTO_SKIP_ENDING = "auto_skip_ending"
     private const val KEY_END_DONATE_DISMISSED_UNTIL = "end_donate_dismissed_until"
     private const val KEY_MILESTONE_DISMISSED_UNTIL = "milestone_donate_dismissed_until"
     private const val KEY_WATCHED_EP_KEYS = "milestone_watched_ep_keys"
@@ -25,6 +26,13 @@ object PlayerUiPrefs {
 
     fun setAnime4kEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_ANIME4K, enabled).apply()
+    }
+
+    fun isAutoSkipEnding(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_AUTO_SKIP_ENDING, false)
+
+    fun setAutoSkipEnding(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_AUTO_SKIP_ENDING, enabled).apply()
     }
 
     fun isEndDonateDismissed(context: Context, nowMs: Long = System.currentTimeMillis()): Boolean =
@@ -80,5 +88,47 @@ object PlayerUiPrefs {
             mod10 in 2..4 -> "$n серии"
             else -> "$n серий"
         }
+    }
+
+    /**
+     * Чистое сравнение списка открытых достижений с уже показанными на устройстве.
+     * При первом запуске (previouslySeen == null) возвращает пустой список, чтобы не спамить старыми ачивками.
+     */
+    fun diffNewlyUnlockedAchievements(
+        previouslySeen: Set<String>?,
+        unlockedIds: List<String>,
+    ): List<String> {
+        if (previouslySeen == null) return emptyList()
+        return unlockedIds.filter { it.isNotBlank() && it !in previouslySeen }.distinct()
+    }
+
+    /**
+     * Возвращает только вновь открытые достижения для конкретного аккаунта и сразу запоминает их,
+     * чтобы всплывающее уведомление показалось ровно один раз.
+     */
+    fun consumeNewlyUnlockedAchievements(
+        context: Context,
+        accountKey: String,
+        achievements: List<AchievementDto>,
+    ): List<AchievementDto> {
+        if (accountKey.isBlank() || achievements.isEmpty()) return emptyList()
+        val sp = prefs(context)
+        val prefKey = "seen_achievements_$accountKey"
+        val unlocked = achievements.filter { it.unlocked }
+        val unlockedIds = unlocked.map { it.id }
+        if (!sp.contains(prefKey)) {
+            sp.edit().putString(prefKey, unlockedIds.joinToString(",")).apply()
+            return emptyList()
+        }
+        val prev = sp.getString(prefKey, "").orEmpty()
+            .split(',')
+            .filter { it.isNotBlank() }
+            .toSet()
+        val freshIds = diffNewlyUnlockedAchievements(prev, unlockedIds)
+        if (freshIds.isEmpty()) return emptyList()
+        val merged = (prev + freshIds).joinToString(",")
+        sp.edit().putString(prefKey, merged).apply()
+        val freshSet = freshIds.toSet()
+        return unlocked.filter { it.id in freshSet }
     }
 }

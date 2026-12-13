@@ -2030,7 +2030,7 @@ function computeUserAchievements(stats, extras = {}, earned = []) {
     { id: 'first_comment', title: 'Голос зала', description: 'Оставить первый комментарий', category: 'social', rarity: 'common', icon: 'chat', value: commentsCount, target: 1 },
     { id: 'critic_10', title: 'Критик', description: 'Оценить 10 разных тайтлов', category: 'social', rarity: 'rare', icon: 'heart', value: ratingsCount, target: 10 },
     { id: 'top_10', title: 'Элита AniPulse', description: 'Войти в Топ-10 зрителей (от 10 серий)', category: 'loyalty', rarity: 'epic', icon: 'medal', value: (allTimeRank > 0 && allTimeRank <= 10 && ep >= 10) ? 1 : 0, target: 1 },
-    { id: 'patron', title: 'Хранитель AniPulse', description: 'Поддержать проект и помочь оплатить серверы', category: 'loyalty', rarity: 'legendary', icon: 'heart', value: isPatron ? 1 : 0, target: 1 },
+    { id: 'patron', title: 'Хранитель AniPulse', description: 'Поддержать проект и помочь оплатить серверы', category: 'loyalty', rarity: 'legendary', icon: 'patron', value: isPatron ? 1 : 0, target: 1 },
   ];
 
   const achievements = defs.map(d => ({

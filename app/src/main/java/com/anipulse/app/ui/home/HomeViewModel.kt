@@ -1,11 +1,13 @@
 package com.anipulse.app.ui.home
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.anipulse.app.data.AchievementDto
 import com.anipulse.app.data.AnimeRepository
 import com.anipulse.app.data.AnilibriaUpdate
 import com.anipulse.app.data.LeaderboardEntry
+import com.anipulse.app.data.PlayerUiPrefs
 import com.anipulse.app.data.PublicSupporterDto
 import com.anipulse.app.data.SettingsStore
 import com.anipulse.app.data.SupporterInfoDto
@@ -17,7 +19,9 @@ import com.anipulse.app.data.db.FavoriteDao
 import com.anipulse.app.data.db.ProgressDao
 import com.anipulse.app.data.shikimori.ShikiAnime
 import com.anipulse.app.data.shikimori.ShikiCalendarEntry
+import com.anipulse.app.ui.common.AchievementToastBus
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,6 +61,7 @@ data class HomeAiring(val entry: ShikiCalendarEntry, val time: ZonedDateTime)
 
 @HiltViewModel
 class HomeViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val progressDao: ProgressDao,
     private val continueHiddenDao: ContinueHiddenDao,
     private val favoriteDao: FavoriteDao,
@@ -155,9 +160,12 @@ class HomeViewModel @Inject constructor(
             val ongoing = async { runCatching { repo.catalog(page = 1, order = "popularity", status = "ongoing") }.getOrDefault(emptyList()) }
             val popular = async { runCatching { repo.catalog(page = 1, order = "popularity") }.getOrDefault(emptyList()) }
             val ranked = async { runCatching { repo.catalog(page = 1, order = "ranked") }.getOrDefault(emptyList()) }
-            val summaries = launch { loadSummaries() }
+            val schedule = async { upcomingAirings() }
+            val summaries = launch { loadSummaries(schedule.await()) }
             if (!initial) refreshAchievement()
-            val ong = ongoing.await()
+            val ong = ongoing.await().ifEmpty {
+                schedule.await().map { it.entry.anime }.distinctBy { it.id }.take(20)
+            }
             val popularItems = popular.await()
             val rankedItems = ranked.await()
             _state.update {
@@ -176,28 +184,27 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    private suspend fun loadSummaries() = kotlinx.coroutines.coroutineScope {
+    private suspend fun upcomingAirings(): List<HomeAiring> {
         val moscow = ZoneId.of("Europe/Moscow")
         val now = ZonedDateTime.now(moscow)
-        val upcoming = async {
-            runCatching { repo.calendar() }.getOrDefault(emptyList())
-                .mapNotNull { entry ->
-                    val time = runCatching { OffsetDateTime.parse(entry.nextEpisodeAt) }.getOrNull()
-                        ?.atZoneSameInstant(moscow) ?: return@mapNotNull null
-                    HomeAiring(entry, time)
-                }
-                .filter { !it.time.isBefore(now) }
-                .sortedBy { it.time }
-                .take(3)
-        }
+        return runCatching { repo.calendar() }.getOrDefault(emptyList())
+            .mapNotNull { entry ->
+                val time = runCatching { OffsetDateTime.parse(entry.nextEpisodeAt) }.getOrNull()
+                    ?.atZoneSameInstant(moscow) ?: return@mapNotNull null
+                HomeAiring(entry, time)
+            }
+            .filter { !it.time.isBefore(now) }
+            .sortedBy { it.time }
+    }
+
+    private suspend fun loadSummaries(upcoming: List<HomeAiring>) = kotlinx.coroutines.coroutineScope {
         val updates = async { runCatching { repo.anilibriaUpdates().take(3) }.getOrDefault(emptyList()) }
         val leaders = async { runCatching { gateway.leaderboard(period = "week").leaderboard.take(3) }.getOrDefault(emptyList()) }
         val supporters = async { runCatching { gateway.donateConfig().supporters }.getOrDefault(emptyList()) }
-        val next = upcoming.await()
         val recent = updates.await()
         val top = leaders.await()
         val patrons = supporters.await()
-        _state.update { it.copy(upcoming = next, updates = recent, leaders = top, supporters = patrons) }
+        _state.update { it.copy(upcoming = upcoming.take(3), updates = recent, leaders = top, supporters = patrons) }
     }
 
     private var achievementAccount: String? = null
@@ -214,6 +221,11 @@ class HomeViewModel @Inject constructor(
         achievementJob = viewModelScope.launch {
             runCatching { gateway.myStats("Bearer $token").achievements }.onSuccess { entries ->
                 if (settings.authToken != token) return@onSuccess
+                val accountKey = settings.authNick?.lowercase().orEmpty()
+                if (accountKey.isNotEmpty()) {
+                    val newlyUnlocked = PlayerUiPrefs.consumeNewlyUnlockedAchievements(context, accountKey, entries)
+                    AchievementToastBus.emitAll(newlyUnlocked)
+                }
                 val award = entries.firstOrNull { it.id == "streak_7" && it.unlocked }
                     ?: entries.firstOrNull { it.unlocked } ?: entries.firstOrNull()
                 _state.update { it.copy(achievement = award) }

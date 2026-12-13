@@ -11,6 +11,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import com.anipulse.app.R
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
@@ -61,9 +62,10 @@ class EpisodeDownloadWorker(
                 posterId = posterId,
                 image = image,
             ) { percent ->
-                if (percent != lastNotifiedPercent && (percent % 5 == 0 || percent == 100)) {
+                if (lastNotifiedPercent < 0 || percent >= lastNotifiedPercent + 5 || percent == 100) {
                     lastNotifiedPercent = percent
-                    trySetForeground(createForegroundInfo(animeId, episode, title, percent))
+                    setProgress(workDataOf(KEY_PROGRESS to percent))
+                    if (percent > 0) trySetForeground(createForegroundInfo(animeId, episode, title, percent))
                 }
             }
             if (ok) Result.success() else Result.failure()
@@ -114,6 +116,7 @@ class EpisodeDownloadWorker(
         const val KEY_STREAM_URL = "stream_url"
         const val KEY_POSTER_ID = "poster_id"
         const val KEY_IMAGE = "image"
+        const val KEY_PROGRESS = "progress"
 
         fun notificationId(animeId: Long, episode: Int): Int =
             70_000 + (((animeId * 1000L + episode) and 0x7FFFL).toInt())

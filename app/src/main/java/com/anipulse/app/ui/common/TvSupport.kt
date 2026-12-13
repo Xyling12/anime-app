@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.border
+import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -46,6 +47,7 @@ fun Modifier.tvFocusHighlight(
     scaleFocused: Float = 1.04f,
     borderWidth: Dp = 2.5.dp,
     borderColor: Color = Color(0xFFFF4D8D),
+    focusedBackground: Color = Color.Transparent,
 ): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
@@ -60,7 +62,7 @@ fun Modifier.tvFocusHighlight(
         }
         .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
         .then(
-            if (focused) Modifier.border(borderWidth, borderColor, shape)
+            if (focused) Modifier.background(focusedBackground, shape).border(borderWidth, borderColor, shape)
             else Modifier
         )
 }

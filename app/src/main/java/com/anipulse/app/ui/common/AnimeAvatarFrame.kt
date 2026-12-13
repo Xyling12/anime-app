@@ -1,7 +1,6 @@
 package com.anipulse.app.ui.common
 
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -17,24 +16,57 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
 
-/**
- * Нативные анимированные аниме-рамки вокруг круглого аватара (симметрия с веб-версией):
- * — `kitsune`: золотое вращающееся кольцо, лисьи ушки и 3 орбитальных огонька кицунэ-би;
- * — `sakura`: розово-лавандовое сияние и кружащиеся аниме-лепестки сакуры;
- * — `neon`: встречно вращающиеся кибер-дуги и электрические искры;
- * — `crimson`: алое затмение, багряный полумесяц и орбитальные искры.
- */
+private val frameCenter = Offset(50f, 50f)
+
+private enum class FrameStyle(
+    val id: String,
+    val base: Color,
+    val highlight: Color,
+    color: Color,
+    shade: Color,
+    val rimMillis: Int,
+    val orbitMillis: Int,
+    val reverseMillis: Int,
+) {
+    Kitsune("kitsune", Color(0xFF6E351E), Color(0xFFFFF3C1), Color(0xFFFFAE49), Color(0xFFBA5128), 11_000, 13_000, 12_000),
+    Sakura("sakura", Color(0xFF704E90), Color(0xFFFFF0F8), Color(0xFFF98BBC), Color(0xFFB78FF9), 18_000, 16_000, 23_000),
+    Neon("neon", Color(0xFF3D386C), Color(0xFFE0FDFF), Color(0xFF52E8FF), Color(0xFF4786F8), 5_000, 8_000, 6_500),
+    Crimson("crimson", Color(0xFF512135), Color(0xFFFFB5AF), Color(0xFFED4369), Color(0xFF831F38), 13_000, 17_000, 12_000);
+
+    val rim = Brush.linearGradient(
+        0f to highlight,
+        .37f to color,
+        .72f to shade,
+        1f to color,
+        start = Offset(8f, 4f),
+        end = Offset(94f, 93f),
+    )
+}
+
+private val foxEar = PathParser().parsePathString("M17 25Q11 17 10 5Q24 6 36 15L29 23Z").toPath()
+private val foxInnerEar = PathParser().parsePathString("M16 9Q22 11 29 16L20 21Z").toPath()
+private val foxEarGlint = PathParser().parsePathString("M14 6 17 10M32 17l-3 3").toPath()
+private val foxFlame = PathParser().parsePathString("M1-8C3-3 7 0 5 4 3 9-5 8-6 3Q-7-1-3-4L-2 0Q1-2 1-8Z").toPath()
+private val foxFlameCore = PathParser().parsePathString("M1-3C2 0 5 2 3 5 1 7-3 6-3 3Q-2 2-2 1L-1 3Z").toPath()
+private val sakuraPetal = PathParser().parsePathString("M0 6C-5 3-8-4-4-8L-1-6Q1-11 5-7C9-2 4 3 0 6Z").toPath()
+private val sakuraPetalVein = PathParser().parsePathString("M0 5Q-1 1 1-3").toPath()
+private val neonBolt = PathParser().parsePathString("M2-7-6 2H-1L-3 7 6-2H1Z").toPath()
+private val neonBrackets = PathParser().parsePathString("M82 12h7l4 4v7M18 88h-7l-4-4v-7").toPath()
+private val redCrescent = PathParser().parsePathString("M2-8A8 8 0 1 0 6 5C.5 7-5 1-3-3Q-2-7 2-8Z").toPath()
+private val redGlint = PathParser().parsePathString("m3-5 1.5 1.5L6-5 4.5-6.5Z").toPath()
+private val redEmbers = PathParser().parsePathString("m14 21 2 3-2 2-1.6-2Z M84 83l2 2-2 2-2-2Z").toPath()
+
+/** Векторные рамки общих пресетов AniPulse. Геометрия задана в поле 100 × 100, как на сайте. */
 @Composable
 fun AnimeAvatarFrame(
     frame: String?,
@@ -42,251 +74,158 @@ fun AnimeAvatarFrame(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    val key = frame?.trim()?.lowercase().orEmpty()
-    if (key.isEmpty() || key == "none" || key !in setOf("kitsune", "sakura", "neon", "crimson")) {
+    val style = FrameStyle.entries.firstOrNull { it.id.equals(frame?.trim(), ignoreCase = true) }
+    if (style == null) {
         content()
         return
     }
 
     val pad = when {
-        size >= 64.dp -> 5.dp
-        size >= 40.dp -> 4.dp
-        else -> 3.dp
+        size >= 64.dp -> 4.dp
+        size >= 40.dp -> 3.dp
+        else -> 2.dp
     }
     val outerSize = size + pad * 2
-    val detailed = size >= 40.dp
-
-    val transition = rememberInfiniteTransition(label = "anime_frame_$key")
-    val cwAngle by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = when (key) {
-                    "neon" -> 4500
-                    "kitsune" -> 6000
-                    "crimson" -> 7500
-                    else -> 9500
-                },
-                easing = LinearEasing,
-            ),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "cw_angle",
+    val transition = rememberInfiniteTransition(label = "supporter_frame")
+    val rimAngle by transition.animateFloat(
+        initialValue = 0f, targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(style.rimMillis, easing = LinearEasing)),
+        label = "rim",
     )
-    val ccwAngle by transition.animateFloat(
-        initialValue = 360f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 5200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "ccw_angle",
+    val orbitAngle by transition.animateFloat(
+        initialValue = 0f, targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(style.orbitMillis, easing = LinearEasing)),
+        label = "orbit",
     )
-    val pulse by transition.animateFloat(
-        initialValue = 0.72f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1500, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "pulse",
+    val reverseAngle by transition.animateFloat(
+        initialValue = 0f, targetValue = -360f,
+        animationSpec = infiniteRepeatable(tween(style.reverseMillis, easing = LinearEasing)),
+        label = "reverse",
     )
 
-    Box(
-        modifier = modifier.size(outerSize),
-        contentAlignment = Alignment.Center,
-    ) {
-        // Фоновое вращающееся градиентное кольцо и мягкий ореол
-        Canvas(modifier = Modifier.size(outerSize)) {
-            val strokePx = pad.toPx() * 0.78f
-            val r = (this.size.minDimension - strokePx) / 2f
-            val ringColors = when (key) {
-                "kitsune" -> listOf(Color(0xFFF59E0B), Color(0xFFFEF08A), Color(0xFFEA580C), Color(0xFFFBBF24), Color(0xFFF59E0B))
-                "sakura" -> listOf(Color(0xFFF472B6), Color(0xFFFBCFE8), Color(0xFFC084FC), Color(0xFFF9A8D4), Color(0xFFF472B6))
-                "neon" -> listOf(Color(0xFF22D3EE), Color(0xFF818CF8), Color(0xFFA855F7), Color(0xFF06B6D4), Color(0xFF22D3EE))
-                else -> listOf(Color(0xFF991B1B), Color(0xFFFB7185), Color(0xFFDC2626), Color(0xFFFFE4E6), Color(0xFF991B1B))
-            }
-            val glowColor = supporterFrameColor(key) ?: Color(0xFFFBBF24)
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(glowColor.copy(alpha = 0.34f * pulse), Color.Transparent),
-                    center = center,
-                    radius = this.size.minDimension * 0.56f,
-                ),
-                radius = this.size.minDimension * 0.56f,
-            )
-            rotate(cwAngle) {
-                drawCircle(
-                    brush = Brush.sweepGradient(ringColors),
-                    radius = r,
-                    style = Stroke(width = strokePx),
-                )
-            }
-        }
-
-        // Сам круглый аватар
+    Box(modifier = modifier.size(outerSize), contentAlignment = Alignment.Center) {
         content()
-
-        // Векторные анимированные аниме-элементы поверх кольца
-        Canvas(modifier = Modifier.size(outerSize + pad * 2)) {
-            val cx = this.size.width / 2f
-            val cy = this.size.height / 2f
-            val orbitR = this.size.minDimension * 0.455f
-            val unit = this.size.minDimension / 100f
-
-            when (key) {
-                "kitsune" -> {
-                    if (detailed) {
-                        // Пара стилизованных золотых лисьих ушек сверху
-                        drawKitsuneEar(cx - 21f * unit, cy - 26f * unit, -1f, unit, pulse)
-                        drawKitsuneEar(cx + 21f * unit, cy - 26f * unit, 1f, unit, pulse)
-                    }
-                    // 3 орбитальных огонька кицунэ-би
-                    val flameAngles = floatArrayOf(0f, 125f, 245f)
-                    val flameColors = arrayOf(Color(0xFFFDE047), Color(0xFFFB923C), Color(0xFFF59E0B))
-                    flameAngles.forEachIndexed { idx, baseDeg ->
-                        val rad = ((cwAngle + baseDeg - 90f) * PI / 180.0).toFloat()
-                        val fx = cx + cos(rad) * orbitR
-                        val fy = cy + sin(rad) * orbitR
-                        drawCircle(flameColors[idx].copy(alpha = 0.45f), radius = 4.5f * unit, center = Offset(fx, fy))
-                        drawCircle(flameColors[idx], radius = 2.6f * unit, center = Offset(fx, fy))
-                        drawCircle(Color(0xFFFFFBEB), radius = 1.2f * unit, center = Offset(fx, fy))
+        Canvas(modifier = Modifier.size(outerSize)) {
+            scale(this.size.minDimension / 100f, pivot = Offset.Zero) {
+                drawCircle(style.base, radius = 46.4f, center = frameCenter, style = Stroke(6.1f))
+                val rimBounds = Offset(3.5f, 3.5f)
+                rotate(rimAngle, pivot = frameCenter) {
+                    if (style == FrameStyle.Neon) {
+                        drawArc(style.rim, 0f, 104.4f, false, rimBounds, Size(93f, 93f), style = Stroke(3.3f, cap = StrokeCap.Round))
+                        drawArc(style.rim, 118.8f, 28.8f, false, rimBounds, Size(93f, 93f), style = Stroke(3.3f, cap = StrokeCap.Round))
+                    } else {
+                        drawArc(style.rim, 0f, 219.6f, false, rimBounds, Size(93f, 93f), style = Stroke(3.3f, cap = StrokeCap.Round))
+                        drawArc(style.rim, 234f, 115.2f, false, rimBounds, Size(93f, 93f), style = Stroke(3.3f, cap = StrokeCap.Round))
                     }
                 }
-                "sakura" -> {
-                    // 4 кружащихся аниме-лепестка сакуры
-                    val petalAngles = floatArrayOf(0f, 90f, 180f, 270f)
-                    val petalColors = arrayOf(
-                        Color(0xFFFBCFE8),
-                        Color(0xFFF9A8D4),
-                        Color(0xFFFBCFE8),
-                        Color(0xFFF5D0FE),
-                    )
-                    petalAngles.forEachIndexed { idx, baseDeg ->
-                        val deg = cwAngle + baseDeg
-                        val rad = ((deg - 90f) * PI / 180.0).toFloat()
-                        val px = cx + cos(rad) * orbitR
-                        val py = cy + sin(rad) * orbitR
-                        drawSakuraPetal(px, py, deg + 25f, unit, petalColors[idx])
-                    }
-                    if (detailed) {
-                        val sparkAngles = floatArrayOf(45f, 225f)
-                        sparkAngles.forEach { baseDeg ->
-                            val rad = ((ccwAngle + baseDeg) * PI / 180.0).toFloat()
-                            drawCircle(
-                                Color(0xFFFDF2F8).copy(alpha = pulse),
-                                radius = 1.7f * unit,
-                                center = Offset(cx + cos(rad) * (orbitR * 0.98f), cy + sin(rad) * (orbitR * 0.98f)),
-                            )
-                        }
+                rotate(reverseAngle, pivot = frameCenter) {
+                    if (style == FrameStyle.Neon) {
+                        val violet = Color(0xFFB698FF)
+                        shortArc(violet, 43.5f, 0f, 10.8f, 2.8f)
+                        shortArc(violet, 43.5f, 180f, 100.8f, 2.8f)
+                        shortArc(violet, 43.5f, 298.8f, 18f, 2.8f)
+                    } else {
+                        val glint = style.highlight.copy(alpha = .68f)
+                        shortArc(glint, 49.5f, 0f, 36f, 1.15f)
+                        shortArc(glint, 49.5f, 140.4f, 25.2f, 1.15f)
                     }
                 }
-                "neon" -> {
-                    val arcSize = Size(orbitR * 2f, orbitR * 2f)
-                    val arcTopLeft = Offset(cx - orbitR, cy - orbitR)
-                    rotate(cwAngle) {
-                        drawArc(
-                            color = Color(0xFF22D3EE),
-                            startAngle = 0f,
-                            sweepAngle = 72f,
-                            useCenter = false,
-                            topLeft = arcTopLeft,
-                            size = arcSize,
-                            style = Stroke(width = 2.1f * unit, cap = StrokeCap.Round),
-                        )
-                        drawArc(
-                            color = Color(0xFF22D3EE),
-                            startAngle = 165f,
-                            sweepAngle = 55f,
-                            useCenter = false,
-                            topLeft = arcTopLeft,
-                            size = arcSize,
-                            style = Stroke(width = 2.1f * unit, cap = StrokeCap.Round),
-                        )
-                    }
-                    val innerR = orbitR * 0.94f
-                    val innerSize = Size(innerR * 2f, innerR * 2f)
-                    val innerTopLeft = Offset(cx - innerR, cy - innerR)
-                    rotate(ccwAngle) {
-                        drawArc(
-                            color = Color(0xFFA855F7),
-                            startAngle = 40f,
-                            sweepAngle = 80f,
-                            useCenter = false,
-                            topLeft = innerTopLeft,
-                            size = innerSize,
-                            style = Stroke(width = 1.5f * unit, cap = StrokeCap.Round),
-                        )
-                        drawArc(
-                            color = Color(0xFFA855F7),
-                            startAngle = 220f,
-                            sweepAngle = 80f,
-                            useCenter = false,
-                            topLeft = innerTopLeft,
-                            size = innerSize,
-                            style = Stroke(width = 1.5f * unit, cap = StrokeCap.Round),
-                        )
-                    }
-                    if (detailed) {
-                        val sparkRad = ((ccwAngle - 90f) * PI / 180.0).toFloat()
-                        val sx = cx + cos(sparkRad) * orbitR
-                        val sy = cy + sin(sparkRad) * orbitR
-                        drawCircle(Color(0xFF67E8F9).copy(alpha = pulse), radius = 3.2f * unit, center = Offset(sx, sy))
-                        drawCircle(Color.White, radius = 1.3f * unit, center = Offset(sx, sy))
-                    }
-                }
-                "crimson" -> {
-                    // Орбитальные угли затмения
-                    val emberAngles = floatArrayOf(30f, 155f, 275f)
-                    emberAngles.forEach { baseDeg ->
-                        val rad = ((cwAngle + baseDeg) * PI / 180.0).toFloat()
-                        val ex = cx + cos(rad) * orbitR
-                        val ey = cy + sin(rad) * orbitR
-                        drawCircle(Color(0xFFF43F5E).copy(alpha = 0.5f * pulse), radius = 3.8f * unit, center = Offset(ex, ey))
-                        drawCircle(Color(0xFFFDA4AF), radius = 1.8f * unit, center = Offset(ex, ey))
-                    }
-                    if (detailed) {
-                        // Багряный полумесяц в правом верхнем секторе
-                        val mx = cx + 28f * unit
-                        val my = cy - 30f * unit
-                        drawCircle(Color(0xFFFB7185).copy(alpha = pulse), radius = 5.4f * unit, center = Offset(mx, my))
-                        drawCircle(Color(0xFF14111B), radius = 4.4f * unit, center = Offset(mx + 2.2f * unit, my - 1.2f * unit))
-                    }
-                }
+                drawFrameDetails(style, orbitAngle)
             }
         }
     }
 }
 
-private fun DrawScope.drawKitsuneEar(x: Float, y: Float, dir: Float, unit: Float, alpha: Float) {
-    val path = Path().apply {
-        moveTo(x - 6f * unit * dir, y + 6f * unit)
-        lineTo(x + 4f * unit * dir, y - 10f * unit)
-        lineTo(x + 9f * unit * dir, y + 4f * unit)
-        close()
-    }
-    drawPath(path, color = Color(0xFFF59E0B).copy(alpha = alpha))
-    drawPath(path, color = Color(0xFFFEF08A).copy(alpha = alpha), style = Stroke(width = 1.2f * unit))
+private fun DrawScope.shortArc(color: Color, radius: Float, start: Float, sweep: Float, width: Float) {
+    drawArc(
+        color, start, sweep, false,
+        topLeft = frameCenter - Offset(radius, radius),
+        size = Size(radius * 2, radius * 2),
+        style = Stroke(width, cap = StrokeCap.Round),
+    )
 }
 
-private fun DrawScope.drawSakuraPetal(x: Float, y: Float, angleDeg: Float, unit: Float, color: Color) {
-    rotate(angleDeg, pivot = Offset(x, y)) {
-        val path = Path().apply {
-            moveTo(x, y - 4.4f * unit)
-            cubicTo(
-                x + 3.8f * unit, y - 2.4f * unit,
-                x + 4.2f * unit, y + 2.0f * unit,
-                x, y + 5.0f * unit,
-            )
-            cubicTo(
-                x - 4.2f * unit, y + 2.0f * unit,
-                x - 3.8f * unit, y - 2.4f * unit,
-                x, y - 4.4f * unit,
-            )
-            close()
+private fun DrawScope.frameDetail(x: Float, y: Float, angle: Float, factor: Float, draw: DrawScope.() -> Unit) {
+    translate(x, y) {
+        rotate(angle, pivot = Offset.Zero) {
+            scale(factor, pivot = Offset.Zero, block = draw)
         }
-        drawPath(path, color = color)
-        drawPath(path, color = Color(0xFFEC4899), style = Stroke(width = 0.8f * unit))
     }
+}
+
+private fun DrawScope.drawFrameDetails(style: FrameStyle, orbitAngle: Float) {
+    when (style) {
+        FrameStyle.Kitsune -> {
+            drawFoxEar()
+            scale(-1f, 1f, pivot = frameCenter) { drawFoxEar() }
+            rotate(orbitAngle, pivot = frameCenter) {
+                frameDetail(50f, 2f, -12f, .74f) { drawFoxFlame() }
+                frameDetail(92f, 70f, 42f, .94f) { drawFoxFlame() }
+                frameDetail(13f, 77f, -40f, .65f) { drawFoxFlame() }
+            }
+        }
+        FrameStyle.Sakura -> {
+            frameDetail(80f, 14f, 0f, 1f) {
+                repeat(5) { petal ->
+                    rotate(petal * 72f, pivot = Offset.Zero) {
+                        drawCircle(Color(0xFFFFD7EE), radius = 3.1f, center = Offset(0f, -4f))
+                    }
+                }
+                drawCircle(Color(0xFFC8689D), radius = 2f, center = Offset.Zero)
+            }
+            rotate(orbitAngle, pivot = frameCenter) {
+                frameDetail(50f, 3f, 30f, .71f) { drawSakuraPetal() }
+                frameDetail(89f, 80f, -25f, .66f) { drawSakuraPetal() }
+                frameDetail(7f, 71f, 125f, .92f) { drawSakuraPetal() }
+                frameDetail(22f, 12f, -50f, .51f) { drawSakuraPetal() }
+            }
+        }
+        FrameStyle.Neon -> {
+            drawPath(neonBrackets, Color(0xFF94A7FF), style = Stroke(1.5f, cap = StrokeCap.Round))
+            rotate(orbitAngle, pivot = frameCenter) {
+                frameDetail(50f, 3f, -12f, .88f) { drawBolt() }
+                frameDetail(87f, 83f, -23f, .62f) { drawBolt() }
+                frameDetail(7f, 70f, 31f, .75f) { drawBolt() }
+            }
+        }
+        FrameStyle.Crimson -> {
+            frameDetail(81f, 12f, -13f, 1f) {
+                drawCircle(Color(0xFF321321), radius = 8.5f, center = Offset.Zero)
+                drawCircle(Color(0xFFAA3B54), radius = 8.5f, center = Offset.Zero, style = Stroke(1f))
+                drawPath(redCrescent, Color(0xFFFFA38E))
+                drawPath(redGlint, Color(0xFFFFE1D2))
+            }
+            rotate(orbitAngle, pivot = frameCenter) {
+                val ember = Color(0xFFFFC19E)
+                drawPath(redEmbers, ember)
+                drawCircle(ember, 1.5f, Offset(25f, 89f))
+                drawCircle(ember, 1.4f, Offset(97f, 53f))
+                drawCircle(ember, 1f, Offset(10f, 28f))
+            }
+        }
+    }
+}
+
+private fun DrawScope.drawFoxEar() {
+    drawPath(foxEar, Color(0xFF9E4834))
+    drawPath(foxEar, Color(0xFFFFCE72), style = Stroke(2f))
+    drawPath(foxInnerEar, Color(0xFFFFB582))
+    drawPath(foxEarGlint, Color(0xFFFFF1BA), style = Stroke(1.25f, cap = StrokeCap.Round))
+}
+
+private fun DrawScope.drawFoxFlame() {
+    drawPath(foxFlame, Color(0xFFEE7D35))
+    drawPath(foxFlame, Color(0xFFFFC55D), style = Stroke(1f))
+    drawPath(foxFlameCore, Color(0xFFFFF0AD))
+}
+
+private fun DrawScope.drawSakuraPetal() {
+    drawPath(sakuraPetal, Color(0xFFEFA2D3))
+    drawPath(sakuraPetal, Color(0xFFFFDEF1), style = Stroke(1f))
+    drawPath(sakuraPetalVein, Color(0xFF9E558E), alpha = .65f, style = Stroke(1f))
+}
+
+private fun DrawScope.drawBolt() {
+    drawPath(neonBolt, Color(0xFFCBFBFF))
+    drawPath(neonBolt, Color(0xFF5F66FD), style = Stroke(1f))
 }

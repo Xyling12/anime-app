@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -47,6 +48,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.Row
@@ -62,6 +64,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -74,7 +77,6 @@ import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -96,6 +98,8 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.window.Dialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -402,47 +406,13 @@ fun PlayerScreen(
                     }
                     var endDonateDialogOpen by remember { mutableStateOf(false) }
                     if (state.supporter?.active != true && !endDonateDismissed) {
-                        Surface(
-                            color = Color(0xFF1A1826),
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-                            modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth(),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    text = "Досмотрели без рекламы? Можно закинуть на оплату серверов.",
-                                    color = Color.White.copy(alpha = 0.88f),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Button(
-                                    onClick = { endDonateDialogOpen = true },
-                                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp), borderColor = Color.White),
-                                    shape = RoundedCornerShape(8.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                ) {
-                                    Text("Поддержать", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                                }
-                                IconButton(
-                                    onClick = {
-                                        com.anipulse.app.data.PlayerUiPrefs.dismissEndDonate(context, 14)
-                                        endDonateDismissed = true
-                                    },
-                                    modifier = Modifier.size(28.dp).tvFocusHighlight(RoundedCornerShape(8.dp), borderColor = Color.White),
-                                ) {
-                                    Icon(
-                                        Icons.Filled.Close,
-                                        contentDescription = "Скрыть",
-                                        tint = Color.White.copy(alpha = 0.65f),
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            }
-                        }
+                        com.anipulse.app.ui.common.DonateFinaleNotice(
+                            onSupport = { endDonateDialogOpen = true },
+                            onDismiss = {
+                                com.anipulse.app.data.PlayerUiPrefs.dismissEndDonate(context, 14)
+                                endDonateDismissed = true
+                            },
+                        )
                     }
                     if (endDonateDialogOpen) {
                         com.anipulse.app.ui.common.DonateSupportDialog(
@@ -613,6 +583,8 @@ private fun NativePlayer(
     // Флаги авто-пропуска (сброс на каждой новой серии)
     var recapSkipped by remember(state.episode) { mutableStateOf(false) }
     var openingSkipped by remember(state.episode) { mutableStateOf(false) }
+    var endingSkipped by remember(state.episode) { mutableStateOf(false) }
+    var autoSkipEnding by remember { mutableStateOf(com.anipulse.app.data.PlayerUiPrefs.isAutoSkipEnding(context)) }
 
     LaunchedEffect(isInPipMode) {
         if (isInPipMode) {
@@ -783,6 +755,13 @@ private fun NativePlayer(
                         exo.seekTo(90_000L); openingSkipped = true
                     }
                 }
+                if (autoSkipEnding && !endingSkipped && !isScrubbing && exo.isPlaying && loadedEpisode == latestState.episode) {
+                    val ending = latestState.stream?.ending?.takeIf { it.isValidEnding(durationMs) }
+                    if (ending != null && sec >= ending.start && sec < ending.stop) {
+                        endingSkipped = true
+                        exo.seekTo((ending.stop * 1000L).coerceAtMost(durationMs))
+                    }
+                }
                 delay(500)
             }
         }
@@ -790,6 +769,8 @@ private fun NativePlayer(
     val isTv = rememberIsTv()
     val playerFocusRequester = remember { FocusRequester() }
     val playButtonFocusRequester = remember { FocusRequester() }
+    val settingsButtonFocusRequester = remember { FocusRequester() }
+    var restoreSettingsFocus by remember { mutableStateOf(false) }
     val anyMenuOpen = dubMenu || qualityMenu || speedMenu || settingsMenu || commentsMenu
     var controlsInteractionTick by remember { mutableIntStateOf(0) }
 
@@ -836,7 +817,9 @@ private fun NativePlayer(
         if (!controlsVisible && !anyMenuOpen) {
             runCatching { playerFocusRequester.requestFocus() }
         } else if (controlsVisible && !anyMenuOpen) {
-            runCatching { playButtonFocusRequester.requestFocus() }
+            val target = if (restoreSettingsFocus) settingsButtonFocusRequester else playButtonFocusRequester
+            restoreSettingsFocus = false
+            runCatching { target.requestFocus() }
         }
     }
 
@@ -1213,7 +1196,7 @@ private fun NativePlayer(
                     }
                     IconButton(
                         onClick = { settingsMenu = !settingsMenu; speedMenu = false; dubMenu = false; qualityMenu = false; commentsMenu = false },
-                        modifier = Modifier.tvFocusHighlight(androidx.compose.foundation.shape.CircleShape),
+                        modifier = Modifier.focusRequester(settingsButtonFocusRequester).playerSettingsFocus(),
                     ) {
                         Icon(Icons.Filled.Settings, contentDescription = "Настройки", tint = Color.White)
                     }
@@ -1624,23 +1607,37 @@ private fun NativePlayer(
             }
         }
 
-        AnimatedVisibility(visible = settingsMenu, modifier = Modifier.align(Alignment.CenterEnd)) {
-            Column(
-                Modifier
-                    .fillMaxHeight()
-                    .background(Color(0xE6000000))
-                    .verticalScroll(rememberScrollState())
-                    .padding(16.dp)
-                    .pointerInput(Unit) { detectTapGestures { } },
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+        if (settingsMenu) {
+            PlayerSettingsPanel(
+                isTv = isTv,
+                onDismiss = {
+                    restoreSettingsFocus = isTv
+                    settingsMenu = false
+                },
+                modifier = Modifier.align(Alignment.CenterEnd),
             ) {
-                Text("Настройки плеера", color = Color.White, fontWeight = FontWeight.SemiBold)
+                val firstSetting = remember { FocusRequester() }
+                LaunchedEffect(isTv) {
+                    if (isTv) firstSetting.requestFocus()
+                }
+                PlayerSettingToggle(
+                    "Автопропуск опенинга",
+                    state.autoSkipOpening,
+                    viewModel::setAutoSkipOpening,
+                    modifier = Modifier.focusRequester(firstSetting),
+                )
+                PlayerSettingToggle("Автопропуск повтора", state.autoSkipRecap, viewModel::setAutoSkipRecap)
+                PlayerSettingToggle("Автопропуск эндинга", autoSkipEnding, {
+                    autoSkipEnding = it
+                    com.anipulse.app.data.PlayerUiPrefs.setAutoSkipEnding(context, it)
+                })
+                PlayerSettingToggle("Следующая серия автоматически", state.autoNextEpisode, viewModel::setAutoNextEpisode)
                 Text("Размер видео", color = Color.White, style = MaterialTheme.typography.labelLarge)
                 listOf("Показать целиком", "Заполнить экран", "Растянуть").forEachIndexed { index, label ->
                     TextButton(onClick = {
                         resizeModeIndex = index
                         resizeFeedback = label
-                    }, modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp))) {
+                    }, modifier = Modifier.playerSettingsFocus()) {
                         Text(if (resizeModeIndex == index) "✓ $label" else label, color = Color.White)
                     }
                 }
@@ -1651,7 +1648,7 @@ private fun NativePlayer(
                     TextButton(onClick = {
                         exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
                             .clearOverridesOfType(C.TRACK_TYPE_TEXT).setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
-                    }, modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp))) {
+                    }, modifier = Modifier.playerSettingsFocus()) {
                         Text("Выключены", color = Color.White)
                     }
                     captions.forEach { (group, index) ->
@@ -1661,46 +1658,15 @@ private fun NativePlayer(
                             exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
                                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                                 .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index)).build()
-                        }, modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp))) {
+                        }, modifier = Modifier.playerSettingsFocus()) {
                             Text(if (group.isTrackSelected(index)) "✓ $label" else label, color = Color.White)
                         }
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Автопропуск опенинга", color = Color.White, modifier = Modifier.width(200.dp))
-                    Switch(
-                        checked = state.autoSkipOpening,
-                        onCheckedChange = viewModel::setAutoSkipOpening,
-                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(20.dp)),
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Автопропуск повтора", color = Color.White, modifier = Modifier.width(200.dp))
-                    Switch(
-                        checked = state.autoSkipRecap,
-                        onCheckedChange = viewModel::setAutoSkipRecap,
-                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(20.dp)),
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Автопереход к след. серии", color = Color.White, modifier = Modifier.width(200.dp))
-                    Switch(
-                        checked = state.autoNextEpisode,
-                        onCheckedChange = viewModel::setAutoNextEpisode,
-                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(20.dp)),
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Чёткость Anime4K (OpenGL)", color = Color.White, modifier = Modifier.width(200.dp))
-                    Switch(
-                        checked = anime4kEnabled,
-                        onCheckedChange = {
-                            anime4kEnabled = it
-                            com.anipulse.app.data.PlayerUiPrefs.setAnime4kEnabled(context, it)
-                        },
-                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(20.dp)),
-                    )
-                }
+                PlayerSettingToggle("Чёткость Anime4K (OpenGL)", anime4kEnabled, {
+                    anime4kEnabled = it
+                    com.anipulse.app.data.PlayerUiPrefs.setAnime4kEnabled(context, it)
+                })
                 Text("Скорость воспроизведения", color = Color.White, fontWeight = FontWeight.Medium)
                 FlowRow(
                     modifier = Modifier.width(260.dp),
@@ -1711,7 +1677,7 @@ private fun NativePlayer(
                         FilterChip(
                             selected = spd == state.playbackSpeed,
                             onClick = { viewModel.setPlaybackSpeed(spd) },
-                            modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                            modifier = Modifier.playerSettingsFocus(),
                             label = { Text(formatPlaybackSpeed(spd)) },
                         )
                     }
@@ -1728,7 +1694,7 @@ private fun NativePlayer(
                     FilterChip(
                         selected = sleepTimerMinutes == 0 && !sleepAtEpisodeEnd,
                         onClick = { sleepTimerMinutes = 0; sleepTimerEndMs = 0L; sleepAtEpisodeEnd = false },
-                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                        modifier = Modifier.playerSettingsFocus(),
                         label = { Text("Выкл") },
                     )
                     listOf(15, 30, 60).forEach { mins ->
@@ -1740,7 +1706,7 @@ private fun NativePlayer(
                                 sleepTimerEndMs = System.currentTimeMillis() + mins * 60_000L
                                 Toast.makeText(context, "Таймер сна: $mins мин", Toast.LENGTH_SHORT).show()
                             },
-                            modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                            modifier = Modifier.playerSettingsFocus(),
                             label = { Text("$mins мин") },
                         )
                     }
@@ -1752,7 +1718,7 @@ private fun NativePlayer(
                             sleepAtEpisodeEnd = true
                             Toast.makeText(context, "Таймер сна: в конце серии", Toast.LENGTH_SHORT).show()
                         },
-                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                        modifier = Modifier.playerSettingsFocus(),
                         label = { Text("Конец серии") },
                     )
                 }
@@ -1949,6 +1915,76 @@ private fun formatTime(ms: Long): String {
 }
 
 @SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun PlayerSettingsPanel(
+    isTv: Boolean,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val panel: @Composable (Modifier) -> Unit = { panelModifier ->
+        Column(
+            panelModifier
+                .width(344.dp)
+                .background(Color(0xFF171722))
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp)
+                .pointerInput(Unit) { detectTapGestures { } },
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Настройки плеера",
+                    modifier = Modifier.weight(1f),
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                IconButton(onClick = onDismiss, modifier = Modifier.playerSettingsFocus()) {
+                    Icon(Icons.Filled.Close, contentDescription = "Закрыть настройки", tint = Color.White)
+                }
+            }
+            content()
+        }
+    }
+    if (isTv) {
+        Dialog(onDismissRequest = onDismiss) {
+            panel(Modifier.heightIn(max = 480.dp).clip(RoundedCornerShape(20.dp)))
+        }
+    } else {
+        panel(modifier.fillMaxHeight())
+    }
+}
+
+@Composable
+private fun PlayerSettingToggle(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .playerSettingsFocus()
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(label, color = Color.White, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = null)
+    }
+}
+
+private fun Modifier.playerSettingsFocus() = tvFocusHighlight(
+    shape = RoundedCornerShape(12.dp),
+    scaleFocused = 1f,
+    borderWidth = 3.dp,
+    borderColor = Color.White,
+    focusedBackground = Color.White.copy(alpha = 0.21f),
+)
+
 @Composable
 private fun WebPlayer(url: String) {
     if (!WebPlayerPolicy.isAllowedInitialUrl(url)) {

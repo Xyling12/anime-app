@@ -2,6 +2,7 @@
 package com.anipulse.app.ui.title
 
 import com.anipulse.app.ui.common.tvFocusHighlight
+import com.anipulse.app.ui.common.rememberIsTv
 
 import com.anipulse.app.data.video.DubType
 
@@ -144,10 +145,8 @@ fun TitleScreen(
     viewModel: TitleViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
+    val isTv = rememberIsTv()
     var resumePending by androidx.compose.runtime.saveable.rememberSaveable(resumeEpisode) { mutableStateOf(resumeEpisode > 0) }
-    LaunchedEffect(resumeEpisode) {
-        if (resumeEpisode > 0) resumePending = true
-    }
     val readyToResume = !state.isLoading && !state.loadingDubs && state.dubs.isNotEmpty()
     LaunchedEffect(resumePending, readyToResume) {
         if (resumePending && readyToResume) {
@@ -172,6 +171,23 @@ fun TitleScreen(
     var episodeFilter by remember { mutableStateOf(EpisodeFilter.ALL) }
     var allEpisodes by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var previousVoice by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    var showEpisodeDownloads by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    val totalEpisodes = viewModel.episodeCount()
+    if (showEpisodeDownloads && totalEpisodes > 0 && state.selectedDub != null) {
+        val nextEpisodes = viewModel.nextDownloadEpisodes()
+        EpisodeDownloadsDialog(
+            episodeCount = totalEpisodes,
+            initialEpisode = viewModel.resumeTarget().first.coerceIn(1, totalEpisodes),
+            dubName = state.selectedDub?.title.orEmpty(),
+            state = state,
+            nextCount = nextEpisodes.size,
+            onDownloadNext = { viewModel.nextDownloadEpisodes().forEach(viewModel::startDownload) },
+            onDownload = viewModel::startDownload,
+            onCancel = viewModel::cancelDownload,
+            onDelete = viewModel::deleteDownload,
+            onDismiss = { showEpisodeDownloads = false },
+        )
+    }
     commentProfileNick?.let { nick ->
         com.anipulse.app.ui.common.UserCardSheet(
             nick = nick,
@@ -189,8 +205,6 @@ fun TitleScreen(
         val prog = state.progress[ep]
         val sec = (prog?.positionMs ?: 0) / 1000
         val isDownloaded = ep in state.downloadedEpisodes
-        val isDownloading = state.downloadingEpisode?.first == ep
-        val downloadPercent = state.downloadingEpisode?.second ?: 0
         
         EpisodeBottomSheet(
             ep = ep,
@@ -198,8 +212,8 @@ fun TitleScreen(
             dubName = state.selectedDub?.title,
             progSec = sec,
             isDownloaded = isDownloaded,
-            isDownloading = isDownloading,
-            downloadPercent = downloadPercent,
+            downloadStatus = state.downloadStatus(ep),
+            downloadPercent = state.activeDownloads[ep],
             onDismiss = { selectedEpisodeSheet = null },
             onPlayResume = {
                 selectedEpisodeSheet = null
@@ -304,7 +318,7 @@ fun TitleScreen(
                         if (d != null) {
                             Spacer(Modifier.height(14.dp))
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                                Column(Modifier.width(if (wide) 198.dp else 132.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                Column(Modifier.width(if (wide) 164.dp else 132.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                                     Surface(
                                         Modifier.fillMaxWidth().aspectRatio(2f / 3f),
                                         shape = RoundedCornerShape(14.dp),
@@ -324,11 +338,11 @@ fun TitleScreen(
                                         Surface(Modifier.fillMaxWidth().tvFocusHighlight(shape).clip(shape).clickable {
                                             viewModel.prepareSession(episode, startOver = false)
                                             onPlay()
-                                        }, color = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary, shape = shape) {
-                                            Row(Modifier.heightIn(min = 50.dp).padding(horizontal = 9.dp, vertical = 6.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                Box(Modifier.size(26.dp).background(MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.16f), CircleShape), contentAlignment = Alignment.Center) {
-                                                    Icon(Icons.Filled.PlayArrow, null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onPrimary)
+                                        }, color = Color(0xFFF1EAF2), contentColor = Color(0xFF271A28), shape = shape) {
+                                            Row(Modifier.heightIn(min = 50.dp).padding(horizontal = 8.dp, vertical = 6.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                Box(Modifier.size(24.dp).background(Color(0xFFF0CDDD), CircleShape), contentAlignment = Alignment.Center) {
+                                                    Icon(Icons.Filled.PlayArrow, null, Modifier.size(16.dp), tint = Color(0xFF75264C))
                                                 }
                                                 Column {
                                                     Text(if (seconds > 0 || episode > 1) "Продолжить" else "Смотреть", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
@@ -368,6 +382,9 @@ fun TitleScreen(
                                                 modifier = Modifier.widthIn(max = 260.dp).fillMaxWidth().height(3.dp),
                                             )
                                         }
+                                    }
+                                    if (wide && !d.description.isNullOrBlank()) {
+                                        TitleSynopsis(d.description, Modifier.widthIn(max = 590.dp).padding(top = 6.dp))
                                     }
                                 }
                             }
@@ -411,39 +428,8 @@ fun TitleScreen(
                         }
                     }
 
-                    d.description?.takeIf { it.isNotBlank() }?.let { desc ->
-                        item {
-                            // Свёрнутое описание: 4 строки + «Развернуть»/«Свернуть»
-                            var expanded by remember { mutableStateOf(false) }
-                            val cleanDesc = remember(desc) {
-                                desc.replace(Regex("\\[\\[([^]]+)]]"), "$1")
-                                    .replace(Regex("\\[[^]]*]"), "")
-                                    .replace(Regex("\\r\\n|\\r"), "\n")
-                                    .replace(Regex("\\n{2,}"), "\n")
-                                    .trim()
-                            }
-                            Column(contentWidth.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                                Text(
-                                    cleanDesc,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = if (expanded) Int.MAX_VALUE else 4,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    if (expanded) "Свернуть" else "Развернуть",
-                                    Modifier
-                                        .padding(top = 4.dp, bottom = 2.dp)
-                                        .tvFocusHighlight(RoundedCornerShape(6.dp))
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable { expanded = !expanded }
-                                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                        }
+                    if (!wide && !d.description.isNullOrBlank()) {
+                        item { TitleSynopsis(d.description, contentWidth.padding(horizontal = 16.dp, vertical = 7.dp)) }
                     }
 
                 // Моя оценка (1–10) + рейтинг AniPulse
@@ -535,8 +521,6 @@ fun TitleScreen(
 
                 if (state.dubs.isNotEmpty()) {
                     item {
-                      val totalEps = viewModel.episodeCount()
-                      val isTv = com.anipulse.app.ui.common.rememberIsTv()
                       Column(contentWidth) {
                         Row(
                             Modifier
@@ -550,16 +534,18 @@ fun TitleScreen(
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                             )
-                            if (totalEps > 0 && !isTv) {
-                                val batchCount = minOf(5, totalEps)
-                                TextButton(onClick = { viewModel.downloadNextEpisodes(batchCount) }) {
+                            if (totalEpisodes > 0 && state.selectedDub != null) {
+                                TextButton(
+                                    onClick = { showEpisodeDownloads = true },
+                                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(24.dp), scaleFocused = 1f),
+                                ) {
                                     Icon(
                                         Icons.Filled.Download,
                                         contentDescription = null,
                                         modifier = Modifier.size(16.dp),
                                     )
                                     Spacer(Modifier.width(4.dp))
-                                    Text(if (totalEps <= 5) "Скачать все" else "Скачать $batchCount сер.")
+                                    Text("Скачать серии")
                                 }
                             }
                         }
@@ -608,7 +594,7 @@ fun TitleScreen(
                       }
                     }
                     // Сначала фильтруем по статусу, потом по поисковому запросу.
-                    val total = viewModel.episodeCount()
+                    val total = totalEpisodes
                     val byStatus: List<Int> = when (episodeFilter) {
                         EpisodeFilter.ALL -> (1..total).toList()
                         EpisodeFilter.WATCHED -> state.progress.filterValues { it.watched }.keys.sorted()
@@ -654,12 +640,11 @@ fun TitleScreen(
                                     val watched = prog?.watched == true
                                     val started = prog?.takeIf { !it.watched && it.positionMs > 1000 } != null
                                     val isDownloaded = ep in state.downloadedEpisodes
-                                    val isDownloading = state.downloadingEpisode?.first == ep
-                                    val downloadPercent = state.downloadingEpisode?.second ?: 0
+                                    val downloadPercent = state.activeDownloads[ep]
                                     Box(
                                         Modifier
                                             .weight(1f)
-                                            .height(if (com.anipulse.app.ui.common.rememberIsTv()) 46.dp else 42.dp)
+                                            .height(if (isTv) 46.dp else 42.dp)
                                             .tvFocusHighlight(RoundedCornerShape(10.dp), scaleFocused = 1.04f)
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(
@@ -679,7 +664,7 @@ fun TitleScreen(
                                             ),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        if (isDownloading) {
+                                        if (downloadPercent != null && !isDownloaded) {
                                             CircularProgressIndicator(
                                                 progress = { downloadPercent / 100f },
                                                 modifier = Modifier.size(36.dp),
@@ -707,7 +692,7 @@ fun TitleScreen(
                                                     modifier = Modifier.size(12.dp),
                                                     tint = Color(0xFF66BB6A),
                                                 )
-                                            } else if (isDownloaded) {
+                                            } else if (isDownloaded || state.isDownloadActive(ep)) {
                                                 Spacer(Modifier.width(2.dp))
                                                 Icon(
                                                     Icons.Filled.Download,
@@ -1026,8 +1011,8 @@ private fun EpisodeBottomSheet(
     dubName: String?,
     progSec: Long,
     isDownloaded: Boolean,
-    isDownloading: Boolean,
-    downloadPercent: Int,
+    downloadStatus: String?,
+    downloadPercent: Int?,
     onDismiss: () -> Unit,
     onPlayResume: () -> Unit,
     onPlayStartOver: () -> Unit,
@@ -1225,7 +1210,7 @@ private fun EpisodeBottomSheet(
                         }
                     }
                 }
-                isDownloading -> {
+                downloadStatus != null -> {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -1238,16 +1223,19 @@ private fun EpisodeBottomSheet(
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            CircularProgressIndicator(
-                                progress = { downloadPercent / 100f },
-                                modifier = Modifier.size(22.dp),
-                                color = Color(0xFFFF4D8D),
-                                strokeWidth = 2.5.dp,
-                            )
+                            if (downloadPercent == null) {
+                                CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                            } else {
+                                CircularProgressIndicator(
+                                    progress = { downloadPercent / 100f },
+                                    modifier = Modifier.size(22.dp),
+                                    strokeWidth = 2.5.dp,
+                                )
+                            }
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    "Идёт скачивание ($downloadPercent%)",
+                                    downloadStatus,
                                     style = MaterialTheme.typography.bodyLarge,
                                     fontWeight = FontWeight.SemiBold,
                                 )
@@ -1306,6 +1294,38 @@ private fun EpisodeBottomSheet(
     }
 }
 
+
+@Composable
+private fun TitleSynopsis(description: String, modifier: Modifier) {
+    var expanded by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var truncated by remember(description) { mutableStateOf(false) }
+    val text = remember(description) {
+        description.replace(Regex("\\[\\[([^]]+)]]"), "$1")
+            .replace(Regex("\\[[^]]*]"), "")
+            .replace(Regex("\\r\\n|\\r"), "\n")
+            .replace(Regex("\\n{2,}"), "\n")
+            .trim()
+    }
+    Column(modifier) {
+        Text(
+            text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = if (expanded) Int.MAX_VALUE else 3,
+            overflow = TextOverflow.Ellipsis,
+            onTextLayout = { if (!expanded) truncated = it.hasVisualOverflow },
+        )
+        if (truncated || expanded) {
+            TextButton(
+                onClick = { expanded = !expanded },
+                modifier = Modifier.tvFocusHighlight(RoundedCornerShape(6.dp), scaleFocused = 1f),
+                contentPadding = PaddingValues(horizontal = 6.dp),
+            ) {
+                Text(if (expanded) "Свернуть" else "Развернуть")
+            }
+        }
+    }
+}
 
 @Composable
 private fun TitleFact(label: String, value: String) {

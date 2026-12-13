@@ -96,6 +96,13 @@ data class SupporterUpdateRequest(
 )
 
 @Serializable
+data class AdminSupporterRequest(
+    val nick: String,
+    val days: Int? = null,
+    val revoke: Boolean? = null,
+)
+
+@Serializable
 data class SupporterUpdateResponse(
     val ok: Boolean = false,
     val supporter: SupporterInfoDto? = null,
@@ -699,6 +706,12 @@ interface GatewayApi {
     suspend fun adminAnalytics(
         @retrofit2.http.Header("Authorization") bearer: String,
     ): AdminAnalytics
+
+    @retrofit2.http.POST("admin/supporter")
+    suspend fun adminSupporter(
+        @retrofit2.http.Header("Authorization") bearer: String,
+        @retrofit2.http.Body body: AdminSupporterRequest,
+    ): SupporterUpdateResponse
 
     @GET("admin/reports")
     suspend fun adminReports(

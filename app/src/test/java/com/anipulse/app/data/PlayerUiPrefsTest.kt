@@ -16,4 +16,26 @@ class PlayerUiPrefsTest {
         assertEquals("24 серии", PlayerUiPrefs.formatMilestoneEpisodes(24))
         assertEquals("25 серий", PlayerUiPrefs.formatMilestoneEpisodes(25))
     }
+
+    @Test
+    fun diffNewlyUnlockedAchievements_seedsSilentlyAndEmitsOnlyNewIds() {
+        assertEquals(
+            emptyList<String>(),
+            PlayerUiPrefs.diffNewlyUnlockedAchievements(null, listOf("first_episode", "patron")),
+        )
+        assertEquals(
+            listOf("patron"),
+            PlayerUiPrefs.diffNewlyUnlockedAchievements(
+                setOf("first_episode"),
+                listOf("first_episode", "patron", "patron"),
+            ),
+        )
+        assertEquals(
+            emptyList<String>(),
+            PlayerUiPrefs.diffNewlyUnlockedAchievements(
+                setOf("first_episode", "patron"),
+                listOf("first_episode", "patron"),
+            ),
+        )
+    }
 }

@@ -201,6 +201,7 @@ fun AnimeLibRoot(
 
         val adaptive = com.anipulse.app.ui.common.rememberAdaptiveLayout()
 
+        Box(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxSize()) {
             if (currentTab != null && adaptive.useNavigationRail) {
                 androidx.compose.material3.NavigationRail(
@@ -386,6 +387,10 @@ fun AnimeLibRoot(
                                         navController.switchTab("profile")
                                         navController.getBackStackEntry("profile").savedStateHandle["homeRankings"] = achievements
                                     },
+                                    onManageSupport = {
+                                        navController.switchTab("profile")
+                                        navController.getBackStackEntry("profile").savedStateHandle["openSupportSettings"] = true
+                                    },
                                     onShowAll = { section ->
                                         if (section == com.anipulse.app.ui.home.HomeSection.CONTINUE) {
                                             navController.switchTab("library")
@@ -444,11 +449,16 @@ fun AnimeLibRoot(
                     val requestedRankings by remember(entry) {
                         entry.savedStateHandle.getStateFlow<Boolean?>("homeRankings", null)
                     }.collectAsState()
+                    val requestedSupportSettings by remember(entry) {
+                        entry.savedStateHandle.getStateFlow("openSupportSettings", false)
+                    }.collectAsState()
                     com.anipulse.app.ui.profile.ProfileScreen(
                         isDarkTheme = isDarkTheme,
                         onThemeToggle = { menuViewModel.toggleDarkTheme() },
                         requestedRankings = requestedRankings,
                         onConsumeRequestedRankings = { entry.savedStateHandle["homeRankings"] = null as Boolean? },
+                        requestedSupportSettings = requestedSupportSettings,
+                        onConsumeRequestedSupportSettings = { entry.savedStateHandle["openSupportSettings"] = false },
                     ) 
                 }
 
@@ -496,6 +506,8 @@ fun AnimeLibRoot(
             }
         }
         }
+        }
+        com.anipulse.app.ui.common.AchievementToastOverlay()
         }
     }
     }

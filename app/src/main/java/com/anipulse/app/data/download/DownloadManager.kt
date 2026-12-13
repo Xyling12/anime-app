@@ -6,7 +6,10 @@ import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import androidx.work.WorkQuery
+import androidx.work.await
 import androidx.work.workDataOf
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -18,9 +21,12 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -53,11 +59,9 @@ data class DownloadedItem(
     val downloadedAt: Long = System.currentTimeMillis(),
 )
 
-sealed class DownloadState {
-    data object Idle : DownloadState()
-    data class Downloading(val animeId: Long, val episode: Int, val progressPercent: Int) : DownloadState()
-    data class Completed(val animeId: Long, val episode: Int) : DownloadState()
-    data class Error(val animeId: Long, val episode: Int, val message: String) : DownloadState()
+sealed class DownloadEvent {
+    data class Completed(val animeId: Long, val episode: Int) : DownloadEvent()
+    data class Error(val animeId: Long, val episode: Int, val message: String) : DownloadEvent()
 }
 
 @Singleton
@@ -70,25 +74,31 @@ class DownloadManager @Inject constructor(
     /** Отдельный клиент без HTTP-кэша, чтобы HLS-сегменты (сотни МБ) не вытесняли кэш API и постеров. */
     private val downloadClient = client.newBuilder().cache(null).build()
     private val prefs = context.getSharedPreferences("anipulse_downloads", Context.MODE_PRIVATE)
-    private val _downloadState = MutableStateFlow<DownloadState>(DownloadState.Idle)
-    val downloadState: StateFlow<DownloadState> = _downloadState.asStateFlow()
-
-    /** Активные загрузки (animeId to episode -> процент), чтобы отмена одной не сбрасывала прогресс второй. */
-    private val _activeDownloads = MutableStateFlow<Map<Pair<Long, Int>, Int>>(emptyMap())
-    val activeDownloads: StateFlow<Map<Pair<Long, Int>, Int>> = _activeDownloads.asStateFlow()
-
-    /**
-     * Итог каждой загрузки — разовым событием. Из [downloadState] его брать нельзя:
-     * StateFlow отдаёт последнее значение новому подписчику, и экран тайтла,
-     * открытый позже, показал бы чужую или давно случившуюся ошибку.
-     */
-    private val _events = MutableSharedFlow<DownloadState>(extraBufferCapacity = 8)
-    val events: SharedFlow<DownloadState> = _events.asSharedFlow()
+    private val _events = MutableSharedFlow<DownloadEvent>(extraBufferCapacity = 8)
+    val events: SharedFlow<DownloadEvent> = _events.asSharedFlow()
 
     private val _downloadedList = MutableStateFlow<List<DownloadedItem>>(loadFromPrefs())
     val downloadedList: StateFlow<List<DownloadedItem>> = _downloadedList.asStateFlow()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val workManager by lazy { WorkManager.getInstance(context) }
+
+    /** Серии в очереди и в работе. null — скачивание ещё не началось. */
+    val activeDownloads by lazy {
+        val query = WorkQuery.fromStates(listOf(WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING, WorkInfo.State.BLOCKED))
+        workManager.getWorkInfosFlow(query).map { jobs ->
+            buildMap {
+                for (job in jobs) {
+                    val match = job.tags.firstNotNullOfOrNull(WORK_TAG::matchEntire) ?: continue
+                    val animeId = match.groupValues[1].toLongOrNull() ?: continue
+                    val episode = match.groupValues[2].toIntOrNull() ?: continue
+                    val percent = job.progress.getInt(EpisodeDownloadWorker.KEY_PROGRESS, -1)
+                    put(animeId to episode, percent.takeIf { job.state == WorkInfo.State.RUNNING && it >= 0 })
+                }
+            }
+        }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
+    }
+
     private val inProgress = Collections.synchronizedSet(mutableSetOf<Pair<Long, Int>>())
     private val listLock = Any()
     private val concurrencySemaphore = Semaphore(MAX_CONCURRENT_DOWNLOADS)
@@ -150,7 +160,7 @@ class DownloadManager @Inject constructor(
     }
 
     /** Поставить серию в очередь WorkManager на скачивание. Повторное нажатие игнорируется. */
-    fun enqueue(
+    suspend fun enqueue(
         animeId: Long,
         episode: Int,
         title: String,
@@ -165,10 +175,6 @@ class DownloadManager @Inject constructor(
             reportError(animeId, episode, e.message ?: "Эту серию нельзя скачать")
             return
         }
-
-        val key = animeId to episode
-        if (!inProgress.add(key)) return
-        _downloadState.value = DownloadState.Downloading(animeId, episode, 0)
 
         val networkType = if (settings.downloadWifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
         val request = OneTimeWorkRequestBuilder<EpisodeDownloadWorker>()
@@ -191,49 +197,22 @@ class DownloadManager @Inject constructor(
             .addTag(workName(animeId, episode))
             .build()
 
-        val scheduled = runCatching {
-            WorkManager.getInstance(context).enqueueUniqueWork(
+        try {
+            workManager.enqueueUniqueWork(
                 workName(animeId, episode),
                 ExistingWorkPolicy.KEEP,
                 request,
-            )
-        }
-        if (scheduled.isFailure) {
-            // Запасной путь, если WorkManager не инициализирован (например, в изолированных окружениях).
-            scope.launch {
-                runWorkerDownload(animeId, episode, title, dubTitle, streamUrl, posterId, image) {}
-            }
+            ).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            reportError(animeId, episode, "Не удалось поставить скачивание в очередь")
         }
     }
 
     /** Отменить активную или поставленную в очередь загрузку серии. */
     fun cancelDownload(animeId: Long, episode: Int) {
-        val key = animeId to episode
-        runCatching { WorkManager.getInstance(context).cancelUniqueWork(workName(animeId, episode)) }
-        inProgress.remove(key)
-        removeActiveAndSyncState(key)
-    }
-
-    private fun updateActiveProgress(key: Pair<Long, Int>, percent: Int) {
-        _activeDownloads.value = _activeDownloads.value + (key to percent)
-        _downloadState.value = DownloadState.Downloading(key.first, key.second, percent)
-    }
-
-    private fun removeActiveAndSyncState(key: Pair<Long, Int>, terminalState: DownloadState? = null) {
-        val remaining = _activeDownloads.value - key
-        _activeDownloads.value = remaining
-        if (terminalState != null) {
-            publish(terminalState)
-        }
-        val next = remaining.entries.firstOrNull()
-        if (next != null) {
-            _downloadState.value = DownloadState.Downloading(next.key.first, next.key.second, next.value)
-        } else if (terminalState == null) {
-            val current = _downloadState.value
-            if (current is DownloadState.Downloading && current.animeId == key.first && current.episode == key.second) {
-                _downloadState.value = DownloadState.Idle
-            }
-        }
+        runCatching { workManager.cancelUniqueWork(workName(animeId, episode)) }
     }
 
     internal suspend fun runWorkerDownload(
@@ -267,12 +246,11 @@ class DownloadManager @Inject constructor(
         image: String?,
         onProgressPercent: suspend (Int) -> Unit,
     ): Boolean {
-        val key = animeId to episode
         if (availableBytes() < LOW_SPACE_BYTES) {
-            removeActiveAndSyncState(key, DownloadState.Error(animeId, episode, "Не хватает места на устройстве"))
+            reportError(animeId, episode, "Не хватает места на устройстве")
             return false
         }
-        updateActiveProgress(key, 0)
+        onProgressPercent(0)
         val baseName = "${animeId}_ep${episode}_${System.currentTimeMillis()}"
         val partFile = File(downloadsDir, "$baseName.part")
         var lastPercent = 0
@@ -280,13 +258,13 @@ class DownloadManager @Inject constructor(
             val clamped = percent.coerceIn(0, 100)
             if (clamped != lastPercent) {
                 lastPercent = clamped
-                updateActiveProgress(key, clamped)
                 onProgressPercent(clamped)
             }
         }
 
         return try {
             val extension = FileOutputStream(partFile).use { out -> writeEpisode(streamUrl, out, onProgress) }
+            coroutineContext.ensureActive()
             val target = File(downloadsDir, "$baseName.$extension")
             if (!partFile.renameTo(target)) throw IOException("Не удалось сохранить файл")
 
@@ -308,27 +286,21 @@ class DownloadManager @Inject constructor(
                     )
                 )
             }
-            removeActiveAndSyncState(key, DownloadState.Completed(animeId, episode))
+            _events.tryEmit(DownloadEvent.Completed(animeId, episode))
             true
         } catch (e: CancellationException) {
             partFile.delete()
-            removeActiveAndSyncState(key)
             throw e
         } catch (e: Exception) {
             partFile.delete()
-            removeActiveAndSyncState(key, DownloadState.Error(animeId, episode, userMessage(e)))
+            reportError(animeId, episode, userMessage(e))
             false
         }
     }
 
     /** Ошибка до старта загрузки (не удалось получить ссылку на поток). */
     fun reportError(animeId: Long, episode: Int, message: String) =
-        publish(DownloadState.Error(animeId, episode, message))
-
-    private fun publish(state: DownloadState) {
-        _downloadState.value = state
-        _events.tryEmit(state)
-    }
+        _events.tryEmit(DownloadEvent.Error(animeId, episode, message))
 
     /**
      * Пишет серию в [out] и возвращает расширение файла. Прямая ссылка на файл
@@ -488,7 +460,7 @@ class DownloadManager @Inject constructor(
     /** Полная очистка офлайн-хранилища. */
     fun deleteAllDownloads(): Int {
         val currentKeys = _downloadedList.value.map { it.animeId to it.episode }.toSet()
-        val activeKeys = _activeDownloads.value.keys.toSet()
+        val activeKeys = activeDownloads.value.keys.toSet()
         (currentKeys + activeKeys).forEach { (animeId, episode) -> cancelDownload(animeId, episode) }
         return synchronized(listLock) {
             val current = loadFromPrefs()
@@ -502,6 +474,7 @@ class DownloadManager @Inject constructor(
     private class HttpStatusException(val code: Int) : IOException("HTTP $code")
 
     companion object {
+        private val WORK_TAG = Regex("download_(\\d+)_ep(\\d+)")
         const val FETCH_ATTEMPTS = 3
         const val RETRY_DELAY_MS = 1_000L
         const val LOW_SPACE_BYTES = 50L * 1024 * 1024

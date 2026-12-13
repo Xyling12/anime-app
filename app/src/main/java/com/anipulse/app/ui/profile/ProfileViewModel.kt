@@ -30,6 +30,7 @@ data class ProfileState(
     val completedTitles: Int = 0,
     val autoSkipOpening: Boolean = false,
     val autoSkipRecap: Boolean = false,
+    val autoSkipEnding: Boolean = false,
     val autoNextEpisode: Boolean = true,
     val preferredDubType: String = "voice",
     val preferredQuality: Int = 0,
@@ -65,6 +66,9 @@ data class ProfileState(
     val admin: Boolean = false,
     val analytics: com.anipulse.app.data.AdminAnalytics? = null,
     val analyticsBusy: Boolean = false,
+    val adminSupporterBusy: Boolean = false,
+    val adminSupporterMessage: String? = null,
+    val adminSupporterError: String? = null,
     val rank: Int = 0,
     val rankedEpisodes: Int? = null,
     val totalParticipants: Int = 0,
@@ -101,6 +105,7 @@ class ProfileViewModel @Inject constructor(
         ProfileState(
             autoSkipOpening = settings.autoSkipOpening,
             autoSkipRecap = settings.autoSkipRecap,
+            autoSkipEnding = com.anipulse.app.data.PlayerUiPrefs.isAutoSkipEnding(context),
             autoNextEpisode = settings.autoNextEpisode,
             preferredDubType = settings.preferredDubType,
             preferredQuality = settings.preferredQuality,
@@ -113,7 +118,25 @@ class ProfileViewModel @Inject constructor(
         )
     )
     val state: StateFlow<ProfileState> = _state.asStateFlow()
-    private val rankings = ProfileRankings(viewModelScope, _state, { settings.authToken }, gateway::myStats, gateway::leaderboard)
+    private val rankings = ProfileRankings(
+        viewModelScope,
+        _state,
+        { settings.authToken },
+        gateway::myStats,
+        gateway::leaderboard,
+    ).apply {
+        onStatsLoaded = { stats ->
+            val accountKey = settings.authNick?.lowercase().orEmpty()
+            if (accountKey.isNotEmpty() && stats.achievements.isNotEmpty()) {
+                val newlyUnlocked = com.anipulse.app.data.PlayerUiPrefs.consumeNewlyUnlockedAchievements(
+                    context = context,
+                    accountKey = accountKey,
+                    achievements = stats.achievements,
+                )
+                com.anipulse.app.ui.common.AchievementToastBus.emitAll(newlyUnlocked)
+            }
+        }
+    }
 
     init {
         viewModelScope.launch {
@@ -674,6 +697,57 @@ class ProfileViewModel @Inject constructor(
     fun setAnime4kEnabled(enabled: Boolean) {
         com.anipulse.app.data.PlayerUiPrefs.setAnime4kEnabled(context, enabled)
         _state.update { it.copy(anime4kEnabled = enabled) }
+    }
+
+    fun setAutoSkipEnding(enabled: Boolean) {
+        com.anipulse.app.data.PlayerUiPrefs.setAutoSkipEnding(context, enabled)
+        _state.update { it.copy(autoSkipEnding = enabled) }
+    }
+
+    fun adminManageSupporter(nick: String, days: Int? = 30, revoke: Boolean = false) {
+        val token = settings.authToken ?: return
+        val cleanNick = nick.trim()
+        if (cleanNick.isEmpty()) {
+            _state.update { it.copy(adminSupporterError = "Введите ник пользователя", adminSupporterMessage = null) }
+            return
+        }
+        _state.update { it.copy(adminSupporterBusy = true, adminSupporterError = null, adminSupporterMessage = null) }
+        viewModelScope.launch {
+            runCatching {
+                gateway.adminSupporter(
+                    "Bearer $token",
+                    com.anipulse.app.data.AdminSupporterRequest(
+                        nick = cleanNick,
+                        days = if (revoke) null else (days ?: 30),
+                        revoke = if (revoke) true else null,
+                    ),
+                )
+            }.onSuccess { res ->
+                if (res.ok) {
+                    val msg = if (revoke) {
+                        "Статус «Хранитель» у $cleanNick отозван"
+                    } else {
+                        "Статус «Хранитель» выдан $cleanNick на ${days ?: 30} дн."
+                    }
+                    _state.update { it.copy(adminSupporterBusy = false, adminSupporterMessage = msg, adminSupporterError = null) }
+                    refreshStatsAndLeaderboard()
+                } else {
+                    _state.update {
+                        it.copy(
+                            adminSupporterBusy = false,
+                            adminSupporterError = res.error ?: "Не удалось обновить статус",
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        adminSupporterBusy = false,
+                        adminSupporterError = err.message ?: "Ошибка сети",
+                    )
+                }
+            }
+        }
     }
 
     fun updateSupporterSettings(frame: String? = null, hideName: Boolean? = null) {

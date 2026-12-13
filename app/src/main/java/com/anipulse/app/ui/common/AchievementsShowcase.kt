@@ -94,6 +94,7 @@ fun buildLocalPreviewAchievements(
     AchievementDto("first_comment", "Голос зала", "Оставить первый комментарий", "social", "common", "chat", 0, 1, false),
     AchievementDto("critic_10", "Критик", "Оценить 10 разных тайтлов", "social", "rare", "heart", 0, 10, false),
     AchievementDto("top_10", "Элита AniPulse", "Войти в Топ-10 зрителей (от 10 серий)", "loyalty", "epic", "medal", 0, 1, false),
+    AchievementDto("patron", "Хранитель AniPulse", "Поддержать проект и помочь оплатить серверы", "loyalty", "legendary", "patron", 0, 1, false),
 )
 
 private data class RarityVisual(
@@ -124,6 +125,7 @@ private fun achievementDrawableFor(icon: String): Int = when (icon) {
     "chat" -> R.drawable.badge_manga
     "heart" -> R.drawable.badge_heart
     "medal" -> R.drawable.badge_crest
+    "patron" -> R.drawable.badge_patron
     else -> R.drawable.badge_sakura
 }
 

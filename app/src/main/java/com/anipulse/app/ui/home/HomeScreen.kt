@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -17,15 +16,13 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -46,7 +43,6 @@ import com.anipulse.app.ui.common.buildLocalPreviewAchievements
 import com.anipulse.app.ui.common.rememberAdaptiveLayout
 import com.anipulse.app.ui.common.tvFocusHighlight
 import com.anipulse.app.ui.theme.AniPulseTokens
-import com.anipulse.app.ui.theme.LocalAniPulseDark
 import kotlinx.coroutines.launch
 import java.time.format.DateTimeFormatter
 
@@ -70,6 +66,7 @@ fun HomeScreen(
     onResume: (Long, Int) -> Unit,
     onSchedule: (Boolean) -> Unit,
     onRankings: (Boolean) -> Unit,
+    onManageSupport: () -> Unit,
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val continueItems by viewModel.continueWatching.collectAsState()
@@ -78,14 +75,8 @@ fun HomeScreen(
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val adaptive = rememberAdaptiveLayout()
-    val listState = rememberLazyListState()
     var donateDialogOpen by remember { mutableStateOf(false) }
     LaunchedEffect(viewModel) { viewModel.refreshAchievement() }
-    LaunchedEffect(state.featured != null) {
-        if (state.featured != null && listState.firstVisibleItemIndex <= 1) {
-            listState.scrollToItem(0)
-        }
-    }
 
     PullToRefreshBox(
         isRefreshing = state.isRefreshing,
@@ -93,17 +84,161 @@ fun HomeScreen(
         modifier = Modifier.fillMaxSize(),
     ) {
         LazyColumn(
-            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            item(key = "hero") {
-                val featured = state.featured
-                if (featured != null) {
-                    HomeHeroCard(
+            item(key = "home-start") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (continueItems.isNotEmpty()) {
+                        val ongoingAiredMap = remember(state.ongoing) {
+                            state.ongoing.associate { it.id to it.episodesAired }
+                        }
+                        SectionTitle("Продолжить просмотр") { onShowAll(HomeSection.CONTINUE) }
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(continueItems, key = { it.animeId }) { item ->
+                                val aired = ongoingAiredMap[item.animeId] ?: 0
+                                val hasNewEpisode = aired > item.episode ||
+                                    (aired >= item.episode && item.episode > 1 && item.positionMs < 5_000L)
+                                val resumeEpisode = if (item.watched && aired > item.episode) item.episode + 1 else item.episode
+                                val minutes = item.positionMs / 60_000
+                                val seconds = item.positionMs / 1_000 % 60
+                                val position = if (item.positionMs >= 1_000) " · %d:%02d".format(minutes, seconds) else ""
+                                val shape = RoundedCornerShape(14.dp)
+                                Surface(
+                                    modifier = Modifier
+                                        .width(if (adaptive.useNavigationRail) 368.dp else
+                                            (adaptive.widthDp.dp - 32.dp).coerceIn(0.dp, 324.dp)),
+                                    color = AniPulseTokens.CardSurface,
+                                    shape = shape,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Row(
+                                            Modifier
+                                                .weight(1f)
+                                                .tvFocusHighlight(shape, scaleFocused = 1f)
+                                                .clip(shape)
+                                                .clickable { onTitleClick(item.animeId) }
+                                                .padding(10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(11.dp),
+                                        ) {
+                                            AsyncImage(
+                                                Api.GATEWAY + "poster/${item.posterId}",
+                                                null,
+                                                Modifier
+                                                    .width(48.dp)
+                                                    .height(68.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                                                contentScale = ContentScale.Crop,
+                                            )
+                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                Text(
+                                                    item.title,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Text(
+                                                        "Серия ${item.episode}$position",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false),
+                                                    )
+                                                    if (hasNewEpisode) {
+                                                        Surface(
+                                                            color = MaterialTheme.colorScheme.primary,
+                                                            shape = RoundedCornerShape(6.dp),
+                                                        ) {
+                                                            Text(
+                                                                "Новая серия",
+                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = MaterialTheme.colorScheme.onPrimary,
+                                                                maxLines = 1,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                if (item.durationMs > 0) {
+                                                    LinearProgressIndicator(
+                                                        progress = { (item.positionMs.toFloat() / item.durationMs).coerceIn(0f, 1f) },
+                                                        modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        trackColor = MaterialTheme.colorScheme.outlineVariant,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = { onResume(item.animeId, resumeEpisode) },
+                                            modifier = Modifier.tvFocusHighlight(CircleShape, scaleFocused = 1.05f),
+                                        ) {
+                                            Surface(color = Color(0xFFF1EAF2), shape = RoundedCornerShape(8.dp)) {
+                                                Icon(
+                                                    Icons.Filled.PlayArrow,
+                                                    "Продолжить",
+                                                    Modifier.padding(8.dp).size(18.dp),
+                                                    tint = Color(0xFF75264C),
+                                                )
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                viewModel.hideFromContinue(item.animeId)
+                                                scope.launch {
+                                                    val action = snackbar.showSnackbar(
+                                                        "Скрыто из «Продолжить просмотр»",
+                                                        actionLabel = "Вернуть",
+                                                        withDismissAction = true,
+                                                    )
+                                                    if (action == SnackbarResult.ActionPerformed) {
+                                                        viewModel.unhideFromContinue(item.animeId)
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier.tvFocusHighlight(CircleShape, scaleFocused = 1f),
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.Close,
+                                                "Скрыть из «Продолжить просмотр»",
+                                                Modifier.size(16.dp),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (state.ongoing.isNotEmpty()) {
+                        AnimeRail("Сейчас выходит", state.ongoing, state.pulseRatings, onTitleClick) { onShowAll(HomeSection.ONGOING) }
+                    }
+                }
+            }
+
+            item(key = "summaries") {
+                HomeSummaries(state, adaptive.widthDp, adaptive.useNavigationRail, onTitleClick, onSchedule, onRankings)
+            }
+
+            state.featured?.let { featured ->
+                item(key = "featured") {
+                    HomeFeaturedCard(
                         anime = featured,
-                        wide = adaptive.useNavigationRail,
                         isFavorite = featured.id in favoriteIds,
                         onWatch = { onTitleClick(featured.id) },
                         onToggleFavorite = {
@@ -114,160 +249,7 @@ fun HomeScreen(
                             }
                         },
                     )
-                } else {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .height(if (adaptive.useNavigationRail) 248.dp else 218.dp),
-                        shape = RoundedCornerShape(16.dp),
-                        color = AniPulseTokens.ElevatedSurface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    ) {}
                 }
-            }
-
-            if (continueItems.isNotEmpty()) item(key = "continue") {
-                val ongoingAiredMap = remember(state.ongoing) {
-                    state.ongoing.associate { it.id to it.episodesAired }
-                }
-                SectionTitle("Продолжить просмотр") { onShowAll(HomeSection.CONTINUE) }
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    items(continueItems, key = { it.animeId }) { item ->
-                        val aired = ongoingAiredMap[item.animeId] ?: 0
-                        val hasNewEpisode = aired > item.episode ||
-                            (aired >= item.episode && item.episode > 1 && item.positionMs < 5_000L)
-                        val resumeEpisode = if (item.watched && aired > item.episode) item.episode + 1 else item.episode
-                        val minutes = item.positionMs / 60_000
-                        val seconds = item.positionMs / 1_000 % 60
-                        val position = if (item.positionMs >= 1_000) " · %d:%02d".format(minutes, seconds) else ""
-                        val shape = RoundedCornerShape(14.dp)
-                        Surface(
-                            modifier = Modifier
-                                .widthIn(max = if (adaptive.useNavigationRail) 368.dp else 324.dp)
-                                .fillParentMaxWidth(),
-                            color = AniPulseTokens.CardSurface,
-                            shape = shape,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Row(
-                                    Modifier
-                                        .weight(1f)
-                                        .tvFocusHighlight(shape, scaleFocused = 1f)
-                                        .clip(shape)
-                                        .clickable { onTitleClick(item.animeId) }
-                                        .padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(11.dp),
-                                ) {
-                                    AsyncImage(
-                                        Api.GATEWAY + "poster/${item.posterId}",
-                                        null,
-                                        Modifier
-                                            .width(48.dp)
-                                            .height(68.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(MaterialTheme.colorScheme.surfaceVariant),
-                                        contentScale = ContentScale.Crop,
-                                    )
-                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                        Text(
-                                            item.title,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            Text(
-                                                "Серия ${item.episode}$position",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false),
-                                            )
-                                            if (hasNewEpisode) {
-                                                Surface(
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    shape = RoundedCornerShape(6.dp),
-                                                ) {
-                                                    Text(
-                                                        "Новая серия",
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = MaterialTheme.colorScheme.onPrimary,
-                                                        maxLines = 1,
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        if (item.durationMs > 0) {
-                                            LinearProgressIndicator(
-                                                progress = { (item.positionMs.toFloat() / item.durationMs).coerceIn(0f, 1f) },
-                                                modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
-                                                color = MaterialTheme.colorScheme.primary,
-                                                trackColor = MaterialTheme.colorScheme.outlineVariant,
-                                            )
-                                        }
-                                    }
-                                }
-                                IconButton(
-                                    onClick = { onResume(item.animeId, resumeEpisode) },
-                                    modifier = Modifier.tvFocusHighlight(CircleShape, scaleFocused = 1.05f),
-                                ) {
-                                    Surface(color = MaterialTheme.colorScheme.primary, shape = CircleShape) {
-                                        Icon(
-                                            Icons.Filled.PlayArrow,
-                                            "Продолжить",
-                                            Modifier.padding(8.dp).size(18.dp),
-                                            tint = MaterialTheme.colorScheme.onPrimary,
-                                        )
-                                    }
-                                }
-                                IconButton(
-                                    onClick = {
-                                        viewModel.hideFromContinue(item.animeId)
-                                        scope.launch {
-                                            val action = snackbar.showSnackbar(
-                                                "Скрыто из «Продолжить просмотр»",
-                                                actionLabel = "Вернуть",
-                                                withDismissAction = true,
-                                            )
-                                            if (action == SnackbarResult.ActionPerformed) {
-                                                viewModel.unhideFromContinue(item.animeId)
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier.tvFocusHighlight(CircleShape, scaleFocused = 1f),
-                                ) {
-                                    Icon(
-                                        Icons.Filled.Close,
-                                        "Скрыть из «Продолжить просмотр»",
-                                        Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (state.ongoing.isNotEmpty()) item(key = "ongoing") {
-                AnimeRail("Сейчас выходит", state.ongoing, state.pulseRatings, onTitleClick) { onShowAll(HomeSection.ONGOING) }
-            }
-
-            item(key = "summaries") {
-                HomeSummaries(state, adaptive.widthDp, adaptive.useNavigationRail, onTitleClick, onSchedule, onRankings)
             }
 
             if (state.forYou.isNotEmpty()) item(key = "forYou") {
@@ -277,7 +259,9 @@ fun HomeScreen(
                 HomeSupportersCard(
                     supporters = state.supporters,
                     isSupporter = state.meSupporter?.active == true,
-                    onSupportClick = { donateDialogOpen = true },
+                    onSupportClick = {
+                        if (state.meSupporter?.active == true) onManageSupport() else donateDialogOpen = true
+                    },
                 )
             }
             if (state.popular.isNotEmpty()) item(key = "popular") {
@@ -300,211 +284,40 @@ fun HomeScreen(
 }
 
 @Composable
-private fun HomeHeroCard(
+private fun HomeFeaturedCard(
     anime: ShikiAnime,
-    wide: Boolean,
     isFavorite: Boolean,
     onWatch: () -> Unit,
     onToggleFavorite: () -> Unit,
 ) {
-    val isDark = LocalAniPulseDark.current
-    val shape = RoundedCornerShape(16.dp)
-    val title = anime.russian?.ifBlank { null } ?: anime.name
-    val score = anime.score?.takeIf { it != "0.0" }
-    val kindLabel = when (anime.kind?.lowercase()) {
-        "tv" -> "TV-сериал"
-        "movie" -> "Фильм"
-        "ona" -> "ONA"
-        "ova" -> "OVA"
-        else -> anime.kind?.uppercase()
-    }
-    val epCount = anime.episodesAired.takeIf { it > 0 } ?: anime.episodes.takeIf { it > 0 }
-    val metaParts = buildList {
-        kindLabel?.let { add(it) }
-        epCount?.let { add("$it сер.") }
-        add("Озвучка и субтитры")
-    }.joinToString(" · ")
-
-    val vignetteStart = if (isDark) Color(0xF50F1015) else Color(0xF2FFFFFF)
-    val vignetteMid = if (isDark) Color(0xCC0F1015) else Color(0xD9FFFFFF)
-    val vignetteEnd = if (isDark) Color(0x550F1015) else Color(0x66F7F7FB)
-
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        shape = shape,
-        color = AniPulseTokens.ElevatedSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    val shape = RoundedCornerShape(10.dp)
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp).background(MaterialTheme.colorScheme.surface, shape),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = if (wide) 248.dp else 218.dp),
+        Row(
+            Modifier.weight(1f).tvFocusHighlight(shape, scaleFocused = 1f).clip(shape)
+                .clickable(onClick = onWatch).padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            val artwork = posterOf(anime.id, anime.image)
             AsyncImage(
-                model = posterOf(anime.id, anime.image),
-                contentDescription = null,
-                modifier = Modifier
-                    .matchParentSize()
-                    .blur(24.dp)
-                    .alpha(if (isDark) 0.55f else 0.25f),
+                model = artwork, contentDescription = null,
+                modifier = Modifier.size(48.dp, 66.dp).clip(RoundedCornerShape(6.dp)),
                 contentScale = ContentScale.Crop,
             )
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(AniPulseTokens.Violet.copy(alpha = if (isDark) 0.22f else 0.10f), Color.Transparent),
-                        )
-                    )
-            )
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(Brush.horizontalGradient(listOf(vignetteStart, vignetteMid, vignetteEnd)))
-            )
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(if (wide) 22.dp else 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = AniPulseTokens.CardSurface.copy(alpha = 0.88f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary)
-                            )
-                            Text(
-                                "Выбор AniPulse · Сейчас выходит",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = title,
-                        style = if (wide) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (score != null) {
-                            Text(
-                                "★ $score Shikimori",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = AniPulseTokens.RatingGold,
-                            )
-                        }
-                        Text(
-                            metaParts,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.padding(top = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Button(
-                            onClick = onWatch,
-                            modifier = Modifier
-                                .height(42.dp)
-                                .tvFocusHighlight(RoundedCornerShape(10.dp)),
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                            ),
-                            contentPadding = PaddingValues(horizontal = 18.dp),
-                        ) {
-                            Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Смотреть", fontWeight = FontWeight.Bold)
-                        }
-
-                        OutlinedButton(
-                            onClick = onToggleFavorite,
-                            modifier = Modifier
-                                .height(42.dp)
-                                .tvFocusHighlight(RoundedCornerShape(10.dp)),
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(
-                                1.dp,
-                                if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                            ),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = if (isFavorite) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                } else {
-                                    AniPulseTokens.CardSurface.copy(alpha = 0.78f)
-                                },
-                                contentColor = MaterialTheme.colorScheme.onSurface,
-                            ),
-                            contentPadding = PaddingValues(horizontal = 14.dp),
-                        ) {
-                            Icon(
-                                if (isFavorite) Icons.Filled.Check else Icons.Filled.Add,
-                                null,
-                                Modifier.size(17.dp),
-                                tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (isFavorite) "В моём" else "В моё", fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-
-                if (wide) {
-                    Surface(
-                        modifier = Modifier
-                            .width(126.dp)
-                            .aspectRatio(2f / 3f)
-                            .tvFocusHighlight(RoundedCornerShape(12.dp))
-                            .clickable(onClick = onWatch),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-                    ) {
-                        AsyncImage(
-                            model = posterOf(anime.id, anime.image),
-                            contentDescription = title,
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop,
-                        )
-                    }
-                }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text("Выбор AniPulse", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(anime.russian?.ifBlank { null } ?: anime.name, style = MaterialTheme.typography.titleSmall,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text("Смотреть", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             }
+        }
+        IconButton(onClick = onToggleFavorite, modifier = Modifier.tvFocusHighlight(CircleShape, scaleFocused = 1f)) {
+            Icon(if (isFavorite) Icons.Filled.Check else Icons.Filled.Add,
+                if (isFavorite) "Убрать из «Моё»" else "Добавить в «Моё»")
         }
     }
 }
@@ -649,12 +462,12 @@ private fun HomeSummaries(
                 )
             } else {
                 for (leader in state.leaders) {
-                    val displayNick = if (leader.supporter?.active == true) "✦ ${leader.nick}" else leader.nick
                     SummaryLine(
-                        displayNick,
+                        leader.nick,
                         "${leader.episodesWatched} сер. · ${leader.watchMinutes / 60} ч",
                         { onRankings(false) },
                         leading = "#${leader.rank}",
+                        supporter = leader.supporter,
                     )
                 }
             }
@@ -747,6 +560,7 @@ private fun SummaryLine(
     onOpen: () -> Unit,
     leading: String? = null,
     accentDot: Boolean = false,
+    supporter: com.anipulse.app.data.SupporterInfoDto? = null,
 ) {
     val shape = RoundedCornerShape(8.dp)
     Row(
@@ -768,14 +582,16 @@ private fun SummaryLine(
                     .background(MaterialTheme.colorScheme.primary)
             )
         }
-        Text(
-            title,
-            Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.SemiBold,
-        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                title,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            com.anipulse.app.ui.common.SupporterBadge(supporter, compact = true)
+        }
         val rightLabel = listOfNotNull(leading, detail.takeIf { it.isNotEmpty() }).joinToString(" · ")
         if (rightLabel.isNotEmpty()) {
             Text(
@@ -942,17 +758,21 @@ private fun HomeSupportersCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "✦ Хранители AniPulse",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFFFBBF24),
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.Star,
+                        contentDescription = null,
+                        tint = AniPulseTokens.RatingGold,
+                        modifier = Modifier.size(15.dp),
                     )
                     Text(
-                        text = "Благодаря этим зрителям в плеере нет рекламы",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = "Хранители AniPulse",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
                     )
                 }
                 OutlinedButton(

@@ -103,6 +103,8 @@ fun ProfileScreen(
     onThemeToggle: () -> Unit = {},
     requestedRankings: Boolean? = null,
     onConsumeRequestedRankings: () -> Unit = {},
+    requestedSupportSettings: Boolean = false,
+    onConsumeRequestedSupportSettings: () -> Unit = {},
     viewModel: ProfileViewModel = androidx.hilt.navigation.compose.hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
@@ -151,6 +153,8 @@ fun ProfileScreen(
         viewModel = viewModel,
         showAchievementsFirst = showAchievementsFirst,
         onRankingsDismissed = { showAchievementsFirst = false },
+        requestedSupportSettings = requestedSupportSettings,
+        onConsumeRequestedSupportSettings = onConsumeRequestedSupportSettings,
     )
 }
 
@@ -162,6 +166,8 @@ private fun ProfileRedesign(
     viewModel: ProfileViewModel,
     showAchievementsFirst: Boolean,
     onRankingsDismissed: () -> Unit,
+    requestedSupportSettings: Boolean,
+    onConsumeRequestedSupportSettings: () -> Unit,
 ) {
     var authMode by remember { mutableStateOf<String?>(null) }
     var playerExpanded by remember { mutableStateOf(false) }
@@ -646,6 +652,10 @@ private fun ProfileRedesign(
             userId = state.userId,
             nick = state.nick,
             supporter = state.supporter,
+            avatarId = state.avatarId,
+            avatarRev = state.avatarRev,
+            openRequested = requestedSupportSettings,
+            onConsumeOpenRequest = onConsumeRequestedSupportSettings,
             saveBusy = state.supporterSaveBusy,
             saveMessage = state.supporterSaveMessage,
             onUpdateSupporter = viewModel::updateSupporterSettings,
@@ -742,6 +752,13 @@ private fun ProfileRedesign(
                 loading = state.analyticsBusy,
                 onRefresh = viewModel::refreshAnalytics,
             )
+            AdminSupporterCard(
+                busy = state.adminSupporterBusy,
+                message = state.adminSupporterMessage,
+                error = state.adminSupporterError,
+                onGrant = { nick, days -> viewModel.adminManageSupporter(nick, days, revoke = false) },
+                onRevoke = { nick -> viewModel.adminManageSupporter(nick, days = null, revoke = true) },
+            )
         }
 
         ThemeSelectorCard(
@@ -754,6 +771,7 @@ private fun ProfileRedesign(
             if (playerExpanded) {
                 CompactToggle("Автопропуск опенинга", state.autoSkipOpening, viewModel::setAutoSkipOpening)
                 CompactToggle("Автопропуск повтора", state.autoSkipRecap, viewModel::setAutoSkipRecap)
+                CompactToggle("Автопропуск эндинга", state.autoSkipEnding, viewModel::setAutoSkipEnding)
                 CompactToggle("Следующая серия автоматически", state.autoNextEpisode, viewModel::setAutoNextEpisode)
                 CompactToggle("Чёткость Anime4K (OpenGL)", state.anime4kEnabled, viewModel::setAnime4kEnabled)
                 if (!isTv) {
@@ -1336,6 +1354,76 @@ private fun AdminMetric(value: String, label: String) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(value, fontWeight = FontWeight.Bold, color = Color(0xFFFF4D8D))
         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun AdminSupporterCard(
+    busy: Boolean,
+    message: String?,
+    error: String?,
+    onGrant: (String, Int) -> Unit,
+    onRevoke: (String) -> Unit,
+) {
+    var nick by remember { mutableStateOf("") }
+    var days by remember { mutableStateOf(30) }
+    val presets = listOf(30, 90, 180, 365)
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.35f)),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = "Статус «Хранитель» по нику",
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = "Ручная выдача или отзыв статуса (если перевод прошёл без метки аккаунта).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = nick,
+                onValueChange = { if (it.length <= 24) nick = it },
+                label = { Text("Ник пользователя") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                presets.forEach { preset ->
+                    com.anipulse.app.ui.common.PillChip(
+                        selected = days == preset,
+                        onClick = { days = preset },
+                        label = "$preset дн.",
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = { onGrant(nick, days) },
+                    enabled = !busy && nick.isNotBlank(),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp)),
+                ) {
+                    Text("Выдать на $days дн.", fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = { onRevoke(nick) },
+                    enabled = !busy && nick.isNotBlank(),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.45f)),
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp)),
+                ) {
+                    Text("Отозвать", color = Color(0xFFEF4444))
+                }
+            }
+            message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Color(0xFF10B981)) }
+            error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Color(0xFFEF4444)) }
+        }
     }
 }
 

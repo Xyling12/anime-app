@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -16,16 +17,18 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -33,15 +36,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,15 +54,19 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.anipulse.app.data.SupporterInfoDto
-import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /** Ссылка на страницу поддержки на сайте и реквизит ЮMoney. */
 const val SUPPORT_PAGE_URL = "https://anipulsetv.ru/support"
@@ -66,6 +74,8 @@ const val DONATE_URL = SUPPORT_PAGE_URL
 const val YOOMONEY_RECEIVER = "4100119648189567"
 
 private val PRESET_AMOUNTS = listOf(100, 250, 500, 1000)
+private val DONATE_PINK = Color(0xFFFF4D8D)
+private val DONATE_ON_PINK = Color(0xFF1D0912)
 
 val SUPPORTER_FRAME_OPTIONS: List<Pair<String, String>> = listOf(
     "kitsune" to "Огонь Кицунэ",
@@ -87,7 +97,7 @@ fun supporterFrameColor(frame: String?): Color? = when (frame?.lowercase()) {
 /** Расчёт дней статуса «Хранитель» по сумме (зеркало server/donate.js). */
 fun supporterDaysForAmount(amountRub: Int): Int {
     if (amountRub < 50) return 0
-    return ((amountRub / 100.0) * 30.0).toInt().coerceIn(30, 365)
+    return ((amountRub / 100.0) * 30.0).roundToInt().coerceIn(30, 365)
 }
 
 /**
@@ -222,11 +232,21 @@ fun DonateSupportCard(
     userId: Long = 0L,
     nick: String? = null,
     supporter: SupporterInfoDto? = null,
+    avatarId: Int = 7,
+    avatarRev: Int = 0,
+    openRequested: Boolean = false,
+    onConsumeOpenRequest: () -> Unit = {},
     saveBusy: Boolean = false,
     saveMessage: String? = null,
     onUpdateSupporter: ((frame: String?, hideName: Boolean?) -> Unit)? = null,
 ) {
     var openDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(openRequested) {
+        if (openRequested) {
+            openDialog = true
+            onConsumeOpenRequest()
+        }
+    }
     val isSupporter = supporter?.active == true
     val accent = if (isSupporter) (supporterFrameColor(supporter?.frame) ?: Color(0xFFF59E0B)) else MaterialTheme.colorScheme.primary
     val onAccent = MaterialTheme.colorScheme.onPrimary
@@ -261,7 +281,7 @@ fun DonateSupportCard(
                 }
                 Column(Modifier.weight(1f)) {
                     Text(
-                        text = if (isSupporter) "Статус «Хранитель» активен" else "AniPulse без рекламы",
+                        text = if (isSupporter) "Статус «Хранитель» активен" else "Поддержать AniPulse",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                     )
@@ -282,7 +302,7 @@ fun DonateSupportCard(
                 text = if (isSupporter) {
                     "Спасибо за поддержку серверов. Рамка аватара и значок синхронизируются с сайтом."
                 } else {
-                    "В плеере нет прероллов и платных подписок на серии. Если удобно смотреть — можно закинуть на оплату серверов."
+                    "Добровольные переводы помогают оплачивать серверы AniPulse."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -306,7 +326,7 @@ fun DonateSupportCard(
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = if (isSupporter) "Рамка и продление" else "Поддержать серверы",
+                    text = if (isSupporter) "Настроить" else "Поддержать",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
                 )
@@ -319,6 +339,8 @@ fun DonateSupportCard(
             userId = userId,
             nick = nick,
             supporter = supporter,
+            avatarId = avatarId,
+            avatarRev = avatarRev,
             saveBusy = saveBusy,
             saveMessage = saveMessage,
             onUpdateSupporter = onUpdateSupporter,
@@ -339,6 +361,8 @@ fun DonateSupportDialog(
     userId: Long = 0L,
     nick: String? = null,
     supporter: SupporterInfoDto? = null,
+    avatarId: Int = 7,
+    avatarRev: Int = 0,
     saveBusy: Boolean = false,
     saveMessage: String? = null,
     onUpdateSupporter: ((frame: String?, hideName: Boolean?) -> Unit)? = null,
@@ -347,28 +371,28 @@ fun DonateSupportDialog(
     val context = LocalContext.current
     val isTv = rememberIsTv()
     val isSupporter = supporter?.active == true
-    var amount by remember { mutableIntStateOf(250) }
-    val days = supporterDaysForAmount(amount)
-    val yooMoneyUrl = remember(amount, userId) { buildYooMoneyQuickpayUrl(amount, userId, paymentType = "AC") }
-    val yooMoneyWalletUrl = remember(amount, userId) { buildYooMoneyQuickpayUrl(amount, userId, paymentType = "PC") }
-    val qrTarget = remember(amount, userId) { buildTvSupportQrUrl(amount, userId) }
+    val canSaveFrame = isSupporter && onUpdateSupporter != null
+    var amountInput by rememberSaveable { mutableStateOf("250") }
+    var previewFrame by rememberSaveable { mutableStateOf(supporter?.frame ?: "kitsune") }
+    val selectedFrame = if (canSaveFrame) supporter?.frame ?: "kitsune" else previewFrame
+    val amount = amountInput.toIntOrNull()?.takeIf { it in 10..50_000 }
+    val days = amount?.let(::supporterDaysForAmount) ?: 0
+    val amountFocus = remember { FocusRequester() }
+    val frameFocus = remember { FocusRequester() }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = !isTv),
+    ) {
         Surface(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = if (isTv) Modifier.widthIn(max = 720.dp).fillMaxWidth(.90f).padding(vertical = 12.dp) else Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+            Column {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 12.dp, top = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -384,126 +408,254 @@ fun DonateSupportDialog(
                         Icon(Icons.Filled.Close, contentDescription = "Закрыть")
                     }
                 }
-
-                Text(
-                    text = "В плеере нет рекламы. От 50 ₽ включается статус «Хранитель» — рамка и значок сразу синхронизируются между сайтом, Android и ТВ.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 18.dp, end = 18.dp, bottom = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    PRESET_AMOUNTS.forEach { preset ->
-                        PillChip(
-                            selected = amount == preset,
-                            onClick = { amount = preset },
-                            label = "$preset ₽",
-                        )
-                    }
-                }
-
-                if (days > 0) {
                     Text(
-                        text = if (userId > 0L && !nick.isNullOrBlank()) {
-                            "Аккаунт $nick привязан — статус продлится автоматически на $days дн."
-                        } else {
-                            "Статус «Хранитель» на $days дн. (войдите в аккаунт для автопривязки)"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFFF59E0B),
+                        text = "Добровольные переводы помогают оплачивать серверы. Весь каталог, 1080p и Anime4K доступны всем бесплатно и без рекламы.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                }
 
-                if (isTv) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        QrCodeImage(content = qrTarget, size = 188.dp)
-                        Text(
-                            text = if (userId > 0L) {
-                                "Наведите камеру телефона, чтобы перевести $amount ₽ через ЮMoney с привязкой аккаунта"
-                            } else {
-                                "Наведите камеру телефона, чтобы открыть anipulsetv.ru/support"
+                    val frames: @Composable () -> Unit = {
+                        SupporterFramePicker(
+                            avatarId = avatarId,
+                            avatarRev = avatarRev,
+                            userId = userId,
+                            nick = nick,
+                            selectedFrame = selectedFrame,
+                            showBadge = isSupporter,
+                            saveBusy = saveBusy,
+                            focusRequester = frameFocus.takeIf { isTv && canSaveFrame },
+                            onSelect = { frame ->
+                                if (canSaveFrame) onUpdateSupporter?.invoke(frame, null) else previewFrame = frame
                             },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
                         )
                     }
-                } else {
-                    Button(
-                        onClick = { openExternalUrl(context, yooMoneyUrl) },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(vertical = 11.dp),
-                    ) {
-                        Icon(Icons.Filled.Favorite, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Перевести $amount ₽ картой РФ (ЮMoney)", fontWeight = FontWeight.Bold)
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedButton(
-                            onClick = { openExternalUrl(context, yooMoneyWalletUrl) },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            Text("Кошелёк ЮMoney", maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = { openExternalUrl(context, SUPPORT_PAGE_URL) },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            Text("На сайте", maxLines = 1)
-                        }
-                    }
-                }
+                    if (canSaveFrame) frames()
 
-                if (isSupporter && onUpdateSupporter != null) {
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = "Рамка аватара (синхронизируется с сайтом)",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        SUPPORTER_FRAME_OPTIONS.forEach { (id, label) ->
-                            PillChip(
-                                selected = (supporter?.frame ?: "kitsune") == id,
-                                onClick = { if (!saveBusy) onUpdateSupporter(id, null) },
-                                label = label,
+                    val amounts: @Composable (Modifier) -> Unit = { modifier ->
+                        Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "Сумма перевода",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                maxItemsInEachRow = if (isTv) PRESET_AMOUNTS.size else 2,
+                            ) {
+                                PRESET_AMOUNTS.forEach { preset ->
+                                    PillChip(
+                                        selected = amount == preset,
+                                        onClick = { amountInput = preset.toString() },
+                                        label = "$preset ₽",
+                                        modifier = if (isTv && preset == 250) Modifier.focusRequester(amountFocus) else Modifier,
+                                    )
+                                }
+                            }
+                            if (!isTv) {
+                                OutlinedTextField(
+                                    value = amountInput,
+                                    onValueChange = { value ->
+                                        if (value.length <= 5 && value.all { it in '0'..'9' }) amountInput = value
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    label = { Text("Своя сумма, ₽") },
+                                    singleLine = true,
+                                    isError = amount == null,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                )
+                            }
+                            Text(
+                                text = when {
+                                    amount == null -> "Введите целую сумму от 10 до 50 000 ₽."
+                                    days == 0 -> "Для статуса «Хранитель» — от 50 ₽."
+                                    userId > 0L && !nick.isNullOrBlank() -> "$nick · статус «Хранитель» на $days дн."
+                                    userId > 0L -> "Аккаунт привязан · статус «Хранитель» на $days дн."
+                                    else -> "Статус «Хранитель» на $days дн. Войдите в аккаунт для привязки."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (amount == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
+
+                    if (isTv) {
+                        if (amount != null) {
+                            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                                if (maxWidth >= 430.dp) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(20.dp),
+                                    ) {
+                                        amounts(Modifier.weight(1f))
+                                        SupportPaymentQr(amount, userId)
+                                    }
+                                } else {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        amounts(Modifier.fillMaxWidth())
+                                        SupportPaymentQr(amount, userId)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        amounts(Modifier.fillMaxWidth())
+                        Button(
+                            onClick = {
+                                amount?.let { openExternalUrl(context, buildYooMoneyQuickpayUrl(it, userId, paymentType = "AC")) }
+                            },
+                            enabled = amount != null,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Text("Перевести картой РФ (ЮMoney)", textAlign = TextAlign.Center, fontWeight = FontWeight.Bold)
+                        }
                         Text(
-                            text = "Скрыть ник в списке поддержавших",
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f),
+                            "МИР, Visa и Mastercard российских банков",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Switch(
-                            checked = supporter?.hideName == true,
-                            enabled = !saveBusy,
-                            onCheckedChange = { onUpdateSupporter(null, it) },
-                            modifier = Modifier.tvFocusHighlight(RoundedCornerShape(20.dp)),
-                        )
+                        OutlinedButton(
+                            onClick = {
+                                amount?.let { openExternalUrl(context, buildYooMoneyQuickpayUrl(it, userId, paymentType = "PC")) }
+                            },
+                            enabled = amount != null,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Text("Перевести из кошелька ЮMoney", textAlign = TextAlign.Center)
+                        }
                     }
-                    saveMessage?.let { msg ->
-                        Text(msg, style = MaterialTheme.typography.labelSmall, color = Color(0xFF10B981))
+
+                    if (!canSaveFrame) frames()
+
+                    if (isSupporter && onUpdateSupporter != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Скрыть ник в списке поддержавших",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Switch(
+                                checked = supporter?.hideName == true,
+                                enabled = !saveBusy,
+                                onCheckedChange = { onUpdateSupporter(null, it) },
+                                modifier = Modifier.tvFocusHighlight(RoundedCornerShape(20.dp)),
+                            )
+                        }
+                        saveMessage?.let { msg ->
+                            Text(msg, style = MaterialTheme.typography.labelSmall, color = Color(0xFF10B981))
+                        }
+                    }
+                }
+            }
+        }
+        LaunchedEffect(isTv, canSaveFrame) {
+            if (isTv) runCatching { (if (canSaveFrame) frameFocus else amountFocus).requestFocus() }
+        }
+    }
+}
+
+@Composable
+private fun SupportPaymentQr(amount: Int, userId: Long) {
+    Column(
+        modifier = Modifier.widthIn(max = 235.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        val target = remember(amount, userId) { buildTvSupportQrUrl(amount, userId) }
+        QrCodeImage(content = target, size = 188.dp)
+        Text(
+            text = "Отсканируйте телефоном · $amount ₽ через ЮMoney",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun SupporterFramePicker(
+    avatarId: Int,
+    avatarRev: Int,
+    userId: Long,
+    nick: String?,
+    selectedFrame: String,
+    showBadge: Boolean,
+    saveBusy: Boolean,
+    focusRequester: FocusRequester?,
+    onSelect: (String) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Примерка рамок", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.primary.copy(alpha = .08f),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Avatar(id = avatarId, size = 60.dp, nick = nick, rev = avatarRev, accountId = userId.takeIf { it > 0 }, supporterFrame = selectedFrame)
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(nick ?: "Ваш профиль", fontWeight = FontWeight.Bold)
+                    Text(
+                        SUPPORTER_FRAME_OPTIONS.firstOrNull { it.first == selectedFrame }?.second.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (showBadge) SupporterBadge(SupporterInfoDto(active = true, frame = selectedFrame))
+                }
+            }
+        }
+        SUPPORTER_FRAME_OPTIONS.chunked(2).forEach { choices ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                choices.forEach { (id, label) ->
+                    val shape = RoundedCornerShape(12.dp)
+                    val isSelected = selectedFrame == id
+                    val focusModifier = if (isSelected && focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier
+                    OutlinedButton(
+                        onClick = { onSelect(id) },
+                        enabled = !saveBusy,
+                        modifier = Modifier
+                            .weight(1f)
+                            .then(focusModifier)
+                            .tvFocusHighlight(shape, scaleFocused = 1.02f)
+                            .semantics { selected = isSelected },
+                        shape = shape,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                        ),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = .12f) else Color.Transparent,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 5.dp, vertical = 7.dp),
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            if (id != "none") Avatar(id = avatarId, size = 38.dp, nick = nick, rev = avatarRev, accountId = userId.takeIf { it > 0 }, supporterFrame = id)
+                            Text(label, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center)
+                        }
                     }
                 }
             }
@@ -514,7 +666,7 @@ fun DonateSupportDialog(
 /**
  * Однократное спокойное окно благодарности после 5 реально просмотренных серий без рекламы.
  * Не показывается на первом входе, не чаще раза в 45 дней, никогда не показывается «Хранителям».
- * На Android TV фокус D-pad сразу на «Смотреть дальше», чтобы не мешать продолжить просмотр.
+ * На Android TV фокус сразу на продолжении просмотра.
  */
 @Composable
 fun DonateMilestoneDialog(
@@ -542,29 +694,16 @@ fun DonateMilestoneDialog(
                 modifier = Modifier.padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = Color(0xFFFF4D8D).copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, Color(0xFFFF4D8D).copy(alpha = 0.42f)),
+                Box(
+                    modifier = Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(DONATE_PINK.copy(alpha = .10f)),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(
-                            Icons.Filled.Favorite,
-                            contentDescription = null,
-                            tint = Color(0xFFFF7CA3),
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Text(
-                            text = "Без рекламы и платных подписок",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFFFF7CA3),
-                        )
-                    }
+                    Icon(
+                        Icons.Outlined.FavoriteBorder,
+                        contentDescription = null,
+                        tint = Color(0xFFFF7CA3),
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
 
                 Text(
@@ -575,8 +714,8 @@ fun DonateMilestoneDialog(
                 )
 
                 Text(
-                    text = "AniPulse не вставляет казино в плеер и не закрывает 1080p подпиской — серверы оплачивает комьюнити. Если сервис выручает, можно поддержать проект или просто смотреть дальше.",
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "Если хотите поддержать AniPulse, ваш перевод поможет оплатить серверы.",
+                    style = MaterialTheme.typography.bodyMedium,
                     color = Color.White.copy(alpha = 0.78f),
                 )
 
@@ -584,42 +723,94 @@ fun DonateMilestoneDialog(
                     modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Button(
+                    OutlinedButton(
                         onClick = onSupport,
                         modifier = Modifier
                             .weight(1f)
                             .tvFocusHighlight(RoundedCornerShape(12.dp), borderColor = Color.White),
                         shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = .18f)),
                         contentPadding = PaddingValues(vertical = 11.dp),
                     ) {
                         Icon(Icons.Filled.Favorite, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Поддержать", fontWeight = FontWeight.Bold, maxLines = 1)
+                        Text("Поддержать", fontWeight = FontWeight.SemiBold)
                     }
-                    OutlinedButton(
+                    Button(
                         onClick = onContinue,
                         modifier = Modifier
                             .weight(1f)
                             .focusRequester(continueFocus)
                             .tvFocusHighlight(RoundedCornerShape(12.dp), borderColor = Color.White),
                         shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(vertical = 11.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = DONATE_PINK, contentColor = DONATE_ON_PINK),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 11.dp),
                     ) {
                         Text(
-                            text = if (nextEpisode != null) "Серия $nextEpisode" else "Смотреть дальше",
-                            color = Color.White,
-                            maxLines = 1,
+                            text = if (nextEpisode != null) "Смотреть серию $nextEpisode" else "Смотреть дальше",
+                            textAlign = TextAlign.Center,
+                            fontWeight = FontWeight.Bold,
                         )
                     }
                 }
 
+            }
+        }
+    }
+}
+
+@Composable
+fun DonateFinaleNotice(
+    onSupport: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val shape = RoundedCornerShape(10.dp)
+    Surface(
+        color = Color(0xFF1A1826),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = .16f)),
+        modifier = Modifier.widthIn(max = 600.dp).fillMaxWidth(),
+    ) {
+        BoxWithConstraints(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            val message: @Composable (Modifier) -> Unit = { modifier ->
                 Text(
-                    text = "Окно показывается один раз и не будет беспокоить следующие 45 дней.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.48f),
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth(),
+                    text = "Спасибо, что досмотрели сезон. Добровольные переводы помогают оплачивать серверы AniPulse.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = .86f),
+                    modifier = modifier,
                 )
+            }
+            val actions: @Composable () -> Unit = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onSupport,
+                        modifier = Modifier.tvFocusHighlight(shape, borderColor = Color.White),
+                        shape = shape,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = .18f)),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text("Поддержать AniPulse", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(38.dp).tvFocusHighlight(shape, borderColor = Color.White)) {
+                        Icon(Icons.Filled.Close, contentDescription = "Скрыть предложение поддержки", tint = Color.White.copy(alpha = .65f), modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+            if (maxWidth >= 420.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    message(Modifier.weight(1f))
+                    actions()
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    message(Modifier)
+                    actions()
+                }
             }
         }
     }
