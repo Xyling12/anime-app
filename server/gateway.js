@@ -412,11 +412,8 @@ async function handleKodikFind(id, res) {
       const parsed = JSON.parse(r.body.toString());
       return Buffer.from(JSON.stringify(parsed));
     });
-    const outBody = req && isTrustedEdgeProxy(req)
-      ? rewriteKodikForEdge(body, { relayOrigin: EDGE_RELAY_ORIGIN, secret: EDGE_PROXY_SECRET })
-      : body;
     res.writeHead(200, { 'Content-Type': 'application/json', ...(cacheHit ? { 'X-Cache': 'HIT' } : {}) });
-    res.end(outBody);
+    res.end(body);
   } catch (e) {
     console.error('kodik-find error:', e.message);
     res.writeHead(502); res.end('kodik-find error');
@@ -460,11 +457,8 @@ async function handleKodikDubs(id, res) {
       const merged = mergeKodikDubs(playerDubs, searchDubs);
       return Buffer.from(JSON.stringify(merged));
     });
-    const outBody = req && isTrustedEdgeProxy(req)
-      ? rewriteKodikForEdge(body, { relayOrigin: EDGE_RELAY_ORIGIN, secret: EDGE_PROXY_SECRET })
-      : body;
     res.writeHead(200, { 'Content-Type': 'application/json', ...(cacheHit ? { 'X-Cache': 'HIT' } : {}) });
-    res.end(outBody);
+    res.end(body);
   } catch (e) {
     console.error('kodik-dubs error:', e.message);
     res.writeHead(502); res.end('kodik-dubs error');
