@@ -76,7 +76,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -87,7 +87,7 @@ jobs:
         run: |
           if [ ! -f gradle.properties ]; then
             printf '%s\n' \
-              'org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8' \
+              'org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8 -Dorg.gradle.internal.http.retry.max.attempts=5 -Dorg.gradle.internal.http.retry.initial.backoff=2000' \
               'android.useAndroidX=true' \
               'android.nonTransitiveRClass=true' \
               'kotlin.code.style=official' > gradle.properties
