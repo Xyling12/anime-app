@@ -28,6 +28,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
@@ -470,7 +471,11 @@ private fun buildPipParams(
     return builder.build()
 }
 
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class) // кастомные thumb/track у Slider и FlowRow для скоростей
+@OptIn(
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
+    ExperimentalLayoutApi::class,
+    androidx.compose.ui.ExperimentalComposeUiApi::class,
+) // кастомные thumb/track у Slider, FlowRow для скоростей и FocusRequester.Cancel для ТВ-таймлайна
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class) // DefaultLoadControl/PlayerView
 @Composable
 private fun NativePlayer(
@@ -775,6 +780,7 @@ private fun NativePlayer(
     var restoreSettingsFocus by remember { mutableStateOf(false) }
     var seekBarFocused by remember { mutableStateOf(false) }
     var lastSeekAtMs by remember { mutableLongStateOf(0L) }
+    var seekTick by remember { mutableIntStateOf(0) }
     var seekFeedbackLabel by remember { mutableStateOf<String?>(null) }
     val anyMenuOpen = dubMenu || qualityMenu || speedMenu || settingsMenu || commentsMenu
     var controlsInteractionTick by remember { mutableIntStateOf(0) }
@@ -788,6 +794,7 @@ private fun NativePlayer(
         lastSeekAtMs = now
         exo.seekTo(target)
         seekFeedback = if (deltaMs < 0L) -1 else 1
+        seekTick++
         val secDelta = kotlin.math.abs(deltaMs) / 1000L
         val sign = if (deltaMs >= 0L) "+" else "-"
         seekFeedbackLabel = "$sign$secDelta с · ${formatTime(target)}"
@@ -801,10 +808,10 @@ private fun NativePlayer(
             controlsVisible = false
         }
     }
-    // Кратковременные индикаторы
-    LaunchedEffect(seekFeedback, seekFeedbackLabel) {
+    // Кратковременные индикаторы (мини-таймлайн перемотки держим 1.2 с после последнего нажатия)
+    LaunchedEffect(seekFeedback, seekTick) {
         if (seekFeedback != 0) {
-            delay(900)
+            delay(1200)
             seekFeedback = 0
             seekFeedbackLabel = null
         }
@@ -1088,6 +1095,56 @@ private fun NativePlayer(
                 }
             }
         }
+        // Компактный таймлайн при перемотке со скрытым интерфейсом (видно точную минуту и позицию на шкале)
+        AnimatedVisibility(
+            visible = seekFeedback != 0 && !controlsVisible && !isInPipMode && !screenLocked && durationMs > 0L,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                .padding(horizontal = 24.dp, vertical = 20.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xB80A0A12), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = formatTime(positionMs),
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                Box(Modifier.weight(1f).height(12.dp), contentAlignment = Alignment.Center) {
+                    val progress = (positionMs.toFloat() / durationMs.coerceAtLeast(1L)).coerceIn(0f, 1f)
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(androidx.compose.foundation.shape.CircleShape),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = Color(0x55FFFFFF),
+                    )
+                    state.stream?.opening?.takeIf { it.isValidInterval() }?.let { op ->
+                        SeekMarker(op.stop * 1000L / durationMs.toFloat(), Color(0xFFFFD54F))
+                    }
+                    state.stream?.ending?.takeIf { it.isValidEnding(durationMs) }?.let { ed ->
+                        SeekMarker(ed.start * 1000L / durationMs.toFloat(), Color(0xFFFF8A65))
+                    }
+                }
+                Text(
+                    text = formatTime(durationMs),
+                    color = Color.White.copy(alpha = 0.8f),
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+        }
         // Индикаторы яркости/громкости/масштаба
         if (brightnessOverlay >= 0) GestureBadge(Icons.Filled.Brightness6, brightnessOverlay)
         if (volumeOverlay >= 0) GestureBadge(Icons.AutoMirrored.Filled.VolumeUp, volumeOverlay)
@@ -1317,32 +1374,22 @@ private fun NativePlayer(
                     }
                 }
 
-                // Нижняя строка: время, сикбар, следующая серия (+ подсказка пульта на Android TV)
+                // Нижняя панель: отдельная полноширинная строка таймлайна + строка кнопок ниже
+                // (на Google TV / Android TV фокус с полосы прогресса никогда не уходит вправо на кнопки).
                 Column(
                     Modifier
                         .fillMaxWidth()
                         .align(Alignment.BottomCenter)
                         .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    if (isTv) {
-                        Text(
-                            text = if (seekBarFocused) {
-                                "Перемотка: ← / → на пульте (удержание — быстрее), OK — пауза"
-                            } else {
-                                "Пульт: ← / → на полосе или при скрытой панели — перемотка ±10 с"
-                            },
-                            color = Color.White.copy(alpha = 0.72f),
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(start = 6.dp, bottom = 2.dp),
-                        )
-                    }
                     Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(formatTime(positionMs), color = Color.White, style = MaterialTheme.typography.labelSmall)
-                        Box(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                        Text(formatTime(positionMs), color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                        Box(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                             // Классический вид сикбара: круглый бегунок + сплошная дорожка.
                             val sliderColors = SliderDefaults.colors(
                                 thumbColor = Color.White,
@@ -1361,7 +1408,31 @@ private fun NativePlayer(
                                     isScrubbing = false
                                 },
                                 modifier = Modifier
-                                    .onFocusChanged { seekBarFocused = it.isFocused }
+                                    .onFocusChanged { seekBarFocused = it.hasFocus }
+                                    .focusProperties {
+                                        left = FocusRequester.Cancel
+                                        right = FocusRequester.Cancel
+                                    }
+                                    .onPreviewKeyEvent { ev ->
+                                        if (ev.type != KeyEventType.KeyDown || anyMenuOpen) return@onPreviewKeyEvent false
+                                        when (ev.key) {
+                                            Key.DirectionLeft -> {
+                                                seekBy(computeTvSeekDeltaMs(-1, ev.nativeKeyEvent.repeatCount))
+                                                true
+                                            }
+                                            Key.DirectionRight -> {
+                                                seekBy(computeTvSeekDeltaMs(1, ev.nativeKeyEvent.repeatCount))
+                                                true
+                                            }
+                                            Key.DirectionCenter, Key.Enter, Key.Spacebar -> {
+                                                if (exo.isPlaying) exo.pause() else exo.play()
+                                                isPlaying = exo.isPlaying
+                                                controlsVisible = true
+                                                true
+                                            }
+                                            else -> false
+                                        }
+                                    }
                                     .tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1.0f),
                                 colors = sliderColors,
                                 thumb = {
@@ -1393,55 +1464,82 @@ private fun NativePlayer(
                             }
                         }
                         Text(formatTime(durationMs), color = Color.White, style = MaterialTheme.typography.labelSmall)
-                        IconButton(
-                            onClick = {
-                                settingsMenu = true
-                                controlsVisible = true
-                            },
-                            modifier = Modifier.tvFocusHighlight(androidx.compose.foundation.shape.CircleShape),
-                        ) {
-                            Icon(
-                                Icons.Filled.AspectRatio,
-                                contentDescription = "Размер видео",
-                                tint = if (resizeModeIndex != 0) MaterialTheme.colorScheme.primary else Color.White,
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        if (isTv) {
+                            Text(
+                                text = if (seekBarFocused) {
+                                    "Перемотка: ← / → на пульте (удержание — быстрее), OK — пауза"
+                                } else {
+                                    "← / → на полосе или при скрытом меню — перемотка (±10 с)"
+                                },
+                                color = Color.White.copy(alpha = 0.72f),
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
+                        } else {
+                            Spacer(Modifier.weight(1f))
                         }
-                        if (!isTv) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                             IconButton(
                                 onClick = {
-                                    screenLocked = true
-                                    controlsVisible = false
-                                    unlockHintVisible = true
-                                    dubMenu = false
+                                    settingsMenu = true
+                                    controlsVisible = true
+                                },
+                                modifier = Modifier.tvFocusHighlight(androidx.compose.foundation.shape.CircleShape),
+                            ) {
+                                Icon(
+                                    Icons.Filled.AspectRatio,
+                                    contentDescription = "Размер видео",
+                                    tint = if (resizeModeIndex != 0) MaterialTheme.colorScheme.primary else Color.White,
+                                )
+                            }
+                            if (!isTv) {
+                                IconButton(
+                                    onClick = {
+                                        screenLocked = true
+                                        controlsVisible = false
+                                        unlockHintVisible = true
+                                        dubMenu = false
+                                        qualityMenu = false
+                                        speedMenu = false
+                                        settingsMenu = false
+                                        commentsMenu = false
+                                    },
+                                ) {
+                                    Icon(Icons.Filled.LockOpen, contentDescription = "Заблокировать экран", tint = Color.White)
+                                }
+                            }
+                            TextButton(
+                                onClick = {
+                                    speedMenu = !speedMenu
                                     qualityMenu = false
-                                    speedMenu = false
+                                    dubMenu = false
                                     settingsMenu = false
                                     commentsMenu = false
+                                    controlsVisible = true
                                 },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
                             ) {
-                                Icon(Icons.Filled.LockOpen, contentDescription = "Заблокировать экран", tint = Color.White)
+                                Text(
+                                    formatPlaybackSpeed(state.playbackSpeed),
+                                    color = if (state.playbackSpeed != 1f) MaterialTheme.colorScheme.primary else Color.White,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                             }
-                        }
-                        TextButton(
-                            onClick = {
-                                speedMenu = !speedMenu
-                                qualityMenu = false
-                                dubMenu = false
-                                settingsMenu = false
-                                commentsMenu = false
-                                controlsVisible = true
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
-                        ) {
-                            Text(
-                                formatPlaybackSpeed(state.playbackSpeed),
-                                color = if (state.playbackSpeed != 1f) MaterialTheme.colorScheme.primary else Color.White,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
                         }
                     }
                 }
