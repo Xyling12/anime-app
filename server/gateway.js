@@ -2870,9 +2870,9 @@ async function handleDonateConfig(req, res) {
 }
 
 /**
- * Серверное создание платёжной сессии ЮMoney с редиректом 302 сразу на
- * https://yoomoney.ru/transfer/quickpay?requestId=... — обходит сбои клиентских
- * кросс-доменных POST-форм и мобильных браузеров.
+ * Клиентская POST-форма на https://yoomoney.ru/quickpay/confirm:
+ * отправка идёт прямо из браузера пользователя с его IP и сессией ЮMoney,
+ * чтобы антифрод ЮMoney не отдавал пустой блок «Откуда» на серверный requestId.
  */
 async function handleDonatePay(req, res) {
   if (req.method !== 'GET') return jsonRes(res, 405, { error: 'method' });
@@ -2888,7 +2888,7 @@ async function handleDonatePay(req, res) {
     ? rawUid
     : (authed && Number.isSafeInteger(authed.id) && authed.id > 0 ? authed.id : 0);
 
-  const body = buildYooMoneyQuickpayParams({
+  const params = buildYooMoneyQuickpayParams({
     receiver: YOOMONEY_RECEIVER,
     amountRub: rawSum,
     paymentType: rawType,
@@ -2896,33 +2896,45 @@ async function handleDonatePay(req, res) {
     successUrl: 'https://anipulsetv.ru/support?paid=1',
   });
 
-  let checkoutUrl = '';
-  try {
-    const resp = await fetch('https://yoomoney.ru/quickpay/confirm', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'User-Agent': 'AniPulseGateway/1.2',
-      },
-      body: body.toString(),
-      redirect: 'manual',
-      signal: AbortSignal.timeout(10_000),
-    });
-    const loc = resp.headers.get('location') || '';
-    if (isSafeYooMoneyCheckoutUrl(loc)) {
-      checkoutUrl = loc;
-    }
-  } catch (err) {
-    console.warn('[donate/pay] yoomoney quickpay request failed:', err && err.message);
-  }
+  const hiddenInputs = Array.from(params.entries())
+    .map(([k, v]) => `<input type="hidden" name="${escapeHtml(k)}" value="${escapeHtml(v)}">`)
+    .join('\n    ');
+  const sumLabel = escapeHtml(params.get('sum') || '250');
 
-  const targetUrl = checkoutUrl || `https://yoomoney.ru/to/${YOOMONEY_RECEIVER}`;
-  res.writeHead(302, {
-    Location: targetUrl,
+  const html = `<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Переход к оплате ЮMoney — AniPulse</title>
+  <style>
+    body{margin:0;min-height:100vh;display:grid;place-items:center;background:#08080d;color:#f4f2f9;font-family:system-ui,-apple-system,sans-serif;padding:24px}
+    .card{max-width:420px;width:100%;background:#12121b;border:1px solid rgba(255,255,255,.1);border-radius:16px;padding:24px;text-align:center}
+    h1{font-size:18px;margin:0 0 8px}
+    p{font-size:14px;color:#a7a3b8;margin:0 0 18px;line-height:1.45}
+    button{width:100%;height:46px;border:0;border-radius:10px;background:#ff4d8d;color:#fff;font-size:15px;font-weight:700;cursor:pointer}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Переход в ЮMoney</h1>
+    <p>Открываем защищённую форму перевода на ${sumLabel}&nbsp;₽…</p>
+    <form id="ym" method="POST" action="https://yoomoney.ru/quickpay/confirm" accept-charset="UTF-8">
+    ${hiddenInputs}
+      <button type="submit">Перейти к оплате — ${sumLabel} ₽</button>
+    </form>
+  </div>
+  <script>document.getElementById('ym').submit();</script>
+</body>
+</html>`;
+
+  res.writeHead(200, {
+    'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store',
     'Referrer-Policy': 'no-referrer',
   });
-  res.end();
+  res.end(html);
 }
 
 async function handleYooMoneyWebhook(req, res) {
