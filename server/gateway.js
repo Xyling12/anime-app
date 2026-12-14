@@ -2861,7 +2861,7 @@ async function handleDonateConfig(req, res) {
   const users = loadUsers().users || [];
   const donationsDb = loadJson(DONATIONS_FILE, { operations: {}, history: [] });
   const summary = buildDonateSummary(users, donationsDb, { avatarOf, isBanned });
-  res.setHeader('Cache-Control', 'public, max-age=60');
+  res.setHeader('Cache-Control', 'no-store');
   return jsonRes(res, 200, {
     yoomoneyReceiver: YOOMONEY_RECEIVER,
     boostyUrl: BOOSTY_URL,
