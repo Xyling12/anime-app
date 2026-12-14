@@ -70,3 +70,5 @@ install_hon_ru_pack.ps1
 *.orig
 *.log
 _tmp_*
+__pycache__/
+*.pyc
