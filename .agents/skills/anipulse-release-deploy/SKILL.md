@@ -84,10 +84,9 @@ Active release channels — always show draft/preview first and **NEVER publish/
    - Update version header (`Версия: X.Y.Z (сборка N)`), date, screenshots spoiler (`Скриншоты X.Y.Z`), changelog top block, and `Скачать` link to the fresh signed `AniPulse-X.Y.Z-direct-release.apk`.
    - Move the previous release APK into `Спойлер (Прошлые версии)`.
    - **Attachment hygiene**: ALWAYS delete unreferenced old screenshots from the attachment list before saving, otherwise 4PDA renders a stray «Прикреплённые изображения» block at the bottom of post `#1`.
-2. **Telegram Community (`@anipulsetv`, topic `⚡ Обновление`)**:
-   - **Closed topic trap**: Topic `⚡ Обновление` is kept closed (`REOPEN TOPIC`) so only admins post. Click `REOPEN TOPIC` BEFORE sending, and click `Close Topic` (`⋮` menu) AFTER all release messages finish uploading.
-   - **Order & format**: Telegram cannot mix photos and `.apk` in one album. Send (1) a 4-photo mixed album (or release announcement caption strictly `<= 1024` chars) and (2) `AniPulse-X.Y.Z-direct-release.apk` as a Document (`File`).
-   - **Contenteditable & cross-domain upload traps**: Clear `.input-message-input` with `Control+a` + `Backspace` and assert `innerText.trim().length === 0` before inserting text ONCE (`<= 1020` chars). Remember `browser_sandbox/uploads/` is wiped on cross-domain navigation and at the end of every browser subagent turn — always stage files immediately before a single-domain upload turn.
+2. **Telegram Community (`@anipulsetv`, topic `⚡ Обновление`, `thread_id = 470`)**:
+   - **Primary (fast & reliable — Bot API)**: Use `AnimuPuls_TG/scripts/publish_release.py` on the NL VPS (`/opt/anipulse/AnimuPuls_TG/scripts/publish_release.py`, supports APK up to `50 MB`, HTML caption `<= 1024` chars). Run `--dry-run` first, then `--publish`: the script automatically calls `reopen_forum_topic`, uploads the signed APK with caption via `send_document`, and always calls `close_forum_topic` in `finally:` so topic `#470` stays closed afterwards.
+   - **Fallback (Telegram Web only if a mixed photo album is needed)**: Click `REOPEN TOPIC` before sending, clear `.input-message-input` with `Control+a` + `Backspace`, send caption `<= 1020` chars and APK separately, then click `Close Topic` (`⋮` menu). Remember `browser_sandbox/uploads/` is wiped on cross-domain navigation and turn exit.
 3. **RuStore (`scripts/rustore_publish.py`)**:
    - Check version statuses first: RuStore blocks creating a new draft while a previous `versionId` is still in `MODERATION`. Once clear, upload `AniPulse-X.Y.Z-rustore-release.apk` (`ENABLE_OTA = false`).
 4. **Яндекс ТВ / YaOS (`https://dialogs.yandex.ru/developer/tv-apps`)**:

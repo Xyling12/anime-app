@@ -1,6 +1,6 @@
 # Паспорт экосистемы и план работ AniPulse
 
-Сводный документ, связывающий три репозитория и два боевых узла платформы **AniPulse** в единый инженерный конвейер и фиксирующий приоритетный план работ от актуальной точки старта — релиза **`1.2.2` (`versionCode = 38`, 14 декабря 2026)**.
+Сводный документ, связывающий три репозитория и два боевых узла платформы **AniPulse** в единый инженерный конвейер и фиксирующий приоритетный план работ от актуальной точки старта — релиза **`1.2.3` (`versionCode = 39`, 14 декабря 2026)**.
 
 ---
 
@@ -10,9 +10,9 @@
 
 | Репозиторий | Назначение | Основная ветка | Автотесты и локальный гейт | CI / Security в GitHub Actions | Профильные скиллы |
 |---|---|---|---|---|---|
-| [`anime-app`](../README.md) | Android / Планшеты / Android TV (`app/`) + API-шлюз `/alapi/*` и HLS-ретранслятор (`server/`) | `main` | `node --test "server/tests/*.test.js"` (93 теста), `./gradlew testDirectDebugUnitTest` (72 теста) | `ci.yml`, `security.yml` (Gitleaks, Semgrep Kotlin/Android, NPM Audit, Trivy) | `anipulse-qa-devices`, `anipulse-release-deploy` |
+| [`anime-app`](../README.md) | Android / Планшеты / Android TV (`app/`) + API-шлюз `/alapi/*` и HLS-ретранслятор (`server/`) | `main` | `node --test "server/tests/*.test.js"` (94 теста), `./gradlew testDirectDebugUnitTest` (75 тестов) | `ci.yml`, `security.yml` (Gitleaks, Semgrep Kotlin/Android, NPM Audit, Trivy) | `anipulse-qa-devices`, `anipulse-release-deploy` |
 | `../anipulse-web` | Боевой сайт `https://anipulsetv.ru` и зеркало `:8443` (Next.js 16.4, React 19, Tailwind CSS 4, `hls.js`) | `master` | `npm run check` (`eslint --max-warnings=0 && tsc --noEmit`), `npm run build`, `npm run check:site` | `ci.yml`, `docker-publish.yml` (BuildKit GHA cache), `deploy.yml`, `security.yml` | `anipulse-parity` |
-| `../AnimuPuls_TG` | Telegram Forum-бот, VK-автопостинг и конвейер YouTube Shorts / VK Клипов / TikTok | `main` | `.\.venv\Scripts\python.exe -m pytest tests -m "not network" -q` (392 теста) | `ci.yml` (Python 3.12/3.13 + LF/bash check), `security.yml` (Gitleaks, Semgrep Python, Trivy) | `anipulse-tg-ops` |
+| `../AnimuPuls_TG` | Telegram Forum-бот, VK-автопостинг и конвейер YouTube Shorts / VK Клипов / TikTok | `main` | `.\.venv\Scripts\python.exe -m pytest tests -m "not network" -q` (404 теста) | `ci.yml` (Python 3.12/3.13 + LF/bash check), `security.yml` (Gitleaks, Semgrep Python, Trivy) | `anipulse-tg-ops` |
 
 ### Боевые узлы (двухсерверная схема)
 
@@ -48,7 +48,7 @@ ssh -o BatchMode=yes root@anipulsetv.ru "node /opt/anipulse/bug-report-store.js 
 
 ---
 
-## 2. Зафиксированная точка старта (14 декабря 2026, релиз `1.2.2`, `versionCode = 38`)
+## 2. Зафиксированная точка старта (14 декабря 2026, релиз `1.2.3`, `versionCode = 39`)
 
 1. **Нагрузка и запас мощности**: `8 362` установки (`5 366` веб, `2 996` Android/TV), `872` DAU (`634` приложение, `238` сайт), `1 257` часов просмотра в сутки, пиковый онлайн `91` зритель, `454+` зарегистрированных аккаунтов. После подъёма `MemoryMax` шлюза со `150M` до `512M` московский VPS (доступно `~1.8 ГБ` свободной RAM, CPU `~10%`) держит `300–500` одновременных зрителей без троттлинга cgroup.
 2. **Двухконтурный доступ с VPN и без VPN**:
@@ -62,9 +62,9 @@ ssh -o BatchMode=yes root@anipulsetv.ru "node /opt/anipulse/bug-report-store.js 
    - В `1.2.2` закрыты 32 краша из прод-репортов и 3 дефекта навигации Android TV; на сайте исправлена карусель `HomeHero` (автопрокрутка 7 с, прогресс-бар, стрелки, свайп, кликабельные точки).
    - В `analytics-store.js` и на сайте запущена атрибуция первых источников трафика (`source` + `deviceType`); клиентская часть Android (`ClientTelemetry.kt`) смержена в `main` и готова к включению в `1.2.3`.
 5. **Статус релизных площадок**:
-   - **Сайт `anipulsetv.ru` и зеркало `:8443`**: `1.2.2` в проде (`check:site` — 0 ошибок).
-   - **OTA (`/alapi/app-version`, `/alapi/apk`), 4PDA (`showtopic=1130694`) и Telegram (`@anipulsetv`, `⚡ Обновление`)**: опубликован подписанный `AniPulse-1.2.2-direct-release.apk` (`versionCode = 38`).
-   - **RuStore (`version_id = 2065024520`) и Яндекс ТВ**: сборка `1.2.1` (`versionCode = 37`) находится на модерации (после её завершения открывается слот для отправки `1.2.3`).
+   - **Сайт `anipulsetv.ru` и зеркало `:8443`**: `1.2.3` в проде (`check:site` — 0 ошибок; добавлен прогресс-бар сбора на серверы, «Старший Хранитель», резервный кошелёк ЮMoney и `image` в JSON-LD `/app` и `/android-tv`).
+   - **OTA (`/alapi/app-version`, `/alapi/apk`), 4PDA (`showtopic=1130694`) и Telegram (`@anipulsetv`, `⚡ Обновление`, через `scripts/publish_release.py`)**: опубликован подписанный `AniPulse-1.2.3-direct-release.apk` (`versionCode = 39`).
+   - **RuStore (`version_id = 2065024520`) и Яндекс ТВ**: сборка `1.2.1` (`versionCode = 37`) всё ещё на модерации; подписанный `AniPulse-1.2.3-rustore-release.apk` собран и готов к отправке сразу после завершения модерации `1.2.1`.
 6. **Нулевой дрейф и защита данных**: включён `anipulse-backup.timer` в Москве, исправлены оба пайплайна GitHub Actions (`ci.yml` в `anime-app` и `defusedxml` для Semgrep в `AnimuPuls_TG`), `check-deploy-drift.sh` покрывает все 24 боевых файла на обоих серверах.
 
 ---
@@ -86,7 +86,8 @@ ssh -o BatchMode=yes root@anipulsetv.ru "node /opt/anipulse/bug-report-store.js 
 - [x] **2.1. Быстрый 4-секундный VPN-фейловер (`GatewayFailoverInterceptor.kt`, `NetworkModule.kt`, `Api.kt`)**: первичный `connectTimeout` для `anipulsetv.ru` сокращён до `4 с` (при сохранении `10 с` на зеркале и CDN), добавлен безопасный фейловер `POST /alapi/sync`, `POST /alapi/analytics/heartbeat` и любых `POST` при `connect timeout` до отправки тела; `Api.activeOrigin()` автоматически переводит оплату ЮMoney и QR-код ТВ на `:8443` под VPN.
 - [x] **2.2. Неблокирующий старт Главной и переход в профиль Хранителя (`HomeViewModel.kt`, `HomeScreen.kt`, `UserCardSheet.kt`)**: облачный `syncAll()` переведён в параллельный фон; клик по карточке Хранителя на Главной теперь открывает его публичный профиль `UserCardSheet` (как на сайте), убрана двойная рамка вокруг аватара Хранителя.
 - [x] **2.3. Перемотка видео пультом Google TV / Android TV (`PlayerScreen.kt`, `TvSeekHelper.kt`)**: исправлена жалоба пользователей Google TV — добавлены кнопки `-10 с` / `+10 с` в центре HUD, прямая перемотка `←` / `→` прямо на сфокусированной полосе прогресса (`Slider`) с прогрессивным ускорением при удержании (`10 с -> 30 с -> 60 с`), индикатор целевого времени и подсказка управления с пульта (`75/75` JUnit + `lintDirectDebug` пройдены).
-- [ ] **2.4. Сборка и публикация релиза `1.2.3` (`versionCode = 39`)**: после подтверждения владельца на поднятие 4 манифестов (`app/build.gradle.kts` защищён) собрать подписанные `directRelease` + `rustoreRelease` (включая уже смерженный `ClientTelemetry.kt`), обновить OTA / 4PDA / Telegram и отправить `rustoreRelease` в **RuStore** и **Яндекс ТВ**, как только `1.2.1` (`2065024520`) выйдет из `MODERATION`.
+- [x] **2.4. Сборка и публикация релиза `1.2.3` (`versionCode = 39`)**: подняты все 4 манифеста, собраны подписанные `directRelease` + `rustoreRelease` (включая `ClientTelemetry.kt`), обновлены сайт, OTA, 4PDA и Telegram (`AnimuPuls_TG/scripts/publish_release.py` через Bot API).
+- [ ] **2.5. Отправка `1.2.3` в RuStore и Яндекс ТВ**: загрузить готовый `AniPulse-1.2.3-rustore-release.apk` сразу после выхода `1.2.1` (`37`) из модерации.
 
 ---
 
