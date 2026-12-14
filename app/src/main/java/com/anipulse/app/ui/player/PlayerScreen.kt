@@ -777,6 +777,7 @@ private fun NativePlayer(
     val playerFocusRequester = remember { FocusRequester() }
     val playButtonFocusRequester = remember { FocusRequester() }
     val settingsButtonFocusRequester = remember { FocusRequester() }
+    val seekBarFocusRequester = remember { FocusRequester() }
     var restoreSettingsFocus by remember { mutableStateOf(false) }
     var seekBarFocused by remember { mutableStateOf(false) }
     var lastSeekAtMs by remember { mutableLongStateOf(0L) }
@@ -1408,6 +1409,7 @@ private fun NativePlayer(
                                     isScrubbing = false
                                 },
                                 modifier = Modifier
+                                    .focusRequester(seekBarFocusRequester)
                                     .onFocusChanged { seekBarFocused = it.hasFocus }
                                     .focusProperties {
                                         left = FocusRequester.Cancel
@@ -1495,7 +1497,9 @@ private fun NativePlayer(
                                     settingsMenu = true
                                     controlsVisible = true
                                 },
-                                modifier = Modifier.tvFocusHighlight(androidx.compose.foundation.shape.CircleShape),
+                                modifier = Modifier
+                                    .focusProperties { up = seekBarFocusRequester }
+                                    .tvFocusHighlight(androidx.compose.foundation.shape.CircleShape),
                             ) {
                                 Icon(
                                     Icons.Filled.AspectRatio,
@@ -1529,7 +1533,9 @@ private fun NativePlayer(
                                     controlsVisible = true
                                 },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                                modifier = Modifier
+                                    .focusProperties { up = seekBarFocusRequester }
+                                    .tvFocusHighlight(RoundedCornerShape(8.dp)),
                             ) {
                                 Text(
                                     formatPlaybackSpeed(state.playbackSpeed),
@@ -1565,6 +1571,10 @@ private fun NativePlayer(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(bottom = 128.dp, end = 16.dp)
+                            .focusProperties {
+                                down = if (controlsVisible) seekBarFocusRequester else FocusRequester.Default
+                                up = if (controlsVisible) playButtonFocusRequester else FocusRequester.Default
+                            }
                             .tvFocusHighlight(RoundedCornerShape(8.dp))
                             .background(Color(0xCC000000), RoundedCornerShape(8.dp)),
                     ) {
@@ -1605,7 +1615,11 @@ private fun NativePlayer(
                         },
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(bottom = 72.dp, end = 16.dp)
+                            .padding(bottom = if (controlsVisible) 114.dp else 72.dp, end = 16.dp)
+                            .focusProperties {
+                                down = if (controlsVisible) seekBarFocusRequester else FocusRequester.Default
+                                up = if (controlsVisible) playButtonFocusRequester else FocusRequester.Default
+                            }
                             .tvFocusHighlight(RoundedCornerShape(8.dp), borderColor = Color.White)
                             .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp)),
                     ) {
@@ -1646,9 +1660,13 @@ private fun NativePlayer(
                         },
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            // Вертикальный стек: следующая серия 72dp, опенинг 128dp, повтор 184dp.
+                            // Вертикальный стек: следующая серия 72/114dp, опенинг 128dp, повтор 184dp.
                             // Раньше повтор (120dp) физически накладывался на опенинг (128dp).
                             .padding(bottom = 184.dp, end = 16.dp)
+                            .focusProperties {
+                                down = if (controlsVisible) seekBarFocusRequester else FocusRequester.Default
+                                up = if (controlsVisible) playButtonFocusRequester else FocusRequester.Default
+                            }
                             .tvFocusHighlight(RoundedCornerShape(8.dp))
                             .background(Color(0xCC000000), RoundedCornerShape(8.dp)),
                     ) {
