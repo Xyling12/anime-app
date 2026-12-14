@@ -7,7 +7,30 @@ const DAY_MS = 24 * 3600 * 1000;
 const SUPPORTER_FRAMES = ['none', 'sakura', 'kitsune', 'neon', 'crimson'];
 const DEFAULT_FRAME = 'kitsune';
 const MIN_SUPPORTER_RUB = 50;
+const LEGEND_TIER_RUB = 1000;
+const DEFAULT_MONTHLY_GOAL_RUB = 3000;
 const MONTHLY_COUNT_THRESHOLD = 5;
+const RU_MONTHS_NOMINATIVE = [
+  'январь', 'февраль', 'март', 'апрель', 'май', 'июнь',
+  'июль', 'август', 'сентябрь', 'октябрь', 'ноябрь', 'декабрь',
+];
+
+function supporterTierForUser(user, active) {
+  if (!active) return null;
+  if (user && user.supporterTier === 'legend') return 'legend';
+  const totalRub = Number(user && user.supporterTotalRub) || 0;
+  return totalRub >= LEGEND_TIER_RUB ? 'legend' : 'keeper';
+}
+
+function moscowMonthBounds(nowMs = Date.now()) {
+  const mskOffsetMs = 3 * 3600 * 1000;
+  const mskDate = new Date(nowMs + mskOffsetMs);
+  const year = mskDate.getUTCFullYear();
+  const month = mskDate.getUTCMonth();
+  const startMs = Date.UTC(year, month, 1, 0, 0, 0) - mskOffsetMs;
+  const endMs = Date.UTC(year, month + 1, 1, 0, 0, 0) - mskOffsetMs;
+  return { startMs, endMs, label: RU_MONTHS_NOMINATIVE[month] || '' };
+}
 
 function normalizeSupporterFrame(raw) {
   const s = String(raw || '').trim().toLowerCase();
@@ -153,9 +176,11 @@ function supporterPublicInfo(user, nowMs = Date.now()) {
   const frame = active
     ? (normalizeSupporterFrame(user && user.supporterFrame) || DEFAULT_FRAME)
     : 'none';
+  const tier = supporterTierForUser(user, active);
   return {
     active,
     frame,
+    tier,
     until: active ? until : null,
     since: (user && user.supporterSince) ? Number(user.supporterSince) : null,
     hideName: !!(user && user.supporterHideName),
@@ -163,29 +188,46 @@ function supporterPublicInfo(user, nowMs = Date.now()) {
 }
 
 /**
- * Компактный объект статуса для публичных списков (комментарии / лидерборд — без hideName).
+ * Компактный объект статуса для публичных списков (комментарии / лидерборд — без hideName и без сумм).
  */
 function supporterCompactInfo(user, nowMs = Date.now()) {
   const full = supporterPublicInfo(user, nowMs);
   return {
     active: full.active,
     frame: full.frame,
+    tier: full.tier,
   };
 }
 
 /**
  * Собирает публичную сводку для `/alapi/donate/config`:
- * сколько человек поддержали за 30 дней (показываем в UI только если >= 5)
- * и список «Хранителей» для блока благодарности.
+ * агрегированный прогресс оплаты серверов за текущий календарный месяц (без раскрытия личных сумм),
+ * число поддержавших за 30 дней и список «Хранителей» (старшие меценаты сверху).
  */
-function buildDonateSummary(users, donationsDb, { nowMs = Date.now(), avatarOf, isBanned } = {}) {
+function buildDonateSummary(
+  users,
+  donationsDb,
+  { nowMs = Date.now(), avatarOf, isBanned, monthlyGoalRub = DEFAULT_MONTHLY_GOAL_RUB } = {},
+) {
   const monthCutoff = nowMs - 30 * DAY_MS;
+  const { startMs: calMonthStart, endMs: calMonthEnd, label: monthlyLabel } = moscowMonthBounds(nowMs);
   const history = Array.isArray(donationsDb?.history) ? donationsDb.history : [];
   const monthlyUnique = new Set();
+  let monthlyCollectedRaw = 0;
+
   for (const item of history) {
-    if (!item || Number(item.at) < monthCutoff) continue;
-    const key = item.userId ? `u:${item.userId}` : `op:${item.operationId}`;
-    monthlyUnique.add(key);
+    if (!item) continue;
+    const at = Number(item.at) || 0;
+    if (at >= monthCutoff) {
+      const key = item.userId ? `u:${item.userId}` : `op:${item.operationId}`;
+      monthlyUnique.add(key);
+    }
+    if (at >= calMonthStart && at < calMonthEnd) {
+      const rub = Number(item.withdrawAmount || item.amount || 0);
+      if (Number.isFinite(rub) && rub > 0) {
+        monthlyCollectedRaw += rub;
+      }
+    }
   }
 
   const supporters = [];
@@ -203,15 +245,27 @@ function buildDonateSummary(users, donationsDb, { nowMs = Date.now(), avatarOf, 
       avatar: av,
       avatarRev: av === -1 ? (u.avatarRev || 0) : 0,
       frame: info.frame,
+      tier: info.tier,
       since: info.since,
     });
   }
-  supporters.sort((a, b) => (b.since || 0) - (a.since || 0));
+  supporters.sort((a, b) => {
+    const tierDiff = (b.tier === 'legend' ? 1 : 0) - (a.tier === 'legend' ? 1 : 0);
+    if (tierDiff !== 0) return tierDiff;
+    return (b.since || 0) - (a.since || 0);
+  });
 
+  const safeGoal = Math.max(100, Math.round(Number(monthlyGoalRub) || DEFAULT_MONTHLY_GOAL_RUB));
+  const monthlyCollectedRub = Math.round(monthlyCollectedRaw);
+  const monthlyPercent = Math.min(100, Math.round((monthlyCollectedRub / safeGoal) * 100));
   const monthlySupporters = monthlyUnique.size;
   return {
     monthlySupporters,
     showMonthlyCount: monthlySupporters >= MONTHLY_COUNT_THRESHOLD,
+    monthlyCollectedRub,
+    monthlyGoalRub: safeGoal,
+    monthlyPercent,
+    monthlyLabel,
     supporters: supporters.slice(0, 30),
   };
 }
@@ -252,6 +306,8 @@ module.exports = {
   SUPPORTER_FRAMES,
   DEFAULT_FRAME,
   MIN_SUPPORTER_RUB,
+  LEGEND_TIER_RUB,
+  DEFAULT_MONTHLY_GOAL_RUB,
   MONTHLY_COUNT_THRESHOLD,
   normalizeSupporterFrame,
   parseDonateLabel,

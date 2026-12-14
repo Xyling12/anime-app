@@ -2860,7 +2860,8 @@ async function handleDonateConfig(req, res) {
   if (req.method !== 'GET') return jsonRes(res, 405, { error: 'method' });
   const users = loadUsers().users || [];
   const donationsDb = loadJson(DONATIONS_FILE, { operations: {}, history: [] });
-  const summary = buildDonateSummary(users, donationsDb, { avatarOf, isBanned });
+  const monthlyGoalRub = Number(process.env.ANIPULSE_MONTHLY_GOAL_RUB) || undefined;
+  const summary = buildDonateSummary(users, donationsDb, { avatarOf, isBanned, monthlyGoalRub });
   res.setHeader('Cache-Control', 'no-store');
   return jsonRes(res, 200, {
     yoomoneyReceiver: YOOMONEY_RECEIVER,
@@ -2888,12 +2889,13 @@ async function handleDonatePay(req, res) {
     ? rawUid
     : (authed && Number.isSafeInteger(authed.id) && authed.id > 0 ? authed.id : 0);
 
+  const successOrigin = isTrustedEdgeProxy(req) ? EDGE_RELAY_ORIGIN : 'https://anipulsetv.ru';
   const params = buildYooMoneyQuickpayParams({
     receiver: YOOMONEY_RECEIVER,
     amountRub: rawSum,
     paymentType: rawType,
     userId: effectiveUid,
-    successUrl: 'https://anipulsetv.ru/support?paid=1',
+    successUrl: `${successOrigin}/support?paid=1`,
   });
 
   const hiddenInputs = Array.from(params.entries())
@@ -3433,6 +3435,15 @@ async function handleAdmin(req, res) {
     const amountRub = Math.max(0, Number(b && b.amountRub) || 0);
     applySupporterGrant(u, { days, amountRub });
     saveUsers(db);
+    if (amountRub > 0) {
+      const donationsDb = loadJson(DONATIONS_FILE, { operations: {}, history: [] });
+      if (!donationsDb.operations || typeof donationsDb.operations !== 'object') donationsDb.operations = {};
+      if (!Array.isArray(donationsDb.history)) donationsDb.history = [];
+      const opId = `manual_${u.id}_${Date.now()}`;
+      donationsDb.operations[opId] = { at: Date.now(), userId: u.id, amount: amountRub, days: Math.round(days) };
+      donationsDb.history.push({ operationId: opId, userId: u.id, amount: amountRub, at: Date.now(), days: Math.round(days) });
+      saveJson(DONATIONS_FILE, donationsDb);
+    }
     rememberAchievement(u.id, 'patron');
     clearLeaderboardCache();
     addNotification(u.id, {

@@ -11,6 +11,13 @@ object Api {
     const val FALLBACK_PORT = 8443
     val TRUSTED_HOSTS = setOf(PRIMARY_HOST, FALLBACK_HOST)
 
+    /** Выставляется GatewayFailoverInterceptor, когда приложение перешло на зеркало под VPN. */
+    @Volatile
+    var useFallback: Boolean = false
+
+    fun activeOrigin(): String =
+        if (useFallback) "https://$FALLBACK_HOST:$FALLBACK_PORT" else "https://$PRIMARY_HOST"
+
     const val GATEWAY = "https://$PRIMARY_HOST/alapi/"
 
     const val SHIKIMORI = GATEWAY + "shikimori/"

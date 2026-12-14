@@ -135,4 +135,60 @@ class GatewayFailoverInterceptorTest {
             seenHosts,
         )
     }
+
+    @Test
+    fun `applies fast connect timeout only to primary attempt and fails over POST sync on timeout`() {
+        val observedTimeouts = mutableListOf<Pair<String, Int>>()
+        val client = OkHttpClient.Builder()
+            .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .addInterceptor(GatewayFailoverInterceptor(primaryConnectTimeoutMs = 4_000))
+            .addInterceptor { chain ->
+                val req = chain.request()
+                observedTimeouts += req.url.host to chain.connectTimeoutMillis()
+                if (req.url.host == Api.PRIMARY_HOST) {
+                    throw SocketTimeoutException("timeout")
+                }
+                okResponse(req)
+            }
+            .build()
+
+        val resp = client.newCall(
+            Request.Builder()
+                .url("https://${Api.PRIMARY_HOST}/alapi/sync")
+                .post("{}".toRequestBody())
+                .build(),
+        ).execute()
+
+        assertEquals(200, resp.code)
+        assertEquals(
+            listOf(Api.PRIMARY_HOST to 4_000, Api.FALLBACK_HOST to 10_000),
+            observedTimeouts,
+        )
+    }
+
+    @Test
+    fun `fails over any POST on connect timeout before request bytes are sent`() {
+        val seenHosts = mutableListOf<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(GatewayFailoverInterceptor())
+            .addInterceptor { chain ->
+                val req = chain.request()
+                seenHosts += req.url.host
+                if (req.url.host == Api.PRIMARY_HOST) {
+                    throw SocketTimeoutException("failed to connect to ${Api.PRIMARY_HOST}/1.2.3.4 (port 443)")
+                }
+                okResponse(req)
+            }
+            .build()
+
+        val resp = client.newCall(
+            Request.Builder()
+                .url("https://${Api.PRIMARY_HOST}/alapi/comments")
+                .post("{}".toRequestBody())
+                .build(),
+        ).execute()
+
+        assertEquals(200, resp.code)
+        assertEquals(listOf(Api.PRIMARY_HOST, Api.FALLBACK_HOST), seenHosts)
+    }
 }

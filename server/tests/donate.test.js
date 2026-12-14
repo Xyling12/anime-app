@@ -325,3 +325,47 @@ test('YooMoney 2026 HMAC-SHA256 sign verification matches official vector and gr
   assert.equal(body.grantedUserId, 1);
   assert.equal(body.days, 75);
 });
+
+test('buildDonateSummary computes aggregate monthly goal progress and legend tier without leaking personal amounts', () => {
+  const now = Date.UTC(2026, 11, 14, 17, 0, 0); // 14 декабря 2026 UTC
+  const users = [
+    {
+      id: 10,
+      nick: 'RegularKeeper',
+      avatar: 1,
+      supporterUntil: now + 30 * 86400 * 1000,
+      supporterSince: now - 1000,
+      supporterTotalRub: 250,
+      supporterFrame: 'neon',
+    },
+    {
+      id: 20,
+      nick: 'SeniorPatron',
+      avatar: 2,
+      supporterUntil: now + 300 * 86400 * 1000,
+      supporterSince: now - 5000,
+      supporterTotalRub: 1000,
+      supporterFrame: 'sakura',
+    },
+  ];
+  const donationsDb = {
+    history: [
+      { operationId: 'op-old', amount: 900, at: Date.UTC(2026, 10, 20, 12, 0, 0) }, // ноябрь — не входит
+      { operationId: 'op-1', userId: 10, amount: 242.5, withdrawAmount: 250, at: now - 3600 * 1000 },
+      { operationId: 'op-2', userId: 20, amount: 1000, at: now - 1800 * 1000 },
+    ],
+  };
+
+  const summary = buildDonateSummary(users, donationsDb, { nowMs: now, monthlyGoalRub: 3000 });
+  assert.equal(summary.monthlyCollectedRub, 1250);
+  assert.equal(summary.monthlyGoalRub, 3000);
+  assert.equal(summary.monthlyPercent, 42);
+  assert.equal(summary.monthlyLabel, 'декабрь');
+  // Старшие меценаты (legend, >= 1000 ₽) всегда идут первыми, без сумм в рублях у ников
+  assert.equal(summary.supporters[0].nick, 'SeniorPatron');
+  assert.equal(summary.supporters[0].tier, 'legend');
+  assert.equal(summary.supporters[1].nick, 'RegularKeeper');
+  assert.equal(summary.supporters[1].tier, 'keeper');
+  assert.equal('supporterTotalRub' in summary.supporters[0], false);
+  assert.equal('amount' in summary.supporters[0], false);
+});

@@ -9,20 +9,23 @@ import java.net.NoRouteToHostException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLException
 
 /**
- * Автоматический failover шлюза: если основной домен anipulsetv.ru не резолвится или
- * недоступен (например, VPN режет .ru DNS или мобильный оператор в режиме белых списков
- * блокирует DIRECT-трафик), прозрачно переключает запросы на зарубежное зеркало.
+ * Автоматический быстрый failover шлюза: если основной домен anipulsetv.ru не резолвится,
+ * рвёт TLS или уходит в TCP blackhole под VPN (таймаут первичного коннекта 4 с),
+ * прозрачно переключает запросы на зарубежное зеркало anipulsetv.duckdns.org:8443.
  */
 class GatewayFailoverInterceptor(
     private val primaryHost: String = Api.PRIMARY_HOST,
     private val fallbackHost: String = Api.FALLBACK_HOST,
     private val fallbackPort: Int = Api.FALLBACK_PORT,
     private val fallbackTtlMs: Long = DEFAULT_FALLBACK_TTL_MS,
+    private val primaryConnectTimeoutMs: Int = DEFAULT_PRIMARY_CONNECT_TIMEOUT_MS,
     private val clockMs: () -> Long = System::currentTimeMillis,
+    private val onFallbackChanged: ((Boolean) -> Unit)? = null,
 ) : Interceptor {
 
     private val useFallbackUntilMs = AtomicLong(0L)
@@ -34,21 +37,36 @@ class GatewayFailoverInterceptor(
         }
 
         val now = clockMs()
-        if (now < useFallbackUntilMs.get()) {
+        val stickyUntil = useFallbackUntilMs.get()
+        if (now < stickyUntil) {
             return try {
                 chain.proceed(rewriteToFallback(original))
             } catch (e: IOException) {
                 if (!canRetryRequest(original, e)) throw e
-                useFallbackUntilMs.set(0L)
+                if (useFallbackUntilMs.compareAndSet(stickyUntil, 0L)) {
+                    onFallbackChanged?.invoke(false)
+                }
                 chain.proceed(original)
             }
         }
 
+        // Короткий connectTimeout только для первичной попытки к основному домену,
+        // чтобы при TCP-blackhole .ru под VPN переключение на зеркало занимало <= 4 с,
+        // а не 15–30 с. Read/write таймауты не урезаем.
+        val fastPrimaryChain = if (primaryConnectTimeoutMs > 0) {
+            chain.withConnectTimeout(primaryConnectTimeoutMs, TimeUnit.MILLISECONDS)
+        } else {
+            chain
+        }
+
         return try {
-            chain.proceed(original)
+            val resp = fastPrimaryChain.proceed(original)
+            onFallbackChanged?.invoke(false)
+            resp
         } catch (e: IOException) {
             if (!canRetryRequest(original, e)) throw e
             useFallbackUntilMs.set(clockMs() + fallbackTtlMs)
+            onFallbackChanged?.invoke(true)
             chain.proceed(rewriteToFallback(original))
         }
     }
@@ -71,15 +89,34 @@ class GatewayFailoverInterceptor(
         ) {
             return true
         }
-        if (error is SocketTimeoutException || error is SocketException) {
-            return request.method.equals("GET", ignoreCase = true) ||
-                request.method.equals("HEAD", ignoreCase = true) ||
-                request.method.equals("OPTIONS", ignoreCase = true)
+        if (error is SocketTimeoutException) {
+            // Если таймаут произошёл на этапе TCP-коннекта (до отправки тела запроса),
+            // безопасно переключить на зеркало даже для POST.
+            val msg = error.message.orEmpty()
+            if (msg.contains("connect", ignoreCase = true)) {
+                return true
+            }
+            return isIdempotentRequest(request)
+        }
+        if (error is SocketException) {
+            return isIdempotentRequest(request)
         }
         return false
     }
 
+    private fun isIdempotentRequest(request: Request): Boolean {
+        if (request.method.equals("GET", ignoreCase = true) ||
+            request.method.equals("HEAD", ignoreCase = true) ||
+            request.method.equals("OPTIONS", ignoreCase = true)
+        ) {
+            return true
+        }
+        val path = request.url.encodedPath
+        return path.endsWith("/alapi/sync") || path.endsWith("/alapi/analytics/heartbeat")
+    }
+
     companion object {
-        const val DEFAULT_FALLBACK_TTL_MS = 10L * 60L * 1000L
+        const val DEFAULT_FALLBACK_TTL_MS = 15L * 60L * 1000L
+        const val DEFAULT_PRIMARY_CONNECT_TIMEOUT_MS = 4_000
     }
 }

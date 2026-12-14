@@ -86,6 +86,7 @@ data class AuthResponse(
 data class SupporterInfoDto(
     val active: Boolean = false,
     val frame: String = "none",
+    val tier: String? = null,
     val until: Long? = null,
     val since: Long? = null,
     val hideName: Boolean = false,
@@ -118,6 +119,7 @@ data class PublicSupporterDto(
     val avatar: Int = 0,
     val avatarRev: Int = 0,
     val frame: String = "none",
+    val tier: String? = null,
     val since: Long? = null,
 )
 
@@ -127,6 +129,10 @@ data class DonateConfigResponse(
     val boostyUrl: String = "",
     val monthlySupporters: Int = 0,
     val showMonthlyCount: Boolean = false,
+    val monthlyCollectedRub: Int = 0,
+    val monthlyGoalRub: Int = 3000,
+    val monthlyPercent: Int = 0,
+    val monthlyLabel: String = "",
     val supporters: List<PublicSupporterDto> = emptyList(),
 )
 

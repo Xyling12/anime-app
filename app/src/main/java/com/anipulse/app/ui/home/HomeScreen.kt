@@ -79,6 +79,7 @@ fun HomeScreen(
     val adaptive = rememberAdaptiveLayout()
     val isTv = rememberIsTv()
     var donateDialogOpen by remember { mutableStateOf(false) }
+    var selectedSupporterNick by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(viewModel) { viewModel.refreshAchievement() }
 
     val homeContent: @Composable BoxScope.() -> Unit = {
@@ -267,6 +268,7 @@ fun HomeScreen(
                 HomeSupportersCard(
                     supporters = state.supporters,
                     isSupporter = state.meSupporter?.active == true,
+                    onSupporterClick = { nick -> selectedSupporterNick = nick },
                     onSupportClick = {
                         if (state.meSupporter?.active == true) onManageSupport() else donateDialogOpen = true
                     },
@@ -290,6 +292,14 @@ fun HomeScreen(
                 nick = state.meNick,
                 supporter = state.meSupporter,
                 onDismiss = { donateDialogOpen = false },
+            )
+        }
+        selectedSupporterNick?.let { nick ->
+            com.anipulse.app.ui.common.UserCardSheet(
+                nick = nick,
+                gateway = viewModel.gatewayApi,
+                token = viewModel.authToken,
+                onDismiss = { selectedSupporterNick = null },
             )
         }
     }
@@ -769,6 +779,7 @@ private fun RatingBadge(text: String, color: Color, modifier: Modifier = Modifie
 private fun HomeSupportersCard(
     supporters: List<com.anipulse.app.data.PublicSupporterDto>,
     isSupporter: Boolean,
+    onSupporterClick: (String) -> Unit,
     onSupportClick: () -> Unit,
 ) {
     Surface(
@@ -825,14 +836,18 @@ private fun HomeSupportersCard(
             ) {
                 items(uniqueSupporters, key = { it.userId }) { patron ->
                     val chipShape = CircleShape
+                    val isLegend = patron.tier == "legend"
                     Surface(
                         shape = chipShape,
-                        color = AniPulseTokens.ElevatedSurface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        color = if (isLegend) AniPulseTokens.RatingGold.copy(alpha = 0.08f) else AniPulseTokens.ElevatedSurface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isLegend) AniPulseTokens.RatingGold.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant,
+                        ),
                         modifier = Modifier
                             .tvFocusHighlight(chipShape, scaleFocused = 1.03f)
                             .clip(chipShape)
-                            .clickable(onClick = onSupportClick),
+                            .clickable { onSupporterClick(patron.nick) },
                     ) {
                         Row(
                             modifier = Modifier.padding(start = 5.dp, end = 11.dp, top = 4.dp, bottom = 4.dp),
@@ -847,6 +862,14 @@ private fun HomeSupportersCard(
                                 accountId = patron.userId,
                                 supporterFrame = patron.frame,
                             )
+                            if (isLegend) {
+                                Icon(
+                                    Icons.Filled.Star,
+                                    contentDescription = "Старший Хранитель",
+                                    tint = AniPulseTokens.RatingGold,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                            }
                             Text(
                                 text = patron.nick,
                                 style = MaterialTheme.typography.labelMedium,

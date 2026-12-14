@@ -144,6 +144,12 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    val gatewayApi: com.anipulse.app.data.GatewayApi
+        get() = gateway
+
+    val authToken: String?
+        get() = settings.authToken
+
     private val _state = MutableStateFlow(HomeState())
     val state: StateFlow<HomeState> = _state.asStateFlow()
 
@@ -156,7 +162,9 @@ class HomeViewModel @Inject constructor(
     private fun refresh(initial: Boolean) {
         viewModelScope.launch {
             _state.update { it.copy(isLoading = initial, isRefreshing = !initial) }
-            runCatching { syncRepository.syncAll() }
+            // Облачный синк не должен блокировать загрузку витрины и расписания
+            // (особенно при переключении на зеркало под VPN): Room-потоки обновятся реактивно.
+            launch { runCatching { syncRepository.syncAll() } }
             val ongoing = async { runCatching { repo.catalog(page = 1, order = "popularity", status = "ongoing") }.getOrDefault(emptyList()) }
             val popular = async { runCatching { repo.catalog(page = 1, order = "popularity") }.getOrDefault(emptyList()) }
             val ranked = async { runCatching { repo.catalog(page = 1, order = "ranked") }.getOrDefault(emptyList()) }
@@ -200,7 +208,11 @@ class HomeViewModel @Inject constructor(
     private suspend fun loadSummaries(upcoming: List<HomeAiring>) = kotlinx.coroutines.coroutineScope {
         val updates = async { runCatching { repo.anilibriaUpdates().take(3) }.getOrDefault(emptyList()) }
         val leaders = async { runCatching { gateway.leaderboard(period = "week").leaderboard.take(3) }.getOrDefault(emptyList()) }
-        val supporters = async { runCatching { gateway.donateConfig().supporters }.getOrDefault(emptyList()) }
+        val supporters = async {
+            runCatching { gateway.donateConfig() }.getOrNull()?.also {
+                com.anipulse.app.ui.common.DonateConfigCache.latest = it
+            }?.supporters.orEmpty()
+        }
         val recent = updates.await()
         val top = leaders.await()
         val patrons = supporters.await().distinctBy { it.userId }

@@ -95,11 +95,18 @@ fun UserCardSheet(
                 error != null -> Text(error!!, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 c == null -> Text("Загрузка…", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 else -> {
+                    val hasSupporterFrame = c.supporter?.active == true &&
+                        !c.supporter.frame.isNullOrBlank() &&
+                        c.supporter.frame != "none"
                     Box {
                         Box(
-                            Modifier
-                                .border(2.dp, AniPulseTokens.Violet, CircleShape)
-                                .padding(3.dp),
+                            if (hasSupporterFrame) {
+                                Modifier.padding(4.dp)
+                            } else {
+                                Modifier
+                                    .border(2.dp, AniPulseTokens.Violet, CircleShape)
+                                    .padding(3.dp)
+                            },
                         ) {
                             Avatar(
                                 c.avatar,

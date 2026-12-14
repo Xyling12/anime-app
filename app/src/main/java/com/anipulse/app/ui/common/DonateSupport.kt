@@ -1,5 +1,7 @@
 package com.anipulse.app.ui.common
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,12 +31,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -62,11 +68,20 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.anipulse.app.data.Api
+import com.anipulse.app.data.DonateConfigResponse
 import com.anipulse.app.data.SupporterInfoDto
+import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
+
+/** Кэш последней сводки /alapi/donate/config для отображения шкалы серверов и номера кошелька. */
+object DonateConfigCache {
+    @Volatile
+    var latest: DonateConfigResponse? = null
+}
 
 /** Ссылка на страницу поддержки на сайте и реквизит ЮMoney. */
 const val SUPPORT_PAGE_URL = "https://anipulsetv.ru/support"
@@ -114,7 +129,7 @@ fun buildYooMoneyQuickpayUrl(
     val safeSum = amountRub.coerceIn(10, 50_000)
     val safeType = if (paymentType.equals("PC", ignoreCase = true)) "PC" else "AC"
     return buildString {
-        append("https://anipulsetv.ru/alapi/donate/pay?sum=").append(safeSum)
+        append(Api.activeOrigin()).append("/alapi/donate/pay?sum=").append(safeSum)
         append("&type=").append(safeType)
         if (userId > 0L) append("&uid=").append(userId)
     }
@@ -123,7 +138,7 @@ fun buildYooMoneyQuickpayUrl(
 /** Короткая ссылка для QR-кода на Android TV (крупный QR v3, читается с дивана). */
 fun buildTvSupportQrUrl(amountRub: Int, userId: Long = 0L): String =
     buildString {
-        append(SUPPORT_PAGE_URL)
+        append(Api.activeOrigin()).append("/support")
         append("?sum=").append(amountRub)
         if (userId > 0L) append("&uid=").append(userId)
     }
@@ -137,7 +152,7 @@ fun openExternalUrl(context: Context, url: String) {
     }
 }
 
-/** Значок «Хранитель» рядом с ником в профиле, комментариях и рейтинге. */
+/** Значок «Хранитель» / «Старший Хранитель» рядом с ником в профиле, комментариях и рейтинге. */
 @Composable
 fun SupporterBadge(
     supporter: SupporterInfoDto?,
@@ -145,12 +160,14 @@ fun SupporterBadge(
     modifier: Modifier = Modifier,
 ) {
     if (supporter?.active != true) return
-    val tint = supporterFrameColor(supporter.frame) ?: Color(0xFFF59E0B)
+    val isLegend = supporter.tier == "legend"
+    val tint = if (isLegend) Color(0xFFFBBF24) else (supporterFrameColor(supporter.frame) ?: Color(0xFFF59E0B))
+    val label = if (isLegend) (if (compact) "Хранитель+" else "Старший Хранитель") else "Хранитель"
     Surface(
         modifier = modifier,
         shape = CircleShape,
-        color = tint.copy(alpha = 0.16f),
-        border = BorderStroke(1.dp, tint.copy(alpha = 0.5f)),
+        color = tint.copy(alpha = if (isLegend) 0.20f else 0.16f),
+        border = BorderStroke(1.dp, tint.copy(alpha = if (isLegend) 0.65f else 0.5f)),
     ) {
         Row(
             modifier = Modifier.padding(
@@ -161,13 +178,13 @@ fun SupporterBadge(
             horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             Icon(
-                imageVector = Icons.Filled.Favorite,
+                imageVector = if (isLegend) Icons.Filled.Star else Icons.Filled.Favorite,
                 contentDescription = null,
                 tint = tint,
                 modifier = Modifier.size(if (compact) 10.dp else 12.dp),
             )
             Text(
-                text = "Хранитель",
+                text = label,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = tint,
@@ -374,6 +391,9 @@ fun DonateSupportDialog(
     val canSaveFrame = isSupporter && onUpdateSupporter != null
     var amountInput by rememberSaveable { mutableStateOf("250") }
     var previewFrame by rememberSaveable { mutableStateOf(supporter?.frame ?: "kitsune") }
+    var directWalletExpanded by rememberSaveable { mutableStateOf(false) }
+    val donateConfig = remember { DonateConfigCache.latest }
+    val walletNumber = donateConfig?.yoomoneyReceiver?.ifBlank { YOOMONEY_RECEIVER } ?: YOOMONEY_RECEIVER
     val selectedFrame = if (canSaveFrame) supporter?.frame ?: "kitsune" else previewFrame
     val amount = amountInput.toIntOrNull()?.takeIf { it in 10..50_000 }
     val days = amount?.let(::supporterDaysForAmount) ?: 0
@@ -422,6 +442,10 @@ fun DonateSupportDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
+                    donateConfig?.takeIf { it.monthlyGoalRub > 0 }?.let { cfg ->
+                        ServerGoalProgressCard(cfg)
+                    }
+
                     val frames: @Composable () -> Unit = {
                         SupporterFramePicker(
                             avatarId = avatarId,
@@ -429,6 +453,7 @@ fun DonateSupportDialog(
                             userId = userId,
                             nick = nick,
                             selectedFrame = selectedFrame,
+                            supporterTier = supporter?.tier,
                             showBadge = isSupporter,
                             saveBusy = saveBusy,
                             focusRequester = frameFocus.takeIf { isTv && canSaveFrame },
@@ -536,6 +561,62 @@ fun DonateSupportDialog(
                         ) {
                             Text("Перевести из кошелька ЮMoney", textAlign = TextAlign.Center)
                         }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = if (directWalletExpanded) {
+                                        "Прямой перевод на кошелёк ЮMoney"
+                                    } else {
+                                        "Не открывается форма ЮMoney? Прямой перевод"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { directWalletExpanded = !directWalletExpanded },
+                                )
+                                if (directWalletExpanded) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = walletNumber,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        OutlinedButton(
+                                            onClick = {
+                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                cm?.setPrimaryClip(ClipData.newPlainText("ЮMoney AniPulse", walletNumber))
+                                                Toast.makeText(context, "Номер кошелька скопирован", Toast.LENGTH_SHORT).show()
+                                            },
+                                            shape = RoundedCornerShape(8.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        ) {
+                                            Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Spacer(Modifier.width(5.dp))
+                                            Text("Скопировать", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                    Text(
+                                        text = "Укажите ник ${nick ?: "в AniPulse"} в комментарии к переводу или напишите в @anipulsetv — статус «Хранитель» выдадим вручную.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     if (!canSaveFrame) frames()
@@ -572,6 +653,57 @@ fun DonateSupportDialog(
 }
 
 @Composable
+private fun ServerGoalProgressCard(cfg: DonateConfigResponse) {
+    val ruFmt = remember { NumberFormat.getIntegerInstance(Locale("ru", "RU")) }
+    val monthLabel = cfg.monthlyLabel.ifBlank { "месяц" }
+    val progress = (cfg.monthlyPercent.coerceIn(0, 100) / 100f).let {
+        if (cfg.monthlyCollectedRub > 0 && it < 0.04f) 0.04f else it
+    }
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Серверы ($monthLabel)",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "${ruFmt.format(cfg.monthlyCollectedRub)} из ${ruFmt.format(cfg.monthlyGoalRub)} ₽ · ${cfg.monthlyPercent}%",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(CircleShape),
+                color = DONATE_PINK,
+                trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+            )
+            Text(
+                text = "Основной сервер, зарубежное зеркало для VPN и резервные копии.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
 private fun SupportPaymentQr(amount: Int, userId: Long) {
     Column(
         modifier = Modifier.widthIn(max = 235.dp),
@@ -596,6 +728,7 @@ private fun SupporterFramePicker(
     userId: Long,
     nick: String?,
     selectedFrame: String,
+    supporterTier: String? = null,
     showBadge: Boolean,
     saveBusy: Boolean,
     focusRequester: FocusRequester?,
@@ -621,7 +754,7 @@ private fun SupporterFramePicker(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (showBadge) SupporterBadge(SupporterInfoDto(active = true, frame = selectedFrame))
+                    if (showBadge) SupporterBadge(SupporterInfoDto(active = true, frame = selectedFrame, tier = supporterTier))
                 }
             }
         }
