@@ -24,6 +24,10 @@ const {
   isSafeYooMoneyCheckoutUrl,
 } = require('./donate');
 const {
+  rewriteKodikForEdge,
+  rewriteAnilibriaForEdge,
+} = require('./hls-sign');
+const {
   ByteLruCache,
   assertSafeHttpsUrl,
   createSafeLookup,
@@ -408,8 +412,11 @@ async function handleKodikFind(id, res) {
       const parsed = JSON.parse(r.body.toString());
       return Buffer.from(JSON.stringify(parsed));
     });
+    const outBody = req && isTrustedEdgeProxy(req)
+      ? rewriteKodikForEdge(body, { relayOrigin: EDGE_RELAY_ORIGIN, secret: EDGE_PROXY_SECRET })
+      : body;
     res.writeHead(200, { 'Content-Type': 'application/json', ...(cacheHit ? { 'X-Cache': 'HIT' } : {}) });
-    res.end(body);
+    res.end(outBody);
   } catch (e) {
     console.error('kodik-find error:', e.message);
     res.writeHead(502); res.end('kodik-find error');
@@ -453,8 +460,11 @@ async function handleKodikDubs(id, res) {
       const merged = mergeKodikDubs(playerDubs, searchDubs);
       return Buffer.from(JSON.stringify(merged));
     });
+    const outBody = req && isTrustedEdgeProxy(req)
+      ? rewriteKodikForEdge(body, { relayOrigin: EDGE_RELAY_ORIGIN, secret: EDGE_PROXY_SECRET })
+      : body;
     res.writeHead(200, { 'Content-Type': 'application/json', ...(cacheHit ? { 'X-Cache': 'HIT' } : {}) });
-    res.end(body);
+    res.end(outBody);
   } catch (e) {
     console.error('kodik-dubs error:', e.message);
     res.writeHead(502); res.end('kodik-dubs error');
@@ -467,7 +477,7 @@ async function handleKodikDubs(id, res) {
 function isAllowedKodikHost(host) {
   return /^([a-z0-9-]+\.)*kodikplayer\.com$/i.test(host);
 }
-async function handleKodik(link, episode, res) {
+async function handleKodik(link, episode, res, req) {
   try {
     let pageUrl = link.startsWith('//') ? 'https:' + link : link;
     const parsedPage = assertSafeHttpsUrl(pageUrl);
@@ -520,8 +530,11 @@ async function handleKodik(link, episode, res) {
       await Promise.all(Object.keys(out).map(async (q) => { out[q] = await resolveBlockedFront(out[q], KODIK_PROXY); }));
       return Buffer.from(JSON.stringify(out));
     });
+    const outBody = req && isTrustedEdgeProxy(req)
+      ? rewriteKodikForEdge(body, { relayOrigin: EDGE_RELAY_ORIGIN, secret: EDGE_PROXY_SECRET })
+      : body;
     res.writeHead(200, { 'Content-Type': 'application/json', ...(cacheHit ? { 'X-Cache': 'HIT' } : {}) });
-    res.end(body);
+    res.end(outBody);
   } catch (e) {
     if (e && e.statusCode === 404) {
       return jsonRes(res, 404, { error: 'episode not found', lastEpisode: e.lastEpisode });
@@ -923,8 +936,9 @@ async function handleAnilibriaFind(req, res) {
     const cacheKey = `alfind:${idNum}`;
     const hit = anilibriaFindCache.get(cacheKey);
     if (hit && hit.exp > Date.now()) {
+      const outBody = isTrustedEdgeProxy(req) ? rewriteAnilibriaForEdge(hit.body) : hit.body;
       res.writeHead(200, { 'Content-Type': 'application/json', 'X-Cache': 'HIT' });
-      return res.end(hit.body);
+      return res.end(outBody);
     }
     let pending = anilibriaFindInflight.get(cacheKey);
     if (!pending) {
@@ -942,8 +956,9 @@ async function handleAnilibriaFind(req, res) {
       pending.then(() => anilibriaFindInflight.delete(cacheKey), () => anilibriaFindInflight.delete(cacheKey));
     }
     const body = await pending;
+    const outBody = isTrustedEdgeProxy(req) ? rewriteAnilibriaForEdge(body) : body;
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(body);
+    res.end(outBody);
   } catch (e) {
     console.error('anilibria-find error:', e.message);
     res.writeHead(502); res.end('anilibria-find error');
@@ -1078,6 +1093,7 @@ function recentHits(map, key, windowMs) {
 const EDGE_PROXY_SECRET = process.env.ANIPULSE_EDGE_SECRET || (() => {
   try { return fs.readFileSync(dataPath('edge-proxy-secret'), 'utf8').trim(); } catch (_) { return ''; }
 })();
+const EDGE_RELAY_ORIGIN = (process.env.ANIPULSE_EDGE_RELAY_ORIGIN || 'https://anipulsetv.duckdns.org:8443').replace(/\/+$/, '');
 function isTrustedEdgeProxy(req) {
   if (!EDGE_PROXY_SECRET) return false;
   const provided = String(req.headers['x-anipulse-edge-secret'] || '').trim();
@@ -4356,7 +4372,7 @@ async function route(req, res) {
     if (tooMany(proxyIpHits, 'kodik:' + clientIp(req), 40, 60_000)) {
       return jsonRes(res, 429, { error: 'rate limit' });
     }
-    return handleKodik(safeDecodeURIComponent(kodikM[1]), kodikM[2], res);
+    return handleKodik(safeDecodeURIComponent(kodikM[1]), kodikM[2], res, req);
   }
   if (req.url.startsWith('/alapi/anilibria-find')) {
     if (tooMany(proxyIpHits, 'al-find:' + clientIp(req), 60, 60_000)) {
@@ -4446,6 +4462,11 @@ async function route(req, res) {
   // повторные заходы в каталог больше не тянут картинки по сети вообще.
   // Кэш проверяем ДО строгого IP-лимита на апстрим, чтобы пользователи за общим IP VPN
   // не получали 429 на уже закэшированных ответах каталога и постеров.
+  const maybeEdgeRewrite = (buf) => (
+    alias === 'anilibria' && policy.kind === 'json' && isTrustedEdgeProxy(req)
+      ? rewriteAnilibriaForEdge(buf)
+      : buf
+  );
   const store = policy.kind === 'json' ? jsonCache : cache;
   const hit = store.get(target);
   if (hit) {
@@ -4454,7 +4475,7 @@ async function route(req, res) {
       return res.end(JSON.stringify({ error: 'too many proxy requests' }));
     }
     res.writeHead(hit.status, safeProxyHeaders(hit.ctype, { cacheHit: true }));
-    return res.end(hit.body);
+    return res.end(maybeEdgeRewrite(hit.body));
   }
   const proxyLimit = isDirectLoopback ? 1200 : 300;
   if (tooMany(proxyIpHits, `proxy:${clientIp(req)}`, proxyLimit, 60_000)) {
@@ -4530,7 +4551,7 @@ async function route(req, res) {
   const stale = store.getStale(target);
   if (stale) {
     res.writeHead(200, { ...safeProxyHeaders(stale.ctype), 'X-Cache': 'STALE' });
-    res.end(stale.body);
+    res.end(maybeEdgeRewrite(stale.body));
     load().catch((e) => console.error('proxy refresh error:', alias, e.message));
     return;
   }
@@ -4545,10 +4566,10 @@ async function route(req, res) {
     }
     if (result.noStore) {
       res.writeHead(200, { 'Content-Type': result.ctype, 'Cache-Control': 'no-store' });
-      return res.end(result.body);
+      return res.end(maybeEdgeRewrite(result.body));
     }
     res.writeHead(200, safeProxyHeaders(result.ctype));
-    return res.end(result.body);
+    return res.end(maybeEdgeRewrite(result.body));
   } catch (e) {
     console.error('proxy error:', alias, e.message);
     res.writeHead(502);
