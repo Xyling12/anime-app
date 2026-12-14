@@ -1,0 +1,13 @@
+[Unit]
+Description=AniPulse API Gateway
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/node /opt/anipulse/gateway.js
+Restart=always
+RestartSec=3
+User=anipulse
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

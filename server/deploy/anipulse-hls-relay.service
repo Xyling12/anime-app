@@ -1,0 +1,22 @@
+[Unit]
+Description=AniPulse Signed HLS Streaming Relay
+After=network.target
+
+[Service]
+Type=simple
+User=anipulse
+Group=anipulse
+ExecStart=/usr/bin/node /opt/anipulse-relay/hls-relay.js
+Restart=always
+RestartSec=2
+MemoryMax=128M
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=full
+ProtectHome=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

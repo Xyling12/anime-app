@@ -2,13 +2,14 @@
 name: anipulse-qa-devices
 description: >-
   Use this skill when building or testing AniPulse on Windows, running local
-  web preview, testing Android phone/tablet layouts in BlueStacks, or deploying
-  and verifying Android TV builds over ADB / Wi-Fi debugging on physical TV devices.
+  web preview, testing VPN/mirror failover, testing Android phone/tablet layouts
+  in BlueStacks, or deploying and verifying Android TV builds over ADB / Wi-Fi
+  debugging on physical TV devices.
 ---
 
 # AniPulse Windows Build, Emulator & Android TV QA Runbook
 
-## 1. Windows Memory & Process Lifecycle Rules
+## 1. Windows Memory, PowerShell & SSH Lifecycle Rules
 
 1. **Sequential Builds Only**: Never run Kotlin/R8 Gradle tasks (`gradlew.bat`) in parallel with `next build` or while memory-starved — Windows commit limit exhaustion causes Win32 error `1455` (`ERROR_COMMITMENT_LIMIT`).
    - Check available commit memory first:
@@ -18,18 +19,22 @@ description: >-
 2. **Daemon Lifecycle in `run_command`**:
    - Non-daemon `run_command` calls kill spawned child processes when the command exits.
    - Always launch long-lived processes (`npm run dev`, BlueStacks `HD-Player.exe --instance Pie64`, `adb nodaemon server`) with `IsDaemon: true`, and terminate them cleanly via `manage_task` (`kill`) when QA finishes.
-3. **PowerShell 5.1 Rules**:
-   - Do not use `&&` or `||`; chain with `;` and check `$LASTEXITCODE`.
+3. **PowerShell 5.1 & SSH CRLF Rules**:
+   - Do not use `&&` or `||` in PowerShell; chain with `;` and check `$LASTEXITCODE`.
+   - Never pipe multiline PowerShell strings or Python `subprocess.run(..., text=True)` into `ssh ... "bash -s"` — Windows `\r\n` injects `\r` into Linux commands (`Unit caddy\x0d.service not found`, `curl: (3) URL rejected`). Always pass `input=script.replace("\r\n", "\n").encode("utf-8")` in binary mode.
    - Never redirect binary output with `>` (`adb exec-out screencap -p > out.png` corrupts PNG headers via UTF-16LE). Capture screenshots via `adb shell screencap -p /sdcard/sc.png; adb pull /sdcard/sc.png <dest>; adb shell rm /sdcard/sc.png`.
 
-## 2. Web Local Preview QA (`anipulse-web`)
+## 2. Web Local Preview & Mirror QA (`anipulse-web`)
 
 1. Start dev server as daemon in `e:\project\project\anipulse-web`: `npm run dev` (`http://localhost:3000`).
-   - Browser calls route via same-origin `/alapi/:path*` (`browserGateway()`), and `public/sw.js` (`anipulse-cache-v6`) bypasses `localhost`.
+   - Browser calls route via same-origin `/alapi/:path*` (`browserGateway()`), and `public/sw.js` bypasses `localhost`.
 2. Delegate UI inspection to the `browser` subagent (`Model: "flash"`) across:
-   - Desktop Dark & Light (`1280x860` — verify `.cinema-sidebar` fits without clipping bottom `"Профиль / Войти"`, `.watch-player.has-comments` toolbar fits without clipping `"Настройки"` / `"?"`).
-   - Mobile (`390x844` — verify `.cinema-mobile-nav` blur/opacity and zero horizontal overflow).
-   - Zero console errors, zero hydration mismatches, zero Next.js `Image fill` position warnings.
+   - Desktop Dark & Light (`1280x860` — verify `.cinema-sidebar` fits without clipping bottom `"Профиль / Войти"`, `.watch-player.has-comments` toolbar fits without clipping `"Настройки"` / `"?"`, `HomeHero` carousel arrows/dots/auto-advance work).
+   - Mobile (`390x844` — verify `.cinema-mobile-nav` blur/opacity, touch swipe on `HomeHero`, and zero horizontal overflow).
+   - Zero console errors, zero hydration mismatches, zero hardcoded `anipulsetv.ru/alapi` client requests.
+3. **Production & VPN Mirror Check**:
+   - Direct RU (`https://anipulsetv.ru`): run `npm run check:site` -> must pass with `0 errors`; video streams point directly to RU CDNs (`cache-rfn*.libria.fun` / `*.solodcdn.com`).
+   - NL Mirror (`https://anipulsetv.duckdns.org:8443`): verify `/alapi/app-version` returns `200`, AniLiberty streams rewrite to `cache.libria.fun` (Cloudflare US), and Kodik streams rewrite to signed `https://anipulsetv.duckdns.org:8443/hls/<exp>/<sig>/...` (`200` on valid signature, `403` on tampered signature).
 
 ## 3. BlueStacks Emulator QA (Tablet & Smartphone)
 
@@ -53,5 +58,5 @@ description: >-
    - Discover ports via `adb mdns services` (`_adb-tls-pairing._tcp` for `adb pair <ip>:<port> <code>`, `_adb-tls-connect._tcp` for automatic/manual connect).
 3. **D-Pad & TV Checklist**:
    - Navigate exclusively via `adb shell input keyevent` (`KEYCODE_DPAD_UP/DOWN/LEFT/RIGHT`, `KEYCODE_DPAD_CENTER`, `KEYCODE_BACK`).
-   - Verify visible `tvFocusHighlight` border on rails, filter chips, episode cards, and player OSD buttons (`SkipNext`, dubs, quality, speed).
+   - Verify visible `tvFocusHighlight` border on rails, filter chips, episode cards, offline download dialog (`EpisodeDownloadsDialog.kt`), QR donation sheet, and player OSD buttons (`SkipNext`, dubs, quality, speed, Anime4K).
    - Check `adb -s <tv-serial> logcat -d AndroidRuntime:E *:S` -> must have `0` crashes.

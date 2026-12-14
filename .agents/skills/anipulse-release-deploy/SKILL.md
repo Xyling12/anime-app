@@ -2,9 +2,9 @@
 name: anipulse-release-deploy
 description: >-
   Use this skill when bumping AniPulse versions, building signed Direct or
-  RuStore release APKs, deploying server/gateway.js, Caddyfile, anipulse-web, or
-  AnimuPuls_TG to production, checking deploy drift, or drafting No-Slop release
-  updates for 4PDA, Telegram, RuStore, and Yandex TV.
+  RuStore release APKs, deploying server modules, Caddyfile, NL edge mirror/HLS
+  relay, anipulse-web, or AnimuPuls_TG to production, checking deploy drift, or
+  drafting No-Slop release updates for 4PDA, Telegram, RuStore, and Yandex TV.
 ---
 
 # AniPulse Release, Deployment & Communications Runbook
@@ -50,22 +50,30 @@ Set-Location e:\project\project\anime-app
 
 Outputs:
 - Site / OTA / 4PDA / Android TV APK: `app\build\outputs\apk\direct\release\AniPulse-<ver>-direct-release.apk`
-- RuStore APK (no OTA): `app\build\outputs\apk\rustore\release\AniPulse-<ver>-rustore-release.apk`
+- RuStore & Yandex TV APK (no OTA): `app\build\outputs\apk\rustore\release\AniPulse-<ver>-rustore-release.apk`
   - Auth dry-run check: `python scripts\rustore_publish.py --check-auth`
   - Never pass `--submit` without explicit user confirmation.
 
-## 3. Production Deployment & Post-Deploy Checks
+## 3. Production Deployment & Post-Deploy Checks (`server/deploy/DEPLOY.md`)
 
-Never edit files directly on the production server — commit to Git first, then roll out from Git (`server/deploy/DEPLOY.md`):
-1. **API Gateway (`anime-app/server/gateway.js`)**:
-   - Server runs Node 20+ behind Caddy on `127.0.0.1:8090` (`systemd` unit `anipulse-gateway`).
-   - Always backup `/opt/anipulse/gateway.js`, validate syntax on a `.js`-suffixed temp copy (`node --check /tmp/gateway-check.js`), restart `anipulse-gateway`, verify HTTP `200` on `/alapi/shikimori/api/genres`, and run `./server/deploy/check-deploy-drift.sh`.
-2. **Web (`anipulse-web`)**:
-   - Pushing runtime changes on `master` to `origin` runs GitHub Actions `Build and Push Docker Image` (`pnpm run check` + BuildKit GHA cache -> GHCR; pure markdown/skill commits are skipped via `paths-ignore`) and triggers `Deploy to production` (`/usr/local/sbin/app-deploy` + `scripts/check-site.mjs` + `scripts/ping-indexnow.mjs`).
-   - Manual live verification anytime: `npm run check:site` in `e:\project\project\anipulse-web`.
-3. **Community & Shorts Bot (`AnimuPuls_TG`)**:
-   - On the dedicated bot VPS, `/opt/anipulse/AnimuPuls_TG` is a plain directory owned by `anipulse:anipulse` (venv at `/opt/anipulse/AnimuPuls_TG/venv`, secrets at `/etc/anipulse/secrets/` `0600`).
-   - Roll out committed changes via `scp` -> `chown anipulse:anipulse` -> `/opt/anipulse/AnimuPuls_TG/venv/bin/python -m py_compile ...` -> `systemctl restart anipulse-bot.service` (verify `anipulse-shorts.timer`, `anipulse-moment.timer`, `anipulse-vk-post.timer` remain active; never print secrets or server IPs).
+Never edit files directly on production servers — commit to Git first, roll out from Git, and verify `0` drift across all 24 tracked files on both servers (never print secrets or infrastructure IPs):
+
+1. **Moscow API Gateway & Daily Backups (`anipulsetv.ru`, `127.0.0.1:8090`, `MemoryMax=512M`)**:
+   - Modules in `/opt/anipulse/`: `gateway.js`, `proxy-security.js`, `analytics-store.js`, `anilibria-match.js`, `backup.js`, `bug-report-store.js`, `donate.js`, `hls-sign.js`, `kodik-check.js`, `kodik-decode.js`, `kodik-dubs.js`, `kodik-redirect.js`, `upstream-throttle.js`, and `app-version.json` (plus `AniPulse-vX.Y.Z.apk` for `/alapi/apk`).
+   - Stage `.js` files with `.js` suffix (`node --check` fails with `ERR_UNKNOWN_FILE_EXTENSION` on `.js.new`), backup `gateway.js`, `install -o anipulse -g anipulse -m 0644`, restart `anipulse-gateway`, and confirm `anipulse-gateway`, `anipulse-backup.timer` (`03:40 UTC`, `/opt/anipulse/backups`), and `caddy` are `active`.
+   - When deploying Moscow `Caddyfile`, substitute `<SERVER_IP_DASHED>.sslip.io` with the live host's sslip domain before `caddy validate` and verify co-hosted sites remain up.
+2. **NL Edge Mirror & Signed HLS/Telegram Relay (`anipulsetv.duckdns.org:8443`)**:
+   - **CRITICAL SAFETY RULE**: Port `:443` on NL VPS belongs to `xray`. **NEVER stop/modify `xray` or change Caddy from `https_port 8443` to `443`.**
+   - `anipulse-hls-relay.service` (`127.0.0.1:8095`, `MemoryMax=128M`) runs `/opt/anipulse-relay/{hls-relay.js,hls-sign.js,proxy-security.js}` for HMAC-signed `/hls/*` Kodik streaming and `X-Anipulse-Edge-Secret`-authenticated `/internal/tg-notify` owner alerts.
+   - Caddy imports `/etc/caddy/anipulse-edge-secret.caddy` (`0600`) and runs without `--environ` so secrets never leak to `journalctl`.
+3. **Web (`anipulse-web`)**:
+   - Pushing runtime changes on `master` triggers GitHub Actions `Build and Push Docker Image` -> `Deploy to production` (`check-site.mjs` + `ping-indexnow.mjs`); pure docs/`.agents/**` commits skip Docker builds via `paths-ignore`.
+   - Manual live check: `npm run check:site` in `e:\project\project\anipulse-web`.
+4. **Community & Shorts Bot (`AnimuPuls_TG` on NL VPS)**:
+   - `/opt/anipulse/AnimuPuls_TG` (`anipulse:anipulse`, venv `/opt/anipulse/AnimuPuls_TG/venv`, secrets `/etc/anipulse/secrets/` `0600`).
+   - Roll out via `scp` -> `install -o anipulse -g anipulse` -> `py_compile` -> `systemctl restart anipulse-bot.service`, verifying `xray`, `caddy`, `anipulse-hls-relay`, `anipulse-bot`, and all 4 `anipulse-*.timer` units remain `active`.
+5. **Mandatory Drift Verification**:
+   - Run `check-deploy-drift.sh` against both Moscow (`HOST=anipulsetv.ru`) and NL (`NL_HOST=<NL_HOST>`) — must report `Проверено: 24, расхождений: 0`.
 
 ## 4. Release Distribution & Communications (Strict No-Slop)
 
@@ -77,11 +85,10 @@ Active release channels — always show draft/preview first and **NEVER publish/
    - Move the previous release APK into `Спойлер (Прошлые версии)`.
    - **Attachment hygiene**: ALWAYS delete unreferenced old screenshots from the attachment list before saving, otherwise 4PDA renders a stray «Прикреплённые изображения» block at the bottom of post `#1`.
 2. **Telegram Community (`@anipulsetv`, topic `⚡ Обновление`)**:
-   - **Closed topic trap**: Topic `⚡ Обновление` is kept closed (`REOPEN TOPIC`) so only admins post. Click `REOPEN TOPIC` BEFORE sending, and click `Close Topic` (`⋮` menu) AFTER both messages finish uploading.
-   - **Order & format**: Telegram cannot mix photos and `.apk` in one album. Always send (1) a 4-photo mixed album (Smartphone + Web + Android TV) with caption strictly `<= 1024` chars, followed immediately by (2) `AniPulse-X.Y.Z-direct-release.apk` as a Document (`File`).
-   - **Contenteditable trap**: Before pasting/typing caption into Telegram Web `.input-message-input`, always clear with `Control+a` + `Backspace` and assert `innerText.trim().length === 0`, then insert ONCE and assert `length <= 1020` before clicking Send/Save (never double-paste!).
-   - **Uploads staging**: `browser_sandbox/uploads/` is wiped at the end of every browser subagent turn — always re-copy all files before resuming a browser subagent that uploads files, and never run two uploading browser subagents concurrently.
-3. **RuStore & Rating Reset**:
-   - Check if a previous build is still in moderation before submitting. Use `AniPulse-X.Y.Z-rustore-release.apk` (`ENABLE_OTA = false`) via `scripts/rustore_publish.py`.
+   - **Closed topic trap**: Topic `⚡ Обновление` is kept closed (`REOPEN TOPIC`) so only admins post. Click `REOPEN TOPIC` BEFORE sending, and click `Close Topic` (`⋮` menu) AFTER all release messages finish uploading.
+   - **Order & format**: Telegram cannot mix photos and `.apk` in one album. Send (1) a 4-photo mixed album (or release announcement caption strictly `<= 1024` chars) and (2) `AniPulse-X.Y.Z-direct-release.apk` as a Document (`File`).
+   - **Contenteditable & cross-domain upload traps**: Clear `.input-message-input` with `Control+a` + `Backspace` and assert `innerText.trim().length === 0` before inserting text ONCE (`<= 1020` chars). Remember `browser_sandbox/uploads/` is wiped on cross-domain navigation and at the end of every browser subagent turn — always stage files immediately before a single-domain upload turn.
+3. **RuStore (`scripts/rustore_publish.py`)**:
+   - Check version statuses first: RuStore blocks creating a new draft while a previous `versionId` is still in `MODERATION`. Once clear, upload `AniPulse-X.Y.Z-rustore-release.apk` (`ENABLE_OTA = false`).
 4. **Яндекс ТВ / YaOS (`https://dialogs.yandex.ru/developer/tv-apps`)**:
-   - Store-compliant Android TV APK (`rustoreRelease`, no self-update OTA), Leanback banner & 1920×1080 TV screenshots.
+   - Upload store-compliant `AniPulse-X.Y.Z-rustore-release.apk` (`minSdk = 26`, no self-update OTA), Leanback banner & `1920×1080` TV screenshots.

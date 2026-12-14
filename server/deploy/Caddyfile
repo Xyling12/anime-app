@@ -192,9 +192,11 @@ www.xn--c1acbe2apap.com {
 
 xn--c1acbe2apap.com {
 	import security_headers
+	encode zstd gzip
 	header {
 		X-Frame-Options "SAMEORIGIN"
 	}
+	import block_sensitive
 	reverse_proxy 127.0.0.1:8101
 }
 
@@ -207,14 +209,7 @@ www.xn----ftbdbf8asar.online {
 
 xn----ftbdbf8asar.online {
 	import security_headers
-	header {
-		# X-Frame-Options ставит само приложение (next.config.ts), второй заголовок не нужен.
-		# Форма заказа грузит API Яндекс Карт (подсказки адресов, карта маршрута),
-		# Метрика ходит на mc.yandex.com и по wss, Вебвизор на mc.webvisor.*,
-		# город по IP определяют get.geojs.io и ipapi.co, калькулятор считает
-		# маршрут через router.project-osrm.org, вход в админку через виджет Telegram.
-		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://mc.yandex.ru https://mc.yandex.com https://yastatic.net https://api-maps.yandex.ru https://*.api-maps.yandex.ru https://suggest-maps.yandex.ru https://*.maps.yandex.net https://yandex.ru https://telegram.org; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self' https://mc.yandex.ru https://mc.yandex.com wss://mc.yandex.ru wss://mc.yandex.com https://mc.webvisor.org https://mc.webvisor.com https://api-maps.yandex.ru https://*.api-maps.yandex.ru https://suggest-maps.yandex.ru https://*.maps.yandex.net https://yandex.ru https://get.geojs.io https://ipapi.co https://router.project-osrm.org; frame-src blob: https://mc.yandex.ru https://mc.yandex.com https://mc.webvisor.org https://mc.webvisor.com https://oauth.telegram.org; child-src blob: https://mc.yandex.ru https://mc.yandex.com; worker-src 'self' blob:; frame-ancestors 'self' https://metrika.yandex.ru https://metrica.yandex.com https://webvisor.com https://*.webvisor.com; base-uri 'self'; form-action 'self'; object-src 'none'"
-	}
+	encode zstd gzip
 	import block_sensitive
 	reverse_proxy 127.0.0.1:8102
 }
@@ -229,7 +224,6 @@ www.maclencat.ru {
 maclencat.ru {
 	import security_headers
 	header {
-		X-Frame-Options "SAMEORIGIN"
 		Content-Security-Policy "default-src 'self'; frame-src 'self' https://vk.com https://*.vk.com https://mc.yandex.ru https://mc.yandex.com https://mc.yandex.by https://mc.yandex.kz blob:; script-src 'self' 'unsafe-inline' https://mc.yandex.ru https://mc.yandex.com https://mc.yandex.by https://mc.yandex.kz https://yastatic.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self' https://mc.yandex.ru https://mc.yandex.com https://mc.yandex.by https://mc.yandex.kz wss://mc.yandex.ru wss://mc.yandex.com; frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'"
 	}
 	reverse_proxy 127.0.0.1:8103
@@ -240,6 +234,7 @@ maclencat.ru {
 # ------------------------------------------------------------------------------
 app.xn--c1acbe2apap.com {
 	import security_headers
+	import block_sensitive
 	header {
 		X-Frame-Options "ALLOWALL"
 	}
@@ -274,7 +269,7 @@ app.xn--c1acbe2apap.com {
 # ------------------------------------------------------------------------------
 # 8. Орбис, юридическое бюро (орбис18.рф)
 # ------------------------------------------------------------------------------
-www.xn--18-9kc2a2amj.xn--p1ai {
+http://www.xn--18-9kc2a2amj.xn--p1ai, https://www.xn--18-9kc2a2amj.xn--p1ai {
 	redir https://xn--18-9kc2a2amj.xn--p1ai{uri} permanent
 }
 
@@ -301,12 +296,27 @@ xn--18-9kc2a2amj.xn--p1ai {
 	@orbis_removed path /uslugi/trudovye-spory /uslugi/trudovye-spory/*
 	redir @orbis_removed / permanent
 
+	# Возврат OAuth VK ID (tools/vk/vkid_login.py): без JS и Метрики, чтобы code/device_id не утекали в аналитику
+	@orbis_vkid path /vkid
+	handle @orbis_vkid {
+		header {
+			Content-Type "text/plain; charset=utf-8"
+			Cache-Control "no-store"
+			Referrer-Policy "no-referrer"
+			X-Robots-Tag "noindex, nofollow"
+		}
+		respond "VK ID: скопируйте адрес целиком из адресной строки и вставьте в tools/vk/vkid_login.py" 200
+	}
+
 	# Один адрес на страницу: /uslugi/x/index.html → /uslugi/x/
 	@orbis_index path_regexp index ^(.*/)index\.html$
 	redir @orbis_index {re.index.1} permanent
 
 	@orbis_static path *.css *.js *.webp *.png *.jpg *.svg *.woff2
 	header @orbis_static Cache-Control "public, max-age=31536000, immutable"
+
+	@orbis_docs path / /uslugi/* *.html *.xml *.txt *.webmanifest
+	header @orbis_docs Cache-Control "no-cache"
 
 	# Заявки с формы: единственный PHP-файл, остальной PHP не исполняется
 	@orbis_lead path /api/lead.php
@@ -327,21 +337,42 @@ xn--18-9kc2a2amj.xn--p1ai {
 	}
 }
 
-# Devstudio: isolated static site
-import /etc/caddy/devstudioim.caddy
-
 # ------------------------------------------------------------------------------
 # 9. Такси Мост (mosttaxi.ru)
 # ------------------------------------------------------------------------------
 www.mosttaxi.ru {
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+		-Server
+	}
 	redir https://mosttaxi.ru{uri} permanent
 }
 
 mosttaxi.ru {
 	import block_sensitive
+	encode zstd gzip
 	header {
+		X-Frame-Options "SAMEORIGIN"
 		-Server
+		-Via
 		-X-Powered-By
 	}
-	reverse_proxy 127.0.0.1:8104
+
+	handle /api/order {
+		request_body {
+			max_size 16KB
+		}
+		reverse_proxy 127.0.0.1:8104 {
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	handle {
+		request_body {
+			max_size 1MB
+		}
+		reverse_proxy 127.0.0.1:8104 {
+			header_up X-Real-IP {remote_host}
+		}
+	}
 }

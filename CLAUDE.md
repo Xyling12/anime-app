@@ -47,9 +47,19 @@ keytool -list -v -keystore <keystore> -alias <alias> | grep SHA256
 При смене ключа подписи значение обязано обновиться, иначе приложение перестанет
 запускаться у всех.
 
-## Проверки перед релизом
+## Проверки перед релизом и инфраструктура
 
-У приложения два продуктовых варианта (`flavor`): `direct` (прямая установка с сайта с OTA-обновлением) и `rustore` (сборка для RuStore без OTA).
+Перед началом цикла исправлений или повышением `versionCode` обязательно проверить прод-сводку крашей и жалоб пользователей:
+
+```bash
+ssh root@anipulsetv.ru "node /opt/anipulse/bug-report-store.js --days 30"
+```
+
+Боевая инфраструктура состоит из двух серверов (подробнее — [`docs/ECOSYSTEM_AND_ROADMAP.md`](docs/ECOSYSTEM_AND_ROADMAP.md) и [`server/deploy/DEPLOY.md`](server/deploy/DEPLOY.md)):
+1. **Основной VPS (`anipulsetv.ru`)**: контейнер сайта (`:8091`), шлюз `anipulse-gateway` (`:8090`, `MemoryMax=512M`), ежедневные бэкапы `anipulse-backup.timer` и Caddy (`:80`/`:443`).
+2. **NL Edge-зеркало и бот-VPS (`anipulsetv.duckdns.org:8443`)**: Caddy (`:80`/`:8443`), потоковый HLS/Telegram-ретранслятор `anipulse-hls-relay` (`:8095`) и `AnimuPuls_TG`. **Порт `:443` на NL VPS занят `xray` — никогда не останавливать `xray` и не переводить Caddy с `:8443` на `:443`.** Сверять прод с git через `server/deploy/check-deploy-drift.sh`.
+
+У приложения два продуктовых варианта (`flavor`): `direct` (прямая установка с сайта с OTA-обновлением) и `rustore` (сборка для RuStore и Яндекс ТВ без OTA).
 
 ```bash
 ./gradlew testDirectDebugUnitTest lintDirectDebug assembleDirectRelease assembleRustoreRelease

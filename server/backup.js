@@ -1,4 +1,4 @@
-﻿"use strict";
+"use strict";
 
 const crypto = require("node:crypto");
 const fs = require("node:fs");
@@ -19,6 +19,7 @@ const EXCLUDED_FILES = new Set([
   "bugreport.json",
   "oauth-state.json",
   "revoked-tokens.json",
+  "tg-notify.json",
 ]);
 
 function ensureDir(dir) {

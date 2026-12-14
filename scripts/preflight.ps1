@@ -97,7 +97,7 @@ foreach ($entry in @(
   } else {
     $lfTargets = @($hookFile)
     if ($n -eq "anime-app") {
-      $lfTargets += @(Get-ChildItem -Path (Join-Path $p "server\deploy") -Include "*.sh","*.conf" -Recurse -File -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+      $lfTargets += @(Get-ChildItem -Path (Join-Path $p "server\deploy") -Include "*.sh","*.conf","*.service","*.timer","*.local","*Caddyfile*" -Recurse -File -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
     } elseif ($n -eq "AnimuPuls_TG") {
       $lfTargets += @(Get-ChildItem -Path (Join-Path $p "deploy") -Include "*.sh","*.service","*.timer" -Recurse -File -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
     }

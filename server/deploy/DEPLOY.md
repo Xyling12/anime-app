@@ -1,122 +1,155 @@
-# Выкладка на прод (<SERVER_IP>)
+# Выкладка на боевую инфраструктуру AniPulse
 
-Процедуры установлены опытным путём 29.08.2026 и проверены живыми выкладками.
-До этого они нигде не были записаны — и именно поэтому дважды обнаруживалось,
-что на сервере работает не то, что лежит в git (см. «Расхождения» ниже).
+Инфраструктура состоит из двух серверов:
+1. **Основной VPS (`anipulsetv.ru`, Москва)**: веб-контейнер `anipulse-web-web-1` (`127.0.0.1:8091`), API-шлюз `anipulse-gateway` (`127.0.0.1:8090`, `MemoryMax=512M`), таймер ежедневных снимков данных `anipulse-backup.timer` и Caddy (`:80` / `:443`).
+2. **Edge-зеркало и бот-сервер (`anipulsetv.duckdns.org:8443`, Нидерланды)**: Caddy на `:80`/`:8443` (**порт `:443` занят `xray` — никогда не трогать `xray` и не менять `https_port 8443`!**), подписанный потоковый HLS/Telegram-ретранслятор `anipulse-hls-relay` (`127.0.0.1:8095`, `MemoryMax=128M`) и контур сообщества `AnimuPuls_TG` (`anipulse-bot.service` + таймеры Shorts/моментов/VK).
 
-> **Правило:** правки вносятся в репозиторий и выкладываются из него.
-> Обратный порядок — правка на сервере с намерением «потом закоммитить» —
-> и есть источник расхождений: коммит не случается, а следующая выкладка
-> затирает живой код старым.
+> **Главное правило:** все изменения сначала фиксируются и тестируются в git, затем выкладываются из git и проверяются через [`check-deploy-drift.sh`](check-deploy-drift.sh). Никаких ручных правок «наживую» на сервере и никакого вывода секретов или IP-адресов в логи и чат.
 
 ---
 
-## 1. Сайт anipulsetv.ru
+## 1. Сайт `anipulsetv.ru` (Docker + GitHub Actions)
 
-Не systemd-юнит, а docker-контейнер `anipulse-web-web-1` (порт `127.0.0.1:8091`).
-Собирается из **отдельного репозитория [anipulse-web](https://github.com/Xyling12/anipulse-web)**,
-ветка `master`. Каталог `web/app` в этом репозитории к боевому сайту отношения
-не имеет (см. `web/app/README.md`).
+Репозиторий [`anipulse-web`](https://github.com/Xyling12/anipulse-web), ветка `master`.
+Штатная выкладка автоматизирована: `git push origin master` запускает `Build and Push Docker Image` (проверка `pnpm run check` + сборка образа в GHCR с BuildKit-кэшем), после чего автоматически выполняется `Deploy to production` (`/usr/local/sbin/app-deploy` + `check-site.mjs` + `ping-indexnow.mjs`). Коммиты только в документацию и `.agents/**` пропускаются через `paths-ignore`.
+
+Пост-деплой самопроверка в любой момент:
+
+```powershell
+Set-Location e:\project\project\anipulse-web
+npm run check:site
+```
+
+Ручной деплой или откат из архива (резервный сценарий):
 
 ```bash
-# 1. Архив из смердженного master (git archive не тянет node_modules и .next)
 cd /path/to/anipulse-web
-git fetch origin
 git archive --format=tar.gz -o /tmp/anipulse-web-src.tar.gz origin/master
-scp /tmp/anipulse-web-src.tar.gz root@<SERVER_IP>:/tmp/
+scp /tmp/anipulse-web-src.tar.gz root@anipulsetv.ru:/tmp/
 
-# 2. Развернуть в новый каталог и переключить (старое НЕ удаляется)
-ssh root@<SERVER_IP> 'set -eu; cd /opt/migrated/anipulse-web
+ssh root@anipulsetv.ru 'set -eu; cd /opt/migrated/anipulse-web
   TS=$(date +%Y%m%dT%H%M%SZ)
   install -d -m 0755 "app.stage.$TS"
   tar -xzf /tmp/anipulse-web-src.tar.gz -C "app.stage.$TS" --no-same-owner --no-same-permissions
   install -m 0644 "app.stage.$TS/migration/deploy/anipulse-web.Dockerfile" "app.stage.$TS/Dockerfile"
   test -s "app.stage.$TS/pnpm-lock.yaml"
   mv app "app.prev.$TS"; mv "app.stage.$TS" app
-  echo "бэкап: app.prev.$TS"'
-
-# 3. Сборка и запуск
-ssh root@<SERVER_IP> 'cd /opt/migrated/anipulse-web && docker compose build web && docker compose up -d web'
+  docker compose build web && docker compose up -d web'
 ```
 
-Откат:
-
-```bash
-ssh root@<SERVER_IP> 'cd /opt/migrated/anipulse-web
-  P=$(ls -td app.prev.* | head -1); mv app app.failed.$(date +%s); mv "$P" app
-  docker compose up -d --build web'
-```
-
-> **Не заворачивайте вывод сборки в `| tail`.** Код возврата конвейера берётся от
-> последней команды, и упавшая сборка выглядит успешной. Ловилось на практике:
-> Docker Hub ответил `429 Too Many Requests` на базовый образ, сборка упала,
-> а наружу ушёл ноль. Пишите в файл и печатайте `$?` отдельно.
+> Не заворачивайте вывод `docker compose build` в `| tail` без `set -o pipefail`: иначе ошибка сборки теряется за нулевым кодом `tail`.
 
 ---
 
-## 2. Шлюз API (/alapi)
+## 2. API-шлюз `/alapi/*` и ежедневные бэкапы (`anipulsetv.ru`)
 
-systemd-юнит `anipulse-gateway`, один файл `/opt/anipulse/gateway.js`,
-процесс от пользователя `anipulse`, слушает только `127.0.0.1:8090`.
+Systemd-юнит [`anipulse-gateway.service`](anipulse-gateway.service) + drop-in [`anipulse-gateway.security.conf`](anipulse-gateway.security.conf), пользователь `anipulse`, порт `127.0.0.1:8090`, лимит памяти `MemoryMax=512M`, Node 20+.
+
+В `/opt/anipulse/` работают модули из `server/`:
+`gateway.js`, `proxy-security.js`, `analytics-store.js`, `anilibria-match.js`, `backup.js`, `bug-report-store.js`, `donate.js`, `hls-sign.js`, `kodik-check.js`, `kodik-decode.js`, `kodik-dubs.js`, `kodik-redirect.js`, `upstream-throttle.js` и манифест `app-version.json`.
+
+Секреты лежат в `/opt/anipulse/` с правами `0600` вне git: `auth-secret`, `kodik-token`, `kodik-proxy`, `oauth.json`, `smtp.json`, `yoomoney-secret`, `edge-proxy-secret`.
+
+### Выкладка модулей шлюза
 
 ```bash
-scp server/gateway.js root@<SERVER_IP>:/tmp/gateway.js.new
-ssh root@<SERVER_IP> 'set -e
-  cp /opt/anipulse/gateway.js /opt/anipulse/gateway.js.bak-$(date +%F-%H%M%S)
-  cp /tmp/gateway.js.new /tmp/gateway-check.js && node --check /tmp/gateway-check.js
-  chown anipulse:anipulse /tmp/gateway.js.new && chmod 644 /tmp/gateway.js.new
-  mv /tmp/gateway.js.new /opt/anipulse/gateway.js
-  systemctl restart anipulse-gateway && sleep 3 && systemctl is-active anipulse-gateway'
-curl -s -o /dev/null -w "%{http_code}\n" https://anipulsetv.ru/alapi/shikimori/api/genres
+MODULES="gateway.js proxy-security.js analytics-store.js anilibria-match.js backup.js bug-report-store.js donate.js hls-sign.js kodik-check.js kodik-decode.js kodik-dubs.js kodik-redirect.js upstream-throttle.js"
+
+ssh root@anipulsetv.ru 'install -d -m 0755 /tmp/ap-stage'
+for f in $MODULES; do
+  scp "server/$f" "root@anipulsetv.ru:/tmp/ap-stage/$f"
+done
+scp server/deploy/app-version.json root@anipulsetv.ru:/tmp/ap-stage/app-version.json
+
+ssh root@anipulsetv.ru 'set -eu
+  TS=$(date +%F-%H%M%S)
+  for f in /tmp/ap-stage/*.js; do
+    node --check "$f"
+  done
+  cp /opt/anipulse/gateway.js "/opt/anipulse/gateway.js.bak-$TS"
+  install -o anipulse -g anipulse -m 0644 /tmp/ap-stage/*.js /tmp/ap-stage/app-version.json /opt/anipulse/
+  rm -rf /tmp/ap-stage
+  systemctl restart anipulse-gateway
+  sleep 2
+  systemctl is-active anipulse-gateway'
+
+curl -fsS -o /dev/null -w "%{http_code}\n" https://anipulsetv.ru/alapi/app-version
 ```
 
-> `node --check` требует расширения `.js` — на файле `gateway.js.new` он падает
-> с `ERR_UNKNOWN_FILE_EXTENSION`, и это легко принять за ошибку синтаксиса.
-> Поэтому проверка идёт через копию с правильным именем.
+> `node --check` требует расширения `.js` (на файле вида `gateway.js.new` он падает с `ERR_UNKNOWN_FILE_EXTENSION`), поэтому staging делается в `/tmp/ap-stage/*.js` с оригинальными именами.
 
-На сервере Node 20 — код не должен использовать возможности новее.
+### Баг-репорты и ежедневные бэкапы данных
 
-Откат:
+- Сводка крашей и обращений пользователей из `/opt/anipulse/bug-reports.jsonl`:
+  ```bash
+  ssh root@anipulsetv.ru "node /opt/anipulse/bug-report-store.js --days 30"
+  ```
+- Автоматический ежедневный снимок JSON-баз (`users.json`, `sync.json`, `donations.json`, `ratings.json`, `comments.json`, `analytics.json` и др., без секретов, ротация 14 архивов `0600` в `/opt/anipulse/backups`):
+  [`anipulse-backup.service`](anipulse-backup.service) + [`anipulse-backup.timer`](anipulse-backup.timer) (`03:40 UTC`).
+
+---
+
+## 3. Caddy на основном VPS (`anipulsetv.ru`)
+
+Эталон — [`Caddyfile`](Caddyfile) (на этом же сервере работают соседние проекты, поэтому проверять `caddy validate` обязательно перед `reload`).
 
 ```bash
-ssh root@<SERVER_IP> 'cp $(ls -t /opt/anipulse/gateway.js.bak-* | head -1) /opt/anipulse/gateway.js
-  systemctl restart anipulse-gateway'
+# На сервере заменить плейсхолдер <SERVER_IP_DASHED> на фактический dashed-IP перед валидацией!
+scp server/deploy/Caddyfile root@anipulsetv.ru:/tmp/Caddyfile.new
+ssh root@anipulsetv.ru 'set -eu
+  cp /etc/caddy/Caddyfile /etc/caddy/Caddyfile.bak-$(date +%F-%H%M%S)
+  # Подставить фактический sslip-хост из текущего конфига
+  SSLIP=$(grep -Eo "[0-9]+(-[0-9]+){3}\.sslip\.io" /etc/caddy/Caddyfile | head -1)
+  sed "s/<SERVER_IP_DASHED>\.sslip\.io/$SSLIP/g" /tmp/Caddyfile.new > /tmp/Caddyfile.ready
+  caddy validate --config /tmp/Caddyfile.ready
+  install -m 0644 /tmp/Caddyfile.ready /etc/caddy/Caddyfile
+  rm -f /tmp/Caddyfile.new /tmp/Caddyfile.ready
+  systemctl reload caddy'
 ```
 
 ---
 
-## 3. Caddy
+## 4. NL Edge-зеркало (`anipulsetv.duckdns.org:8443`) и HLS/TG-ретранслятор
 
-`/etc/caddy/Caddyfile`, 12 хостов. Эталон — [Caddyfile](Caddyfile) в этом каталоге.
+Назначения узла в Нидерландах:
+1. HTTPS-зеркало сайта и `/alapi/*` на `https://anipulsetv.duckdns.org:8443` для пользователей с VPN и блокировкой `.ru` / `geoip:ru` на мобильных сетях (эталон Caddy — [`nl-edge.Caddyfile`](nl-edge.Caddyfile)).
+2. Потоковый ретранслятор [`server/hls-relay.js`](../hls-relay.js) (`anipulse-hls-relay.service` на `127.0.0.1:8095`):
+   - `/hls/<exp>/<sig>/<host>/<path>` — стриминг `.m3u8` и `.ts` Kodik с проверкой HMAC-SHA256 подписи (`hls-sign.js`, TTL 6 ч, белый список CDN `solodcdn.com` / `libria.fun`, SSRF-фильтр `createSafeLookup`). Потоки AniLiberty при входе через зеркало переписываются шлюзом напрямую на `cache.libria.fun` (Cloudflare US) с нулевой нагрузкой на трафик VPS.
+   - `/internal/tg-notify` — доставка мгновенных уведомлений владельцу в Telegram (новые донаты ЮMoney и отклонённые вебхуки), защищённая timing-safe проверкой заголовка `X-Anipulse-Edge-Secret`.
+3. Контур сообщества `AnimuPuls_TG` (`/opt/anipulse/AnimuPuls_TG`, `anipulse-bot.service` + таймеры).
+
+Секреты на NL VPS (права `0600`, вне git):
+- `/etc/caddy/anipulse-edge-secret.caddy` (`header_up X-Anipulse-Edge-Secret ...`; в `caddy.service` убран флаг `--environ`, чтобы секреты не попадали в `journalctl`);
+- `/etc/anipulse/edge-proxy-secret` (совпадает с `/opt/anipulse/edge-proxy-secret` в Москве);
+- `/etc/anipulse/tg-notify.json` (`botToken` и `chatId` владельца);
+- `/etc/anipulse/secrets/*` (OAuth/API-ключи `AnimuPuls_TG`).
+
+> **Критическое ограничение безопасности на NL VPS:** порт `:443` принадлежит сервису `xray`. **Категорически запрещено** останавливать/перезаписывать `xray` или переводить Caddy с `https_port 8443` на `443`.
+
+Выкладка ретранслятора:
 
 ```bash
-scp server/deploy/Caddyfile root@<SERVER_IP>:/tmp/Caddyfile.new
-ssh root@<SERVER_IP> 'cp /etc/caddy/Caddyfile /etc/caddy/Caddyfile.bak-$(date +%F-%H%M%S)
-  cp /tmp/Caddyfile.new /etc/caddy/Caddyfile
-  caddy validate --config /etc/caddy/Caddyfile && systemctl reload caddy'
+ssh root@<NL_HOST> 'install -d -m 0755 /tmp/ap-relay-stage'
+scp server/hls-relay.js server/hls-sign.js server/proxy-security.js "root@<NL_HOST>:/tmp/ap-relay-stage/"
+ssh root@<NL_HOST> 'set -eu
+  for f in /tmp/ap-relay-stage/*.js; do node --check "$f"; done
+  install -o anipulse -g anipulse -m 0644 /tmp/ap-relay-stage/*.js /opt/anipulse-relay/
+  rm -rf /tmp/ap-relay-stage
+  systemctl restart anipulse-hls-relay
+  sleep 2
+  systemctl is-active xray caddy anipulse-hls-relay anipulse-bot'
 ```
-
-Файл в репозитории содержит шапку-комментарий, которой нет на сервере, — при
-сверке она игнорируется (см. скрипт проверки).
-
-> На сервере живут ещё четыре проекта (mineage2, maclencat, два такси-домена).
-> После правки проверяйте их все, а не только AniPulse.
 
 ---
 
-## Расхождения: как они возникали
+## 5. Контроль расхождений (`check-deploy-drift.sh`)
 
-| Дата | Что нашли |
-|---|---|
-| 29.08.2026 | В репозитории лежал `Caddyfile` на 3 хоста **без единой CSP**, на сервере — 12 хостов и 5 политик. Его раскатка сняла бы защиту от XSS сразу с нескольких сайтов. |
-| 29.08.2026 | `gateway.js` на сервере отставал от `main`: закрытый в git обход rate-limit (перебор паролей) **на боевом оставался открытым**. |
-
-Обе находки случайны — их заметили при подготовке выкладки. Чтобы не полагаться
-на случай, есть [check-deploy-drift.sh](check-deploy-drift.sh):
+Перед любой выкладкой и после неё запускается read-only сверка контрольных сумм:
 
 ```bash
-./server/deploy/check-deploy-drift.sh
-```
+# Только основной сервер (Москва):
+HOST=anipulsetv.ru ./server/deploy/check-deploy-drift.sh
 
-Скрипт только читает: сверяет контрольные суммы живых файлов с репозиторием и
-возвращает ненулевой код при расхождении. Разумно повесить в cron раз в сутки.
+# Оба сервера (Москва + Нидерланды):
+HOST=anipulsetv.ru NL_HOST=<NL_HOST> ./server/deploy/check-deploy-drift.sh
+```

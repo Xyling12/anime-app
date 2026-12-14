@@ -1,0 +1,41 @@
+# Эталон конфига Caddy на NL-зеркале (anipulsetv.duckdns.org:8443).
+# Порт 443 занят xray — НИКОГДА не менять https_port 8443 и не останавливать xray!
+# Секрет X-Anipulse-Edge-Secret хранится вне git в /etc/caddy/anipulse-edge-secret.caddy (0600).
+
+{
+	http_port 80
+	https_port 8443
+	servers {
+		protocols h1 h2
+	}
+}
+
+http://anipulsetv.duckdns.org {
+	redir https://anipulsetv.duckdns.org:8443{uri} permanent
+}
+
+https://anipulsetv.duckdns.org:8443 {
+	tls {
+		issuer acme {
+			disable_tlsalpn_challenge
+		}
+	}
+	handle /hls/* {
+		reverse_proxy 127.0.0.1:8095 {
+			flush_interval -1
+		}
+	}
+	handle /internal/tg-notify {
+		reverse_proxy 127.0.0.1:8095
+	}
+	handle {
+		reverse_proxy https://anipulsetv.ru {
+			header_up Host anipulsetv.ru
+			header_up X-Anipulse-Client-IP {remote_host}
+			import /etc/caddy/anipulse-edge-secret.caddy
+			transport http {
+				tls_server_name anipulsetv.ru
+			}
+		}
+	}
+}

@@ -1,0 +1,17 @@
+[Unit]
+Description=AniPulse Daily JSON Data Snapshot
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=anipulse
+Group=anipulse
+Environment=ANIPULSE_DATA_DIR=/opt/anipulse
+Environment=ANIPULSE_BACKUP_DIR=/opt/anipulse/backups
+ExecStart=/usr/bin/node /opt/anipulse/backup.js
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=full
+ProtectHome=true
+UMask=0077

@@ -25,12 +25,14 @@ See [`CLAUDE.md`](CLAUDE.md) and [`docs/ANDROID_SECURITY.md`](docs/ANDROID_SECUR
 - Implement user-facing features, filters, player settings, profile controls, supporter badges/frames, avatars/badges, and legal links symmetrically across both codebases (except platform-native capabilities like offline downloads, PiP, home widgets, or TV D-pad focus / TV QR-code donation sheet).
 - Keep section names (`Главная`, `Каталог`, `Эфир`, `Моё`, `Профиль`), filter labels, and rating badges consistent across platforms.
 
-## Build & QA conventions
+## Build, Infrastructure & QA conventions
 
 - Product flavors: `direct` (OTA self-update enabled) and `rustore` (store-compliant, OTA disabled).
+- **Dual-VPS topology & NL `xray` safety**: Production consists of the primary Moscow VPS (`anipulsetv.ru`: Docker web `:8091`, `anipulse-gateway` `:8090` with `MemoryMax=512M`, `anipulse-backup.timer`, Caddy `:80`/`:443`) and the Netherlands Edge/Bot VPS (`anipulsetv.duckdns.org:8443`: Caddy `:80`/`:8443`, `anipulse-hls-relay` `:8095`, `AnimuPuls_TG`). **NEVER stop, alter, or bind port `:443` on the NL VPS** (`xray` owns `:443`). Always verify zero drift via `server/deploy/check-deploy-drift.sh` before and after server rollouts.
 - **Bug & crash triage rule**: Before starting a bug-fix cycle, planning a new feature wave, or preparing any new release (`versionCode` bump), ALWAYS inspect live server crash & user bug reports first via `ssh root@anipulsetv.ru "node /opt/anipulse/bug-report-store.js --days 30"` (stored in `/opt/anipulse/bug-reports.jsonl`, no email access needed) and prioritize any recurring crashes or TV/mobile UX regressions on the latest release.
 - Verify changes with `./gradlew testDirectDebugUnitTest` and `node --test "server/tests/*.test.js"`, or run the unified preflight check: `powershell -ExecutionPolicy Bypass -File scripts\preflight.ps1` (add `-RunTests` for the full sequential suite).
 - Keep release versions synchronized across all 4 manifests: `app/build.gradle.kts` (`versionCode` + `versionName`), `server/app-version.json`, `server/deploy/app-version.json`, and `../anipulse-web/src/lib/app-meta.ts` (`APP_VERSION`).
+- Keep LF (`\n`) line endings on `.githooks/*` and all Linux configs/units under `server/deploy/` (`*.sh`, `*.conf`, `*.service`, `*.timer`, `*Caddyfile*`).
 - On Windows, run Gradle builds and Next.js (`next build`) **sequentially**, and run `.\gradlew.bat --stop` after Gradle tasks to conserve virtual commit memory.
 - When testing on physical Android TV devices where a signed release is installed, build `assembleDirectRelease` and upgrade with `adb install -r` to preserve user data and test R8/minified code (never run `wm size`, `wm density`, or `adb uninstall` on physical TV).
 
