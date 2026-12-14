@@ -2937,6 +2937,38 @@ async function handleDonatePay(req, res) {
   res.end(html);
 }
 
+function notifyAdminTelegram(text) {
+  if (!EDGE_PROXY_SECRET || !EDGE_RELAY_ORIGIN || !text) return;
+  fetch(`${EDGE_RELAY_ORIGIN}/internal/tg-notify`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'X-Anipulse-Edge-Secret': EDGE_PROXY_SECRET,
+    },
+    body: JSON.stringify({ text: String(text).slice(0, 3500) }),
+    signal: AbortSignal.timeout(8000),
+  }).then(async (r) => {
+    if (!r.ok) {
+      const msg = await r.text().catch(() => '');
+      console.warn('[tg-notify] failed:', r.status, msg.slice(0, 160));
+    }
+  }).catch((err) => {
+    console.warn('[tg-notify] error:', err && err.message);
+  });
+}
+
+function notifyAdmins(text, { inApp = true, telegram = true } = {}) {
+  if (inApp) {
+    try {
+      const admins = (loadUsers().users || []).filter(u => u && u.admin && !isBanned(u));
+      for (const a of admins) {
+        addNotification(a.id, { type: 'system', from: 'AniPulse', text });
+      }
+    } catch (_) {}
+  }
+  if (telegram) notifyAdminTelegram(text);
+}
+
 async function handleYooMoneyWebhook(req, res) {
   if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
   if (tooMany(proxyIpHits, 'ym-hook:' + clientIp(req), 60, 60_000)) {
@@ -2961,6 +2993,12 @@ async function handleYooMoneyWebhook(req, res) {
       keys: Object.keys(params).sort(),
       sha1Len: String(params.sha1_hash || '').length,
     });
+    if (['sign_mismatch', 'hash_mismatch', 'secret_not_configured'].includes(verified.reason) && params.amount) {
+      notifyAdmins(
+        `Внимание: вебхук ЮMoney отклонён (${verified.reason}). Сумма: ${params.amount} ₽, метка: ${params.label || 'нет'}, op: ${params.operation_id || '—'}`,
+        { inApp: false, telegram: true },
+      );
+    }
     const code = verified.reason === 'secret_not_configured' ? 503 : 403;
     return jsonRes(res, code, { ok: false, reason: verified.reason });
   }
@@ -2979,6 +3017,7 @@ async function handleYooMoneyWebhook(req, res) {
   const creditedAmount = Math.max(verified.amount || 0, verified.withdrawAmount || 0);
   const days = supporterDaysForAmount(creditedAmount);
   let grantedUserId = null;
+  let grantedNick = '';
 
   if (verified.userId && days > 0) {
     const db = loadUsers();
@@ -2994,6 +3033,7 @@ async function handleYooMoneyWebhook(req, res) {
         text: `Спасибо за поддержку AniPulse! Статус «Хранитель» продлён на ${days} дн.`,
       });
       grantedUserId = u.id;
+      grantedNick = u.nick || '';
     }
   }
 
@@ -3010,6 +3050,18 @@ async function handleYooMoneyWebhook(req, res) {
   if (donationsDb.history.length > 2000) donationsDb.history = donationsDb.history.slice(-2000);
   saveJson(DONATIONS_FILE, donationsDb);
   console.log('[yoomoney-webhook] processed:', { op: record.operationId, amount: creditedAmount, label: params.label || '', grantedUserId, days: record.days });
+
+  const netPart = verified.amount && verified.amount !== creditedAmount ? ` (на счёт ${verified.amount} ₽)` : '';
+  const accountLine = grantedUserId
+    ? `Аккаунт: ${grantedNick || `id ${grantedUserId}`} (ap_${grantedUserId})\nХранитель: продлён на ${record.days} дн.`
+    : `Аккаунт: без привязки (гость${params.label ? `, метка: ${params.label}` : ''})`;
+  const alertText = [
+    `Донат AniPulse: +${creditedAmount} ₽${netPart}`,
+    accountLine,
+    `Операция: ${record.operationId}`,
+  ].join('\n');
+  notifyAdmins(alertText, { inApp: true, telegram: true });
+
   return jsonRes(res, 200, { ok: true, grantedUserId, days: record.days });
 }
 

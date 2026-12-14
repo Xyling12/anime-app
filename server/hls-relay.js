@@ -3,6 +3,7 @@
 // Лёгкий стриминговый HLS-релей для зарубежного зеркала AniPulse.
 // Работает на NL VPS (127.0.0.1:8095 за Caddy /hls/*), принимает только
 // HMAC-подписанные ссылки на разрешённые CDN видео (solodcdn.com, libria.fun).
+const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const https = require('https');
@@ -13,9 +14,120 @@ const { verifySignedRelayPath } = require('./hls-sign');
 const PORT = Number(process.env.HLS_RELAY_PORT || 8095);
 const HOST = process.env.HLS_RELAY_HOST || '127.0.0.1';
 const SECRET_PATH = process.env.ANIPULSE_EDGE_SECRET_FILE || '/etc/anipulse/edge-proxy-secret';
+const TG_NOTIFY_CONFIG_PATH = process.env.ANIPULSE_TG_NOTIFY_FILE || '/etc/anipulse/tg-notify.json';
 const SECRET = process.env.ANIPULSE_EDGE_SECRET || (() => {
   try { return fs.readFileSync(SECRET_PATH, 'utf8').trim(); } catch (_) { return ''; }
 })();
+
+function loadTgNotifyConfig() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(TG_NOTIFY_CONFIG_PATH, 'utf8'));
+    if (raw && raw.botToken && raw.chatId) {
+      return { botToken: String(raw.botToken).trim(), chatId: String(raw.chatId).trim() };
+    }
+  } catch (_) {}
+  return null;
+}
+
+function isAuthorizedEdgeRequest(req) {
+  if (!SECRET) return false;
+  const provided = String(req.headers['x-anipulse-edge-secret'] || '').trim();
+  if (!provided || provided.length !== SECRET.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(provided, 'utf8'), Buffer.from(SECRET, 'utf8'));
+  } catch (_) {
+    return false;
+  }
+}
+
+function readJsonBody(req, maxBytes = 16384) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        req.destroy();
+        return reject(new Error('body too large'));
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')); }
+      catch (e) { reject(e); }
+    });
+    req.on('error', reject);
+  });
+}
+
+function sendTelegramMessage({ botToken, chatId }, text) {
+  return new Promise((resolve, reject) => {
+    const payload = Buffer.from(JSON.stringify({
+      chat_id: chatId,
+      text: String(text || '').slice(0, 4000),
+      disable_web_page_preview: true,
+    }), 'utf8');
+    const tgReq = https.request({
+      hostname: 'api.telegram.org',
+      port: 443,
+      path: `/bot${botToken}/sendMessage`,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': payload.length,
+      },
+      agent,
+    }, (tgRes) => {
+      const chunks = [];
+      tgRes.on('data', (d) => chunks.push(d));
+      tgRes.on('end', () => {
+        let parsed = null;
+        try { parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch (_) {}
+        resolve({ status: tgRes.statusCode || 502, ok: Boolean(parsed && parsed.ok), description: parsed?.description || '' });
+      });
+    });
+    tgReq.setTimeout(10000, () => tgReq.destroy(new Error('telegram timeout')));
+    tgReq.on('error', reject);
+    tgReq.write(payload);
+    tgReq.end();
+  });
+}
+
+async function handleTgNotify(req, res) {
+  if (req.method !== 'POST') {
+    res.writeHead(405, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ ok: false, error: 'method' }));
+  }
+  if (!isAuthorizedEdgeRequest(req)) {
+    res.writeHead(403, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ ok: false, error: 'forbidden' }));
+  }
+  const cfg = loadTgNotifyConfig();
+  if (!cfg) {
+    res.writeHead(503, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ ok: false, error: 'not_configured' }));
+  }
+  let body;
+  try {
+    body = await readJsonBody(req);
+  } catch (_) {
+    res.writeHead(400, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ ok: false, error: 'bad_json' }));
+  }
+  const text = String(body && body.text || '').trim();
+  if (!text) {
+    res.writeHead(400, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ ok: false, error: 'empty_text' }));
+  }
+  try {
+    const out = await sendTelegramMessage(cfg, text);
+    res.writeHead(out.ok ? 200 : 502, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ ok: out.ok, status: out.status, description: out.description }));
+  } catch (err) {
+    res.writeHead(502, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ ok: false, error: err && err.code ? err.code : 'tg_failed' }));
+  }
+}
 
 const UA = 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36';
 const safeLookup = createSafeLookup();
@@ -32,6 +144,10 @@ function corsHeaders() {
 }
 
 function handleRequest(req, res) {
+  const pathOnly = String(req.url || '').split('?', 1)[0];
+  if (pathOnly === '/internal/tg-notify') {
+    return void handleTgNotify(req, res);
+  }
   if (req.method === 'OPTIONS') {
     res.writeHead(204, corsHeaders());
     return res.end();
