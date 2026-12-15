@@ -31,6 +31,8 @@ class SkipValidationTest {
         // Реальный кейс из AniSkip (Mushoku Tensei S2 Ep 1): титры 4..94с при длине 1420с.
         assertFalse(Skip(4, 94).isValidEnding(twentyFourMinMs))
         assertFalse(Skip(500, 590).isValidEnding(twentyFourMinMs))
+        // Реальный кейс из AniSkip (One Piece Ep 1): ложный ED в середине серии 866..956с из 1478с (58%).
+        assertFalse(Skip(866, 956).isValidEnding(1_478_000L))
         // До загрузки длительности видео кнопка не должна появляться.
         assertFalse(Skip(1325, 1415).isValidEnding(0L))
         // Граница за пределами длины серии.
@@ -45,8 +47,10 @@ class SkipValidationTest {
     fun `isValidOpening and isValidRecap enforce real bounds and suppress episode 1 recap`() {
         val epLenMs = 1_450_000L
 
-        assertFalse(Skip(0, 5).isValidOpening(epLenMs)) // < 10с — логотип/помеха
+        assertFalse(Skip(0, 5).isValidOpening(epLenMs)) // < 25с — логотип/помеха
+        assertFalse(Skip(0, 11).isValidOpening(epLenMs)) // 11с титровая заставка (Mushoku S2 ep1)
         assertFalse(Skip(0, 300).isValidOpening(epLenMs)) // > 240с — не опенинг
+        assertTrue(Skip(0, 51).isValidOpening(750_000L)) // 12-мин сериал (Aho Girl)
         assertTrue(Skip(638, 728).isValidOpening(epLenMs)) // Врата Штейна сер. 1
 
         // 1-я серия: повтор запрещён даже если в AniSkip отмечено лорное вступление (Чёрный клевер сер. 1).
@@ -71,7 +75,8 @@ class SkipValidationTest {
         """.trimIndent()
 
         val r1 = parseAniSkipTimes(earlyEdJson, episode = 1, durationSec = 1422)
-        assertEquals(Skip(0, 11), r1.opening)
+        // 0..11с — короткая титровая заставка, не полноценный опенинг; ранний ED 4..94с отброшен.
+        assertNull(r1.opening)
         assertNull(r1.ending)
         assertNull(r1.recap)
 

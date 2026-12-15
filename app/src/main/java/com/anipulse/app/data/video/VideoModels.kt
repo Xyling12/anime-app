@@ -91,12 +91,14 @@ data class Skip(val start: Int, val stop: Int) {
     fun isValidInterval(): Boolean = start >= 0 && stop > start
 
     /**
-     * Проверяет, что интервал опенинга корректен по длительности (10..240 с) и укладывается в серию.
+     * Проверяет, что интервал опенинга корректен по длительности (25..240 с) и укладывается в серию.
+     * Порог 25 с отсекает короткие логотипы/заставки студий (напр. 0..11 с в Mushoku Tensei S2 ep1),
+     * сохраняя короткие опенинги (30–50 с) и стандартные 90-секундные.
      */
     fun isValidOpening(durationMs: Long): Boolean {
         if (!isValidInterval()) return false
         val len = stop - start
-        if (len < 10 || len > 240) return false
+        if (len < 25 || len > 240) return false
         if (durationMs > 30_000L) {
             val durationSec = durationMs / 1000L
             if (start >= durationSec - 5L) return false
@@ -122,9 +124,9 @@ data class Skip(val start: Int, val stop: Int) {
     }
 
     /**
-     * Проверяет, что интервал эндинга действительно относится к концовке серии.
-     * На части тайтлов источники или AniSkip отдают 0..0 либо титры в самом начале серии
-     * (например, 4..94с при длине 24 мин), из-за чего кнопка «Следующая серия» висит весь эпизод.
+     * Проверяет, что интервал эндинга действительно относится к концовке серии (последняя четверть, >= 75%).
+     * Отсекает битые/срединные метки AniSkip (например, 4..94с в Mushoku Tensei S2 ep1
+     * или 866..956с в One Piece ep1 при длине 1478с).
      */
     fun isValidEnding(durationMs: Long): Boolean {
         if (durationMs <= 30_000L) return false
@@ -132,6 +134,6 @@ data class Skip(val start: Int, val stop: Int) {
         val len = stop - start
         if (start <= 0 || len < 10 || len > 300) return false
         if (start >= durationSec) return false
-        return start >= durationSec / 2L
+        return start >= (durationSec * 3L) / 4L
     }
 }
