@@ -24,7 +24,7 @@ class ProfileRankingsTest {
         val week = LeaderboardEntry(rank = 3, episodesWatched = 7, watchHours = 2.5)
         val rankings = ProfileRankings(
             this, state, { "token" },
-            { UserStatsDto(rank = 1, episodesWatched = 49) },
+            { UserStatsDto(rank = 1, episodesWatched = 49, watchHours = 19.5) },
             { _, period -> LeaderboardResponse(period, listOf(week), totalParticipants = 4, myRank = week) },
         )
         rankings.refresh("week")
@@ -32,6 +32,7 @@ class ProfileRankingsTest {
 
         assertEquals(1, state.value.rank)
         assertEquals(49, state.value.rankedEpisodes)
+        assertEquals(19.5, state.value.rankedWatchHours)
         assertEquals(week, state.value.leaderboardMyRank)
         assertEquals(4, state.value.totalParticipants)
     }
@@ -90,6 +91,7 @@ class ProfileRankingsTest {
         assertEquals(0, state.value.bestStreakDays)
         assertEquals(0, state.value.currentLevelMin)
         assertNull(state.value.rankedEpisodes)
+        assertNull(state.value.rankedWatchHours)
         assertNull(state.value.leaderboardMyRank)
     }
 }

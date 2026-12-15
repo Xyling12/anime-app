@@ -739,7 +739,7 @@ private fun AnimeRail(
                             rating = anime.rating,
                             showFallback = false,
                         )
-                        anime.score?.takeIf { it != "0.0" }?.let {
+                        anime.score?.takeIf { (it.toDoubleOrNull() ?: 0.0) > 0.0 }?.let {
                             RatingBadge("★ $it", Color(0xFFF5C542), Modifier.align(Alignment.TopStart))
                         }
                     }
@@ -754,7 +754,7 @@ private fun AnimeRail(
                 )
                 ratings[anime.id]?.let {
                     Text(
-                        "♥ %.1f".format(it),
+                        String.format(java.util.Locale.US, "♥ %.1f", it),
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary,

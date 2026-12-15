@@ -54,17 +54,23 @@ class VideoRepository @Inject constructor(
         }
 
         val safeLen = episodeLengthSec.coerceAtLeast(0)
+        var exact = SkipTimes()
         if (safeLen >= 60) {
             val exactBody = fetch(safeLen)
             if (exactBody != null) {
-                val parsed = parseAniSkipTimes(exactBody, episode = episode, durationSec = safeLen)
-                if (parsed.opening != null || parsed.ending != null || parsed.recap != null) {
-                    return@withContext parsed
+                exact = parseAniSkipTimes(exactBody, episode = episode, durationSec = safeLen)
+                val hasAll = exact.opening != null && exact.ending != null && (episode <= 1 || exact.recap != null)
+                if (hasAll) {
+                    return@withContext exact
                 }
             }
         }
-        val fallbackBody = fetch(0) ?: return@withContext SkipTimes()
-        parseAniSkipTimes(fallbackBody, episode = episode, durationSec = safeLen)
+        val fallbackBody = fetch(0) ?: return@withContext exact
+        val fallback = parseAniSkipTimes(fallbackBody, episode = episode, durationSec = safeLen)
+        val mergedOp = exact.opening ?: fallback.opening
+        val mergedEd = exact.ending ?: fallback.ending
+        val mergedRecap = trimRecapAgainstOpening(exact.recap ?: fallback.recap, mergedOp)
+        SkipTimes(opening = mergedOp, ending = mergedEd, recap = mergedRecap)
     }
 
     suspend fun dubs(malId: Long, names: List<String>): List<Dub> = coroutineScope {
@@ -183,7 +189,11 @@ internal fun parseAniSkipTimes(
                 else -> false
             }
             if (!valid) continue
-            val diff = if (durationSec > 0 && epLen > 0f) kotlin.math.abs(epLen - durationSec) else 0f
+            val diff = if (durationSec > 0) {
+                if (epLen > 0f) kotlin.math.abs(epLen - durationSec) else Float.MAX_VALUE / 2f
+            } else {
+                0f
+            }
             if (best == null || diff < bestDiff) {
                 best = skip
                 bestDiff = diff
@@ -195,14 +205,6 @@ internal fun parseAniSkipTimes(
 
     val opening = findBest("op")
     val ending = findBest("ed")
-    var recap = findBest("recap")
-    if (recap != null && opening != null) {
-        if (recap.start >= opening.start && recap.stop <= opening.stop) {
-            recap = null
-        } else if (recap.start < opening.start && recap.stop > opening.start) {
-            val trimmed = Skip(recap.start, opening.start)
-            recap = trimmed.takeIf { it.stop - it.start >= 15 }
-        }
-    }
+    val recap = trimRecapAgainstOpening(findBest("recap"), opening)
     SkipTimes(opening = opening, ending = ending, recap = recap)
 }.getOrDefault(SkipTimes())

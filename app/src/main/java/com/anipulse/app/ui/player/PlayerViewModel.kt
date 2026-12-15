@@ -18,7 +18,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 data class PlayerUiState(
@@ -34,6 +33,7 @@ data class PlayerUiState(
     val loading: Boolean = true,
     val error: String? = null,
     val resumePositionMs: Long = 0,
+    val replayNonce: Int = 0,
     val autoSkipOpening: Boolean = false,
     val autoSkipRecap: Boolean = false,
     val autoNextEpisode: Boolean = true,
@@ -76,6 +76,14 @@ class PlayerViewModel @Inject constructor(
     private var loadCommentsJob: Job? = null
     private var loadGeneration: Long = 0L
     private var skipFetchedKey: String? = null
+    private var lastFetchedDurationSec: Int = 0
+
+    companion object {
+        // Независимый от lifecycle ViewModel IO-скоуп: гарантирует сохранение прогресса при закрытии плеера.
+        private val persistScope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
+        )
+    }
 
     private val _state = MutableStateFlow(
         PlayerUiState(
@@ -248,6 +256,7 @@ class PlayerViewModel @Inject constructor(
         loadStreamJob?.cancel()
         loadSkipTimesJob?.cancel()
         skipFetchedKey = null
+        lastFetchedDurationSec = 0
         val generation = ++loadGeneration
         _state.update {
             it.copy(
@@ -377,49 +386,81 @@ class PlayerViewModel @Inject constructor(
         if (animeId <= 0L || episode < 1 || durationSec < 60) return
         val generation = loadGeneration
         val key = "$generation:$episode:${_state.value.selectedDub?.id.orEmpty()}"
-        if (skipFetchedKey == key) return
-        skipFetchedKey = key
+        val durationShifted = kotlin.math.abs(durationSec - lastFetchedDurationSec) > 10
+        if (skipFetchedKey == key && !durationShifted) return
         loadSkipTimesJob?.cancel()
         loadSkipTimesJob = viewModelScope.launch {
             val fetched = runSuspendCatching { repo.skipTimes(animeId, episode, durationSec) }.getOrNull()
                 ?: return@launch
             ensureActive()
             if (generation != loadGeneration) return@launch
+            skipFetchedKey = key
+            lastFetchedDurationSec = durationSec
+            val durationMs = durationSec * 1000L
             _state.update { cur ->
                 if (cur.episode != episode) cur
-                else cur.copy(
-                    skipTimes = com.anipulse.app.data.video.SkipTimes(
-                        opening = cur.skipTimes.opening ?: fetched.opening,
-                        ending = cur.skipTimes.ending ?: fetched.ending,
-                        recap = cur.skipTimes.recap ?: fetched.recap,
-                    ),
-                )
+                else {
+                    val existingOp = cur.skipTimes.opening?.takeIf { it.isValidOpening(durationMs) }
+                    val existingEd = cur.skipTimes.ending?.takeIf { it.isValidEnding(durationMs) }
+                    val existingRecap = cur.skipTimes.recap?.takeIf { it.isValidRecap(durationMs, episode) }
+                    val finalOp = existingOp ?: fetched.opening
+                    val finalEd = existingEd ?: fetched.ending
+                    val finalRecap = com.anipulse.app.data.video.trimRecapAgainstOpening(
+                        existingRecap ?: fetched.recap,
+                        finalOp,
+                    )
+                    cur.copy(
+                        skipTimes = com.anipulse.app.data.video.SkipTimes(
+                            opening = finalOp,
+                            ending = finalEd,
+                            recap = finalRecap,
+                        ),
+                    )
+                }
             }
         }
     }
 
-    /** Сохранить место остановки (вызывается периодически и при выходе). */
-    fun saveProgress(positionMs: Long, durationMs: Long, episode: Int = _state.value.episode) {
+    /**
+     * Сохранить место остановки (вызывается периодически и при выходе).
+     * Локально в Room пишется на каждом тике, а в облако (`/alapi/sync`) —
+     * только когда [pushCloud] = true (раз в 45 с и на паузе/выходе/смене серии),
+     * чтобы не упираться в серверный rate-limit при долгом просмотре.
+     */
+    fun saveProgress(
+        positionMs: Long,
+        durationMs: Long,
+        episode: Int = _state.value.episode,
+        pushCloud: Boolean = true,
+    ) {
         if (animeId == 0L || durationMs <= 0 || episode < 1) return
         val s = _state.value
-        val watched = positionMs >= durationMs * 0.95
         val dubKey = s.selectedDub?.title ?: s.selectedDub?.id
-        viewModelScope.launch {
-            withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) {
-                runCatching {
-                    val value = EpisodeProgress(
-                        animeId = animeId,
-                        episode = episode,
-                        positionMs = positionMs.coerceAtLeast(0L),
-                        durationMs = durationMs,
-                        watched = watched,
-                        dubId = dubKey,
-                        title = s.title.ifBlank { session.title },
-                        posterId = session.posterId,
-                        totalEpisodes = s.totalEpisodes.takeIf { it > 0 } ?: session.totalEpisodes,
-                    )
-                    progressDao.upsert(value)
-                    syncRepository.pushProgress(value)
+        val title = s.title.ifBlank { session.title }
+        val posterId = session.posterId.takeIf { it > 0L } ?: animeId
+        val total = s.totalEpisodes.takeIf { it > 0 } ?: session.totalEpisodes
+        val dao = progressDao
+        val sync = syncRepository
+        val id = animeId
+        val safePos = positionMs.coerceIn(0L, durationMs)
+        persistScope.launch {
+            runCatching {
+                val existing = runCatching { dao.get(id, episode) }.getOrNull()
+                val watched = safePos >= durationMs * 0.80 || (existing?.watched == true)
+                val value = EpisodeProgress(
+                    animeId = id,
+                    episode = episode,
+                    positionMs = safePos,
+                    durationMs = durationMs,
+                    watched = watched,
+                    dubId = dubKey,
+                    title = title,
+                    posterId = posterId,
+                    totalEpisodes = total,
+                )
+                dao.upsert(value)
+                if (pushCloud) {
+                    sync.pushProgress(value)
                 }
             }
         }
@@ -432,26 +473,36 @@ class PlayerViewModel @Inject constructor(
     fun markWatched(positionMs: Long = 0L, durationMs: Long = 0L, episode: Int = _state.value.episode) {
         if (animeId == 0L || episode < 1) return
         val s = _state.value
-        val safePos = if (durationMs > 0) positionMs.coerceAtLeast(0L) else 0L
-        val safeDur = if (durationMs > 0) durationMs else 0L
         val dubKey = s.selectedDub?.title ?: s.selectedDub?.id
-        viewModelScope.launch {
-            withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) {
-                runCatching {
-                    val value = EpisodeProgress(
-                        animeId = animeId,
-                        episode = episode,
-                        positionMs = safeDur.takeIf { it > 0 } ?: safePos,
-                        durationMs = safeDur,
-                        watched = true,
-                        dubId = dubKey,
-                        title = s.title.ifBlank { session.title },
-                        posterId = session.posterId,
-                        totalEpisodes = s.totalEpisodes.takeIf { it > 0 } ?: session.totalEpisodes,
-                    )
-                    progressDao.upsert(value)
-                    syncRepository.pushProgress(value)
+        val title = s.title.ifBlank { session.title }
+        val posterId = session.posterId.takeIf { it > 0L } ?: animeId
+        val total = s.totalEpisodes.takeIf { it > 0 } ?: session.totalEpisodes
+        val dao = progressDao
+        val sync = syncRepository
+        val id = animeId
+        val safePos = positionMs.coerceAtLeast(0L)
+        persistScope.launch {
+            runCatching {
+                val existing = runCatching { dao.get(id, episode) }.getOrNull()
+                val resolvedDur = durationMs.takeIf { it > 0L } ?: (existing?.durationMs?.takeIf { it > 0L } ?: 0L)
+                val finalPos = when {
+                    resolvedDur > 0L -> resolvedDur
+                    safePos > 0L -> safePos
+                    else -> existing?.positionMs?.coerceAtLeast(0L) ?: 0L
                 }
+                val value = EpisodeProgress(
+                    animeId = id,
+                    episode = episode,
+                    positionMs = finalPos,
+                    durationMs = resolvedDur,
+                    watched = true,
+                    dubId = dubKey,
+                    title = title,
+                    posterId = posterId,
+                    totalEpisodes = total,
+                )
+                dao.upsert(value)
+                sync.pushProgress(value)
             }
         }
     }
@@ -464,11 +515,19 @@ class PlayerViewModel @Inject constructor(
         loadStream()
     }
 
-    fun setEpisode(episode: Int) {
+    fun setEpisode(episode: Int, startOver: Boolean = false) {
         if (episode < 1) return
         savedStateHandle["episode"] = episode
         session.episode = episode
-        _state.update { it.copy(episode = episode, comments = emptyList(), finishedSeason = false) }
+        if (startOver) session.startOver = true
+        _state.update {
+            it.copy(
+                episode = episode,
+                comments = emptyList(),
+                finishedSeason = false,
+                replayNonce = it.replayNonce + 1,
+            )
+        }
         loadStream()
         loadComments()
     }

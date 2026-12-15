@@ -90,12 +90,20 @@ function pickAnilibriaRelease(candidates, shikimoriId, names = []) {
   return null;
 }
 
-function cleanSkip(iv) {
+function cleanSkip(iv, kind = 'opening') {
   if (!iv || typeof iv !== 'object') return null;
+  if (iv.start == null || iv.stop == null || iv.start === '' || iv.stop === '') return null;
+  if (typeof iv.start === 'boolean' || typeof iv.stop === 'boolean') return null;
   const start = Number(iv.start);
   const stop = Number(iv.stop);
-  if (!Number.isFinite(start) || !Number.isFinite(stop) || stop <= start || stop - start < 5) {
+  if (!Number.isFinite(start) || !Number.isFinite(stop) || start < 0 || stop <= start) {
     return null;
+  }
+  const len = stop - start;
+  if (kind === 'ending') {
+    if (start <= 0 || len < 10 || len > 300) return null;
+  } else {
+    if (len < 25 || len > 240) return null;
   }
   return { start: Math.floor(start), stop: Math.floor(stop) };
 }
@@ -116,7 +124,9 @@ function summarizeAnilibriaRelease(full) {
   for (const ep of rawEps) {
     if (!ep || typeof ep !== 'object') continue;
     const ordinal = Number(ep.ordinal);
-    if (!Number.isFinite(ordinal) || ordinal <= 0) continue;
+    // Отбрасываем дробные рекапы/спешлы (6.5 и т.п.), чтобы они не сдвигали нумерацию
+    // и не раздували episodesCount выше реального числа обычных серий.
+    if (!Number.isInteger(ordinal) || ordinal <= 0) continue;
     const hls480 = cleanHttpsUrl(ep.hls_480);
     const hls720 = cleanHttpsUrl(ep.hls_720);
     const hls1080 = cleanHttpsUrl(ep.hls_1080);
@@ -126,14 +136,15 @@ function summarizeAnilibriaRelease(full) {
     if (hls480) item.hls_480 = hls480;
     if (hls720) item.hls_720 = hls720;
     if (hls1080) item.hls_1080 = hls1080;
-    const op = cleanSkip(ep.opening);
-    const ed = cleanSkip(ep.ending);
+    const op = cleanSkip(ep.opening, 'opening');
+    const ed = cleanSkip(ep.ending, 'ending');
     if (op) item.opening = op;
-    if (ed && ed.start > 0) item.ending = ed;
+    if (ed) item.ending = ed;
     episodes.push(item);
   }
   episodes.sort((a, b) => a.ordinal - b.ordinal);
-  const episodesCount = Math.max(Number(full.episodes_total) || 0, episodes.length);
+  const maxOrdinal = episodes.length ? episodes[episodes.length - 1].ordinal : 0;
+  const episodesCount = Math.max(Number(full.episodes_total) || 0, maxOrdinal);
   return {
     found: episodes.length > 0,
     id: Number(full.id),

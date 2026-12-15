@@ -2,6 +2,7 @@ package com.anipulse.app
 
 import com.anipulse.app.data.video.Skip
 import com.anipulse.app.data.video.parseAniSkipTimes
+import com.anipulse.app.data.video.trimRecapAgainstOpening
 import com.anipulse.app.ui.player.formatPlaybackSpeed
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -140,6 +141,35 @@ class SkipValidationTest {
             }
         """.trimIndent()
         assertNull(parseAniSkipTimes(wrongCutJson, episode = 2, durationSec = 1430).opening)
+
+        // Запись с episodeLength=0 НЕ должна перебивать точное совпадение длины серии.
+        val zeroLenVsExactJson = """
+            {
+              "found": true,
+              "results": [
+                {"interval":{"startTime":10,"endTime":100},"skipType":"op","episodeLength":0},
+                {"interval":{"startTime":120,"endTime":210},"skipType":"op","episodeLength":1420}
+              ]
+            }
+        """.trimIndent()
+        assertEquals(Skip(120, 210), parseAniSkipTimes(zeroLenVsExactJson, episode = 2, durationSec = 1422).opening)
+    }
+
+    @Test
+    fun `trimRecapAgainstOpening handles all 3 overlap cases`() {
+        val op = Skip(90, 180)
+        // 1. Полностью внутри опенинга → null
+        assertNull(trimRecapAgainstOpening(Skip(95, 175), op))
+        // 2. Начинается до опенинга и перекрывает его старт → обрезается до opening.start
+        assertEquals(Skip(0, 90), trimRecapAgainstOpening(Skip(0, 120), op))
+        // 2b. Слишком короткий хвост (< 15с) → null
+        assertNull(trimRecapAgainstOpening(Skip(80, 120), op))
+        // 3. Начинается внутри опенинга и продолжается после него → обрезается от opening.stop
+        assertEquals(Skip(180, 240), trimRecapAgainstOpening(Skip(150, 240), op))
+        // 3b. Слишком короткий остаток после опенинга (< 15с) → null
+        assertNull(trimRecapAgainstOpening(Skip(150, 190), op))
+        // Без пересечения → остаётся без изменений
+        assertEquals(Skip(0, 80), trimRecapAgainstOpening(Skip(0, 80), op))
     }
 
     @Test

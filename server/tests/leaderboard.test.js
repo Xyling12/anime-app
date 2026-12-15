@@ -42,12 +42,13 @@ async function api(route, method = 'GET', body, token) {
 
 before(async () => {
   fs.writeFileSync(path.join(data, 'users.json'), JSON.stringify({
-    seq: 4,
+    seq: 5,
     users: [
       { id: 1, nick: 'TopWatcher', email: 'top@test.local', pass: hash('Pass-1'), emailVerified: true, avatar: 2 },
       { id: 2, nick: 'CasualFan', email: 'fan@test.local', pass: hash('Pass-2'), emailVerified: true, avatar: 5 },
       { id: 3, nick: 'CustomUser', email: 'custom@test.local', pass: hash('Pass-3'), emailVerified: true, avatar: 2, customAvatar: true, customAvatarMime: 'image/jpeg', avatarRev: 3 },
       { id: 4, nick: 'BannedUser', email: 'banned@test.local', pass: hash('Pass-4'), emailVerified: true, avatar: 1, bannedUntil: Date.now() + 86400000 },
+      { id: 5, nick: 'FreshViewer', email: 'fresh@test.local', pass: hash('Pass-5'), emailVerified: true, avatar: 1 },
     ],
   }));
   fs.writeFileSync(path.join(data, 'auth-secret'), 'e'.repeat(64));
@@ -363,4 +364,65 @@ test('restricted public cards omit progress and achievements for guests and sign
       assert.equal(Object.hasOwn(json, field), false, field);
     }
   }
+});
+
+test('unranked user gets rank 0, watch time is capped against 24h spoofing, DELETE rating cleans empty key and sync preserves favorite score', async () => {
+  // 1. Пользователь без просмотров -> rank должен быть 0 (а не totalParticipants + 1).
+  const loginFresh = await api('/alapi/auth/login', 'POST', { login: 'FreshViewer', password: 'Pass-5' });
+  assert.equal(loginFresh.status, 200);
+  const freshToken = loginFresh.json.token;
+
+  const lbFresh = await api('/alapi/leaderboard?period=week', 'GET', null, freshToken);
+  assert.equal(lbFresh.status, 200);
+  assert.equal(lbFresh.json.myRank.rank, 0);
+
+  const statsFresh = await api('/alapi/stats/me', 'GET', null, freshToken);
+  assert.equal(statsFresh.status, 200);
+  assert.equal(statsFresh.json.rank, 0);
+
+  // 2. Забаненный пользователь получает myRank = null в лидерборде.
+  const loginBanned = await api('/alapi/auth/login', 'POST', { login: 'BannedUser', password: 'Pass-4' });
+  const lbBanned = await api('/alapi/leaderboard?period=all', 'GET', null, loginBanned.json.token);
+  assert.equal(lbBanned.status, 200);
+  assert.equal(lbBanned.json.myRank, null);
+
+  // 3. Антинакрутка времени просмотра: поддельный 24ч эпизод режется до 4ч, а 6 таких эпизодов за день — до 16ч (960 мин).
+  const now = Date.now();
+  const spoofed = [];
+  for (let i = 1; i <= 6; i++) {
+    spoofed.push({
+      animeId: 8800,
+      episode: i,
+      durationMs: 24 * 60 * 60 * 1000,
+      positionMs: 24 * 60 * 60 * 1000,
+      watched: true,
+      updatedAt: now,
+    });
+  }
+  const syncSpoof = await api('/alapi/sync', 'POST', { progress: spoofed }, freshToken);
+  assert.equal(syncSpoof.status, 200);
+  const freshStatsAfter = await api('/alapi/stats/me', 'GET', null, freshToken);
+  assert.equal(freshStatsAfter.json.watchMinutes, 960);
+
+  // 4. DELETE /alapi/rating удаляет пустой объект тайтла из ratings.json.
+  assert.equal((await api('/alapi/rating', 'POST', { animeId: 55555, score: 9 }, tokenUser1)).status, 200);
+  const delRes = await api('/alapi/rating?animeId=55555', 'DELETE', null, tokenUser1);
+  assert.equal(delRes.status, 200);
+  assert.equal(delRes.json.avg, null);
+  assert.equal(delRes.json.count, 0);
+  assert.equal(delRes.json.my, null);
+  const ratingsFile = JSON.parse(fs.readFileSync(path.join(data, 'ratings.json'), 'utf8'));
+  assert.equal(Object.hasOwn(ratingsFile, '55555'), false);
+
+  // 5. sync сохраняет Favorite.score, если веб-клиент присылает обновление без score.
+  const t1 = Date.now();
+  await api('/alapi/sync', 'POST', {
+    favorites: [{ animeId: 77777, title: 'ScoreKeep', score: '8.95', status: 'watching', updatedAt: t1 }],
+  }, freshToken);
+  const resFav = await api('/alapi/sync', 'POST', {
+    favorites: [{ animeId: 77777, title: 'ScoreKeep', score: null, status: 'completed', updatedAt: t1 + 1000 }],
+  }, freshToken);
+  const fav = resFav.json.favorites.find(f => f.animeId === 77777);
+  assert.equal(fav.status, 'completed');
+  assert.equal(fav.score, '8.95');
 });

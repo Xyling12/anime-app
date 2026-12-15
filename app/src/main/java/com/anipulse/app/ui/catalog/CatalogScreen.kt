@@ -172,7 +172,7 @@ fun CatalogScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        anime.score?.takeIf { it != "0.0" }?.let {
+                        anime.score?.takeIf { (it.toDoubleOrNull() ?: 0.0) > 0.0 }?.let {
                             Text("★ $it", style = MaterialTheme.typography.labelSmall, color = com.anipulse.app.ui.theme.AniPulseTokens.RatingGold)
                         }
                     }
@@ -437,7 +437,7 @@ fun PosterCard(anime: ShikiAnime, onClick: () -> Unit, pulseRating: Double? = nu
                 rating = anime.rating,
                 showFallback = false,
             )
-            anime.score?.takeIf { it != "0.0" }?.let { score ->
+            anime.score?.takeIf { (it.toDoubleOrNull() ?: 0.0) > 0.0 }?.let { score ->
                 Surface(
                     modifier = Modifier
                         .align(Alignment.TopStart)
@@ -466,7 +466,7 @@ fun PosterCard(anime: ShikiAnime, onClick: () -> Unit, pulseRating: Double? = nu
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        pulseRating?.let { Text("♥ %.1f AniPulse".format(it), Modifier.padding(top = 3.dp),
+        pulseRating?.let { Text(String.format(java.util.Locale.US, "♥ %.1f AniPulse", it), Modifier.padding(top = 3.dp),
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary,
             fontWeight = FontWeight.SemiBold, maxLines = 1) }
     }

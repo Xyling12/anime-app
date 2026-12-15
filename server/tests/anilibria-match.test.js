@@ -85,3 +85,36 @@ test('summarizeAnilibriaRelease extracts sorted https streams, has1080 flag and 
   assert.deepEqual(summary.episodes[1].opening, { start: 90, stop: 180 });
   assert.equal(summary.episodes[1].ending, undefined);
 });
+
+test('summarizeAnilibriaRelease rejects null/negative/short skips and fractional recap ordinals', () => {
+  const summary = summarizeAnilibriaRelease({
+    id: 9999,
+    alias: 'edge-case-test',
+    episodes_total: 2,
+    episodes: [
+      {
+        ordinal: 1,
+        hls_720: 'https://cdn.example/ep1.m3u8',
+        opening: { start: null, stop: 90 }, // Number(null) не должен превращаться в 0
+        ending: { start: 0, stop: 90 },
+      },
+      {
+        ordinal: 1.5, // дробный рекап отбрасывается
+        hls_720: 'https://cdn.example/ep1_5.m3u8',
+      },
+      {
+        ordinal: 2,
+        hls_720: 'https://cdn.example/ep2.m3u8',
+        opening: { start: 0, stop: 11 }, // < 25с логотип отбрасывается
+        ending: { start: -5, stop: 80 }, // отрицательный start отбрасывается
+      },
+    ],
+  });
+  assert.equal(summary.episodes.length, 2);
+  assert.equal(summary.episodesCount, 2);
+  assert.equal(summary.episodes[0].opening, undefined);
+  assert.equal(summary.episodes[0].ending, undefined);
+  assert.equal(summary.episodes[1].ordinal, 2);
+  assert.equal(summary.episodes[1].opening, undefined);
+  assert.equal(summary.episodes[1].ending, undefined);
+});

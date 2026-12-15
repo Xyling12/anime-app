@@ -118,6 +118,7 @@ test('public proxy permits only the routes used by the Android client', () => {
   assert.equal(publicProxyPolicy('aniskip', 'https://api.aniskip.com/v2/skip-times/34572/2?types=op&types=ed&types=recap&episodeLength=1450')?.kind, 'json');
   assert.equal(publicProxyPolicy('aniskip', 'https://api.aniskip.com/v2/skip-times/1/2?types=mixed-op'), null);
   assert.equal(publicProxyPolicy('aniskip', 'https://api.aniskip.com/v2/skip-times/1/2?types=op&episodeLength=abc'), null);
+  assert.equal(publicProxyPolicy('aniskip', 'https://api.aniskip.com/v2/skip-times/1/2?types=op&episodeLength=1400&episodeLength=bad'), null);
   assert.equal(publicProxyPolicy('aniskip', 'https://api.aniskip.com/v2/skip-times/1/2'), null);
   assert.equal(publicProxyPolicy('malcdn', 'https://cdn.myanimelist.net/images/anime/1/2.jpg')?.kind, 'image');
 });

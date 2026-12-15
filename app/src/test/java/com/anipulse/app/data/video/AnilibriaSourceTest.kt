@@ -52,4 +52,17 @@ class AnilibriaSourceTest {
         org.junit.Assert.assertEquals(14, merged.dubs.first().episodesCount)
         org.junit.Assert.assertEquals(kodikLiberty, merged.fallbacks["anilibria:10290"])
     }
+
+    @Test
+    fun `sanitizeAnilibriaSkip enforces opening and ending bounds`() {
+        org.junit.Assert.assertNull(sanitizeAnilibriaSkip(0, 10, isOpening = true)) // < 25s
+        org.junit.Assert.assertNull(sanitizeAnilibriaSkip(0, 300, isOpening = true)) // > 240s
+        org.junit.Assert.assertNull(sanitizeAnilibriaSkip(null, 90, isOpening = true))
+        org.junit.Assert.assertEquals(Skip(80, 170), sanitizeAnilibriaSkip(80, 170, isOpening = true))
+
+        org.junit.Assert.assertNull(sanitizeAnilibriaSkip(0, 90, isOpening = false)) // start == 0
+        org.junit.Assert.assertNull(sanitizeAnilibriaSkip(1300, 1305, isOpening = false)) // < 10s
+        org.junit.Assert.assertNull(sanitizeAnilibriaSkip(1000, 1400, isOpening = false)) // > 300s
+        org.junit.Assert.assertEquals(Skip(1320, 1410), sanitizeAnilibriaSkip(1320, 1410, isOpening = false))
+    }
 }

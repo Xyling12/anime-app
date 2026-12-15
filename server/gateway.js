@@ -109,18 +109,23 @@ const cache = new ByteLruCache({ maxBytes: 32 * 1024 * 1024, maxEntries: 200 });
 const jsonCache = new ByteLruCache({ maxBytes: 16 * 1024 * 1024, maxEntries: 2500 });
 const proxyInflight = new Map();
 const MAX_PROXY_INFLIGHT = 12;
+const MAX_ANISKIP_INFLIGHT = 4;
 // Запросы, реально ушедшие наружу. Ждущие очереди к Shikimori сюда не входят:
 // иначе очередь занимала бы все места, и шлюз отвечал бы «занят» на всплесках.
 let activeUpstream = 0;
+let activeAniskipUpstream = 0;
 const posterCache = new Map();
 const TTL_MS = 10 * 60 * 1000;
 const TITLE_TTL_MS = 30 * 60 * 1000;
+const ANISKIP_TTL_MS = 60 * 60 * 1000;
+const ANISKIP_NEG_TTL_MS = 10 * 60 * 1000;
 const STALE_TTL_MS = 24 * 60 * 60 * 1000;
 const IMG_TTL_MS = 30 * 60 * 1000; // картинки в серверном кэше держим дольше текста
 const POSTER_TTL_MS = 24 * 60 * 60 * 1000;
 
-/** Срок свежести JSON: тайтл и его связи — полчаса, списки и расписание — 10 минут. */
+/** Срок свежести JSON: AniSkip — час, тайтл и связи — полчаса, списки и расписание — 10 минут. */
 function jsonTtl(alias, target) {
+  if (alias === 'aniskip') return ANISKIP_TTL_MS;
   const path = new URL(target).pathname;
   if (alias === 'shikimori' && (/^\/api\/animes\/\d+(?:\/|$)/.test(path) || path === '/api/genres')) {
     return TITLE_TTL_MS;
@@ -1894,6 +1899,24 @@ function pruneObjectByTimestamp(obj, maxKeys, getTs) {
     delete obj[keys[i]];
   }
 }
+/** Перед удалением старых серий сверх лимита 5000 сохраняет их вклад в archivedStats. */
+function pruneProgressWithArchive(entry, maxKeys, nowMs) {
+  const obj = entry.progress || {};
+  const keys = Object.keys(obj);
+  if (keys.length <= maxKeys) return;
+  keys.sort((a, b) => (Number(obj[a]?.updatedAt) || 0) - (Number(obj[b]?.updatedAt) || 0));
+  const archived = entry.archivedStats || { episodesWatched: 0, watchMs: 0 };
+  for (let i = 0; i < keys.length - maxKeys; i++) {
+    const item = obj[keys[i]];
+    if (item) {
+      const r = episodeRanking(item, nowMs);
+      if (r.completedAt != null) archived.episodesWatched += 1;
+      archived.watchMs += r.watchMs;
+    }
+    delete obj[keys[i]];
+  }
+  entry.archivedStats = archived;
+}
 async function handleSync(req, res) {
   const user = authUser(req);
   if (!user) return jsonRes(res, 401, { error: 'auth' });
@@ -1906,7 +1929,7 @@ async function handleSync(req, res) {
   };
   if (req.method === 'GET') return jsonRes(res, 200, syncResponse(readEntry(loadJson(SYNC_FILE, { users: {} }))));
   if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
-  if (tooMany(userActionHits, 'sync:' + user.id, 120, 60 * 60 * 1000)) return jsonRes(res, 429, { error: 'rate limit' });
+  if (tooMany(userActionHits, 'sync:' + user.id, 180, 60 * 60 * 1000)) return jsonRes(res, 429, { error: 'rate limit' });
   const body = await readBody(req);
   // Снапшот берём ПОСЛЕ await: взятый до него затирал бы записи параллельных
   // синхронизаций других аккаунтов целиком (lost update по всему файлу).
@@ -1927,21 +1950,34 @@ async function handleSync(req, res) {
   for (const raw of Array.isArray(body && body.progress) ? body.progress.slice(0, 5000) : []) {
     const item = sanitizeSyncProgress(raw); if (!item) continue;
     const key = item.animeId + ':' + item.episode, old = entry.progress[key];
-    if (!old || Number(item.updatedAt) >= Number(old.updatedAt || 0)) {
+    const incomingTs = Number(item.updatedAt);
+    const oldTs = Number(old?.updatedAt || 0);
+    const shouldApply = !old || incomingTs > oldTs || (
+      incomingTs === oldTs && (
+        (item.watched && !old.watched) ||
+        (item.deleted && !old.deleted) ||
+        item.positionMs > Number(old.positionMs || 0)
+      )
+    );
+    if (shouldApply) {
       entry.progress[key] = { ...item, ranking: mergeEpisodeRanking(old, item, nowMs) };
     }
   }
   for (const raw of Array.isArray(body && body.favorites) ? body.favorites.slice(0, 2000) : []) {
     const item = sanitizeSyncFavorite(raw); if (!item) continue;
     const key = String(item.animeId), old = entry.favorites[key];
-    if (!old || Number(item.updatedAt) >= Number(old.updatedAt || 0)) entry.favorites[key] = item;
+    if (!old || Number(item.updatedAt) >= Number(old.updatedAt || 0)) {
+      // Сохраняем уже известный score, если клиент (напр. старый веб) прислал null.
+      if (!item.score && old?.score && !item.deleted) item.score = old.score;
+      entry.favorites[key] = item;
+    }
   }
   const hiddenIncoming = sanitizeHiddenContinue(body && body.hiddenContinue);
   for (const [k, ts] of Object.entries(hiddenIncoming)) {
     const prev = Number(entry.hiddenContinue[k] || 0);
     if (ts >= prev) entry.hiddenContinue[k] = ts;
   }
-  pruneObjectByTimestamp(entry.progress, 5000, v => Number(v && v.updatedAt) || 0);
+  pruneProgressWithArchive(entry, 5000, nowMs);
   pruneObjectByTimestamp(entry.favorites, 2000, v => Number(v && v.updatedAt) || 0);
   pruneObjectByTimestamp(entry.hiddenContinue, 2000, v => Number(v) || 0);
   const computed = calculateUserStats(user.id, entry, { nowMs });
@@ -1949,17 +1985,26 @@ async function handleSync(req, res) {
   all.users[user.id] = entry;
   saveJson(SYNC_FILE, all);
   if (entry.earnedAchievements.length > previousAchievementCount) flushSyncStore();
-  // Держим stats в users.json синхронными с истиной из sync.json.
+  // Держим stats в users.json синхронными, но пишем файл только если числа реально изменились.
   const usersDb = loadUsers();
   const u = usersDb.users.find(x => x.id === user.id);
+  const nextStats = {
+    watchedEpisodes: computed.episodesWatched,
+    watchMinutes: computed.watchMinutes,
+    startedTitles: computed.startedTitles,
+    favoritesCount: computed.favoritesCount,
+  };
   if (u) {
-    u.stats = {
-      watchedEpisodes: computed.episodesWatched,
-      watchMinutes: computed.watchMinutes,
-      startedTitles: computed.startedTitles,
-      favoritesCount: computed.favoritesCount,
-    };
-    saveUsers(usersDb);
+    const prev = u.stats || {};
+    const statsChanged =
+      prev.watchedEpisodes !== nextStats.watchedEpisodes ||
+      prev.watchMinutes !== nextStats.watchMinutes ||
+      prev.startedTitles !== nextStats.startedTitles ||
+      prev.favoritesCount !== nextStats.favoritesCount;
+    if (statsChanged) {
+      u.stats = nextStats;
+      saveUsers(usersDb);
+    }
   }
   clearLeaderboardCache();
   return jsonRes(res, 200, syncResponse(entry));
@@ -1967,6 +2012,8 @@ async function handleSync(req, res) {
 
 // ===== Статистика просмотров, ранги, достижения и Таблица лидеров =====
 const MAX_DAILY_RANK_EPISODES = 40;
+const MAX_EPISODE_WATCH_MS = 4 * 60 * 60 * 1000;
+const MAX_DAILY_WATCH_MS = 16 * 60 * 60 * 1000;
 const DAY_MS = 86400_000;
 const RANKING_WINDOW_MS = 30 * DAY_MS;
 const MSK_OFFSET_MS = 3 * 60 * 60 * 1000;
@@ -2044,13 +2091,16 @@ function episodeWatchMs(progress) {
   if (!progress || progress.deleted) return 0;
   const position = Math.max(0, Number(progress.positionMs) || 0);
   const duration = Math.max(0, Number(progress.durationMs) || 0);
-  return Math.min(position, duration || 7200_000);
+  const cappedDur = duration > 0 ? Math.min(duration, MAX_EPISODE_WATCH_MS) : 7200_000;
+  const effectivePos = (progress.watched === true && position === 0 && duration >= 60_000) ? cappedDur : position;
+  return Math.min(effectivePos, cappedDur, MAX_EPISODE_WATCH_MS);
 }
 
-function episodeRanking(progress) {
+function episodeRanking(progress, nowMs = Date.now()) {
   if (progress?.ranking) return progress.ranking;
-  // У старых записей известна только дата последнего сохранения.
-  const at = Number(progress?.updatedAt) || 0;
+  // У старых записей известна только дата последнего сохранения; режем будущие часы клиента.
+  const rawAt = Math.max(0, Number(progress?.updatedAt) || 0);
+  const at = rawAt > 0 ? Math.min(nowMs, rawAt) : 0;
   const watchMs = episodeWatchMs(progress);
   return {
     completedAt: isCredibleWatchedEpisode(progress) ? at : null,
@@ -2064,7 +2114,7 @@ function recentWatchSamples(ranking, nowMs) {
 }
 
 function mergeEpisodeRanking(previous, progress, nowMs) {
-  const ranking = episodeRanking(previous);
+  const ranking = episodeRanking(previous, nowMs);
   const at = Math.min(nowMs, progress.updatedAt);
   const watchMs = Math.max(ranking.watchMs, episodeWatchMs(progress));
   const watchSamples = recentWatchSamples(ranking, nowMs);
@@ -2094,48 +2144,73 @@ function calculateUserStats(userId, syncEntry, options = {}) {
 
   const progressItems = Object.values((syncEntry && syncEntry.progress) || {});
   const favoriteItems = Object.values((syncEntry && syncEntry.favorites) || {});
+  const archived = (syncEntry && syncEntry.archivedStats) || null;
 
-  let totalWatchMs = 0;
+  let legacyWatchMs = Math.max(0, Number(archived?.watchMs) || 0);
   const startedSet = new Set();
   const dailyCounts = new Map();
   const periodDailyCounts = new Map();
+  const dailyWatchMs = new Map();
+  const periodDailyWatchMs = new Map();
   let nightEpisodesCount = 0;
-  let periodWatchMs = 0;
 
   for (const p of progressItems) {
     if (!p) continue;
     if (!p.deleted) startedSet.add(p.animeId);
-    const { completedAt, watchMs, watchSamples } = episodeRanking(p);
-    totalWatchMs += watchMs;
+    const { completedAt, watchMs, watchSamples } = episodeRanking(p, nowMs);
+    const cappedWatchMs = Math.min(Math.max(0, Number(watchMs) || 0), MAX_EPISODE_WATCH_MS);
+    const watchAt = completedAt && completedAt > 0
+      ? Math.min(nowMs, completedAt)
+      : Math.min(nowMs, Math.max(0, Number(p.updatedAt) || 0));
+    if (watchAt > 0) {
+      const wDay = mskDayKey(watchAt);
+      dailyWatchMs.set(wDay, (dailyWatchMs.get(wDay) || 0) + cappedWatchMs);
+    } else {
+      legacyWatchMs += cappedWatchMs;
+    }
     if (cutoffMs) {
       for (const [at, delta] of watchSamples) {
-        if (at >= cutoffMs && at <= nowMs) periodWatchMs += delta;
+        const clampedAt = Math.min(nowMs, at);
+        if (clampedAt >= cutoffMs && clampedAt <= nowMs) {
+          const dKey = mskDayKey(clampedAt);
+          periodDailyWatchMs.set(dKey, (periodDailyWatchMs.get(dKey) || 0) + Math.min(Math.max(0, Number(delta) || 0), MAX_EPISODE_WATCH_MS));
+        }
       }
     }
     if (completedAt != null) {
-      const dayKey = completedAt > 0 ? mskDayKey(completedAt) : 'legacy';
+      const safeCompleted = completedAt > 0 ? Math.min(nowMs, completedAt) : 0;
+      const dayKey = safeCompleted > 0 ? mskDayKey(safeCompleted) : 'legacy';
       dailyCounts.set(dayKey, (dailyCounts.get(dayKey) || 0) + 1);
-      if (completedAt > 0) {
-        const hour = mskHour(completedAt);
+      if (safeCompleted > 0) {
+        const hour = mskHour(safeCompleted);
         if (hour >= 1 && hour < 5) nightEpisodesCount++;
       }
-      if (cutoffMs && completedAt >= cutoffMs && completedAt <= nowMs) {
+      if (cutoffMs && safeCompleted >= cutoffMs && safeCompleted <= nowMs) {
         periodDailyCounts.set(dayKey, (periodDailyCounts.get(dayKey) || 0) + 1);
       }
     }
   }
 
-  // Суточный лимит против массовой накрутки (не больше 40 серий в зачёт за одни сутки).
-  let allTimeEpisodesWatched = 0;
+  // Суточный лимит против массовой накрутки (не больше 40 серий и 16 часов в зачёт за одни сутки).
+  let allTimeEpisodesWatched = Math.max(0, Number(archived?.episodesWatched) || 0);
   let maxEpisodesInSingleDay = 0;
   const realDayKeys = [];
   for (const [dayKey, count] of dailyCounts.entries()) {
-    const capped = Math.min(count, MAX_DAILY_RANK_EPISODES);
+    const capped = dayKey === 'legacy' ? count : Math.min(count, MAX_DAILY_RANK_EPISODES);
     allTimeEpisodesWatched += capped;
     if (dayKey !== 'legacy') {
       realDayKeys.push(dayKey);
       if (capped > maxEpisodesInSingleDay) maxEpisodesInSingleDay = capped;
     }
+  }
+
+  let totalWatchMs = legacyWatchMs;
+  for (const ms of dailyWatchMs.values()) {
+    totalWatchMs += Math.min(ms, MAX_DAILY_WATCH_MS);
+  }
+  let periodWatchMs = 0;
+  for (const ms of periodDailyWatchMs.values()) {
+    periodWatchMs += Math.min(ms, MAX_DAILY_WATCH_MS);
   }
 
   let periodEpisodesWatched = 0;
@@ -2187,7 +2262,7 @@ function calculateUserStats(userId, syncEntry, options = {}) {
 
 function computeUserAchievements(stats, extras = {}, earned = []) {
   const ep = stats.allTimeEpisodesWatched != null ? stats.allTimeEpisodesWatched : (stats.episodesWatched || 0);
-  const hours = Math.floor(stats.allTimeWatchMs / 3600_000);
+  const hours = Math.floor(Math.round((stats.allTimeWatchMs || 0) / 60000) / 60);
   const completed = stats.completedTitles || 0;
   const favs = stats.favoritesCount || 0;
   const bestStreak = stats.bestStreakDays || 0;
@@ -2255,6 +2330,7 @@ function achievementSnapshot(syncDb, userId, stats, extras) {
 
 function rememberAchievement(userId, id) {
   const syncDb = loadJson(SYNC_FILE, { users: {} });
+  syncDb.users ||= {};
   const entry = syncDb.users[userId] ||= {};
   const earned = entry.earnedAchievements ||= [];
   if (earned.includes(id)) return;
@@ -2346,7 +2422,7 @@ async function handleLeaderboard(req, res) {
   const top50 = allRanked.slice(0, 50);
 
   let myRank = null;
-  if (currentUser) {
+  if (currentUser && !isBanned(currentUser) && !currentUser.banned) {
     const found = allRanked.find(x => x.userId === currentUser.id);
     if (found) {
       myRank = found;
@@ -2355,7 +2431,7 @@ async function handleLeaderboard(req, res) {
       const stats = calculateUserStats(currentUser.id, syncDb.users && syncDb.users[currentUser.id], { period });
       const av = avatarOf(currentUser);
       myRank = {
-        rank: allRanked.length + 1,
+        rank: 0,
         userId: currentUser.id,
         nick: currentUser.nick,
         avatar: av,
@@ -2390,7 +2466,7 @@ async function handleMyStats(req, res) {
   const stats = calculateUserStats(currentUser.id, entry, { period: 'all' });
   const allRanked = getLeaderboardData('all');
   const rankEntry = allRanked.find(x => x.userId === currentUser.id);
-  const rank = rankEntry ? rankEntry.rank : (allRanked.length + 1);
+  const rank = rankEntry ? rankEntry.rank : 0;
   const av = avatarOf(currentUser);
   const { commentsCount, ratingsCount } = countUserSocialActivity(currentUser.id);
   const supporter = supporterPublicInfo(currentUser);
@@ -2530,6 +2606,7 @@ function deleteAccountData(user) {
   // Save the account removal last. If cleanup of any auxiliary store fails, the
   // token remains usable so the user can retry instead of being left half-deleted.
   saveUsers(db);
+  clearLeaderboardCache();
   try { fs.unlinkSync(`${AVATARS_DIR}/${user.id}.img`); } catch (_) {}
 }
 // ===== Соцчасть v2: уведомления, @упоминания, ЛС =====
@@ -2785,6 +2862,9 @@ async function handleUserCard(req, res) {
 
   const activity = countUserSocialActivity(u.id);
   const stats = calculateUserStats(u.id, syncDb.users?.[u.id]);
+  const effectiveLevel = stats.allTimeEpisodesWatched > 0
+    ? { level: stats.level, title: stats.levelTitle, badge: stats.badge }
+    : getLevelInfo(Number(out.stats?.watchedEpisodes) || 0);
   const rank = getLeaderboardData('all').find(x => x.userId === u.id)?.rank || 0;
   const achievements = computeUserAchievements(
     stats,
@@ -2794,9 +2874,9 @@ async function handleUserCard(req, res) {
   return jsonRes(res, 200, {
     ...out,
     ...activity,
-    level: stats.level,
-    levelTitle: stats.levelTitle,
-    badge: stats.badge,
+    level: effectiveLevel.level,
+    levelTitle: effectiveLevel.title,
+    badge: effectiveLevel.badge,
     rank,
     streakDays: stats.streakDays,
     bestStreakDays: stats.bestStreakDays,
@@ -3570,6 +3650,18 @@ async function handleComments(req, res) {
     }
     for (const u of loadUsers().users) {
       if (u.nick) {
+        if (isBanned(u)) {
+          avByNick[u.nick.toLowerCase()] = {
+            avatar: 0,
+            avatarRev: 0,
+            userId: u.id,
+            level: 1,
+            levelTitle: 'Новичок',
+            badge: '🌱',
+            supporter: { active: false, frame: 'none' },
+          };
+          continue;
+        }
         const rk = rankById.get(u.id);
         const lv = rk
           ? { level: rk.level, levelTitle: rk.levelTitle, badge: rk.badge }
@@ -3707,11 +3799,14 @@ async function handleRating(req, res) {
   if (req.method === 'DELETE') {
     const user = authUser(req);
     if (!user) return jsonRes(res, 401, { error: 'Войдите, чтобы удалить оценку' });
-    if (!animeId) return jsonRes(res, 400, { error: 'animeId required' });
+    if (isBanned(user)) return jsonRes(res, 403, { error: banMessage(user) });
+    if (tooMany(userActionHits, 'rating:' + user.id, 30, 60 * 1000)) return jsonRes(res, 429, { error: 'rate limit' });
+    if (!/^\d{1,7}$/.test(animeId)) return jsonRes(res, 400, { error: 'animeId required' });
     const all = loadJson(RATINGS_FILE, {});
     const votes = all[animeId] || {};
     delete votes[user.id];
-    all[animeId] = votes;
+    if (Object.keys(votes).length === 0) delete all[animeId];
+    else all[animeId] = votes;
     saveJson(RATINGS_FILE, all);
     const vals = Object.values(votes);
     return jsonRes(res, 200, { avg: vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length * 10) / 10 : null, count: vals.length, my: null });
@@ -3732,6 +3827,7 @@ async function handleAvatar(req, res) {
   u.avatar = avatar;
   u.customAvatar = false; // выбор пресета отключает кастомную аватарку
   saveUsers(db);
+  clearLeaderboardCache();
   return jsonRes(res, 200, { avatar });
 }
 
@@ -3898,6 +3994,7 @@ async function handleAvatarUpload(req, res) {
   u.customAvatar = true;
   u.avatarRev = (u.avatarRev || 0) + 1; // для сброса клиентского кэша картинки
   saveUsers(db);
+  clearLeaderboardCache();
   return jsonRes(res, 200, { ok: true, avatar: -1, avatarRev: u.avatarRev });
 }
 
@@ -4562,10 +4659,14 @@ async function route(req, res) {
       if (activeUpstream >= MAX_PROXY_INFLIGHT) {
         return { ok: false, status: 503, error: 'proxy is busy', retryAfter: '2' };
       }
+      if (alias === 'aniskip' && activeAniskipUpstream >= MAX_ANISKIP_INFLIGHT) {
+        return { ok: false, status: 503, error: 'aniskip busy', retryAfter: '2' };
+      }
       if (alias === 'shikimori' && policy.kind === 'json' && !(await shikiTurn())) {
         return { ok: false, status: 429, error: 'upstream request failed' };
       }
       activeUpstream++;
+      if (alias === 'aniskip') activeAniskipUpstream++;
       let r;
       try {
         r = await (policy.kind === 'json'
@@ -4573,6 +4674,20 @@ async function route(req, res) {
           : fetchFollow(target, { maxBytes: policy.maxBytes }));
       } finally {
         activeUpstream--;
+        if (alias === 'aniskip') activeAniskipUpstream--;
+      }
+      if (alias === 'aniskip' && r.status === 404) {
+        // Отрицательный кэш 404 AniSkip на 10 мин: свежие онгоинги и несовпавшие длины
+        // не долбят upstream на каждом зрителе и не выедают лимит MAX_PROXY_INFLIGHT.
+        const negExp = Date.now() + ANISKIP_NEG_TTL_MS;
+        store.set(target, {
+          status: 404,
+          body: Buffer.from('{"found":false,"results":[]}'),
+          ctype: 'application/json; charset=utf-8',
+          exp: negExp,
+          staleUntil: negExp,
+        });
+        return { ok: false, status: 404, error: 'not found' };
       }
       if (r.status < 200 || r.status >= 300) {
         return { ok: false, status: r.status >= 400 && r.status <= 599 ? r.status : 502, error: 'upstream request failed' };
@@ -4618,7 +4733,7 @@ async function route(req, res) {
   // человек не ждёт ни очереди к Shikimori, ни его отказа, а кэш обновится
   // к следующему заходу. Устаревшее описание лучше упавшей карточки.
   const stale = store.getStale(target);
-  if (stale) {
+  if (stale && stale.status === 200) {
     res.writeHead(200, { ...safeProxyHeaders(stale.ctype), 'X-Cache': 'STALE' });
     res.end(maybeEdgeRewrite(stale.body));
     load().catch((e) => console.error('proxy refresh error:', alias, e.message));

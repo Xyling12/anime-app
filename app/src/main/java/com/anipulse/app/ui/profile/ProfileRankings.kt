@@ -70,6 +70,7 @@ private fun ProfileState.withAccountRanking(stats: UserStatsDto?, allTimeRow: Le
     if (stats == null && allTimeRow == null && rankedEpisodes != null) return this
 
     val ranked = stats?.episodesWatched ?: allTimeRow?.episodesWatched ?: rankedEpisodes
+    val rankedHours = stats?.watchHours ?: allTimeRow?.watchHours ?: rankedWatchHours
     val localLevel = computeLocalLevelInfo(ranked ?: watchedEpisodes)
     val serverAchievements = stats?.achievements?.takeIf { it.isNotEmpty() }
     val showcase = serverAchievements ?: achievements.takeIf { rankedEpisodes != null && it.isNotEmpty() }
@@ -82,6 +83,7 @@ private fun ProfileState.withAccountRanking(stats: UserStatsDto?, allTimeRow: Le
     return copy(
         rank = stats?.rank ?: allTimeRow?.rank ?: rank,
         rankedEpisodes = ranked,
+        rankedWatchHours = rankedHours,
         level = stats?.level ?: allTimeRow?.level ?: localLevel.level,
         levelTitle = stats?.levelTitle ?: allTimeRow?.levelTitle ?: localLevel.title,
         badge = stats?.badge ?: allTimeRow?.badge ?: localLevel.badge,
@@ -99,6 +101,7 @@ private fun ProfileState.withAccountRanking(stats: UserStatsDto?, allTimeRow: Le
 internal fun ProfileState.clearRankings(): ProfileState = copy(
     rank = 0,
     rankedEpisodes = null,
+    rankedWatchHours = null,
     totalParticipants = 0,
     level = 1,
     levelTitle = "Новичок",

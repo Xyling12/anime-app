@@ -162,6 +162,7 @@ function publicProxyPolicy(alias, target) {
       onlyQueryParams(url, new Set(['types', 'episodeLength'])) &&
       url.searchParams.getAll('types').length > 0 &&
       url.searchParams.getAll('types').every(type => type === 'op' || type === 'ed' || type === 'recap') &&
+      url.searchParams.getAll('episodeLength').length <= 1 &&
       (!url.searchParams.has('episodeLength') || /^\d{1,5}(?:\.\d{1,3})?$/.test(url.searchParams.get('episodeLength') || ''))) {
     return { kind: 'json', maxBytes: 256 * 1024 };
   }

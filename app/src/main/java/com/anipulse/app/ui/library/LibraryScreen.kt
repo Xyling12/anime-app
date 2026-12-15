@@ -422,7 +422,7 @@ private fun LibraryCard(
                         }
                     }
                 }
-                score?.takeIf { it != "0.0" }?.let {
+                score?.takeIf { (it.toDoubleOrNull() ?: 0.0) > 0.0 }?.let {
                     Text("Shikimori ★ $it", style = MaterialTheme.typography.labelSmall, color = com.anipulse.app.ui.theme.AniPulseTokens.RatingGold)
                 }
             }

@@ -73,16 +73,24 @@ class CatalogViewModel @Inject constructor(
         _state.update { it.copy(isLoading = true, error = null) }
         viewModelScope.launch {
             runCatching {
+                val genreParam = s.selectedGenres.takeIf { it.isNotEmpty() }?.joinToString(",")
                 if (s.searchQuery.isBlank()) {
                     repo.catalog(
                         page = s.page,
                         order = s.order,
                         status = s.status,
                         kind = s.kind,
-                        genre = s.selectedGenres.takeIf { it.isNotEmpty() }?.joinToString(","),
+                        genre = genreParam,
                     )
                 } else {
-                    repo.search(s.searchQuery)
+                    repo.search(
+                        query = s.searchQuery,
+                        page = s.page,
+                        order = s.order,
+                        status = s.status,
+                        kind = s.kind,
+                        genre = genreParam,
+                    )
                 }
             }.onSuccess { list ->
                 if (gen != generation) return@onSuccess // фильтр сменился, пока летел запрос
@@ -91,7 +99,7 @@ class CatalogViewModel @Inject constructor(
                         items = (it.items + list).distinctBy { a -> a.id },
                         page = it.page + 1,
                         isLoading = false,
-                        endReached = list.isEmpty() || it.searchQuery.isNotBlank(),
+                        endReached = list.isEmpty() || (it.searchQuery.isNotBlank() && list.size < 30),
                     )
                 }
                 loadPulseRatings(list.map { it.id })

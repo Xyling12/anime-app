@@ -150,6 +150,16 @@ fun TitleScreen(
 ) {
     val state by viewModel.state.collectAsState()
     val isTv = rememberIsTv()
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshAuthState()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     var resumePending by androidx.compose.runtime.saveable.rememberSaveable(resumeEpisode) { mutableStateOf(resumeEpisode > 0) }
     val readyToResume = !state.isLoading && !state.loadingDubs && state.dubs.isNotEmpty()
     LaunchedEffect(resumePending, readyToResume) {
@@ -449,8 +459,11 @@ fun TitleScreen(
                                 scores + listOfNotNull("Снять оценку".takeIf { state.myRating != null }),
                                 enabled = !state.ratingSending,
                             ) { index ->
-                                val score = if (index < scores.size) index + 1 else state.myRating
-                                if (score != null) viewModel.rate(score)
+                                if (index < scores.size) {
+                                    viewModel.rate(index + 1)
+                                } else {
+                                    viewModel.clearRating()
+                                }
                             }
                         }
                         // Сообщение об ошибке оценки (если есть). Покажем сразу под кнопками.

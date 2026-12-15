@@ -82,7 +82,14 @@ class SyncRepository @Inject constructor(
                         if (remote.deleted || remote.status == "none") {
                             favoriteDao.delete(remote.animeId)
                         } else {
-                            favoriteDao.upsert(remote.toEntity())
+                            val entity = remote.toEntity()
+                            favoriteDao.upsert(
+                                if (entity.score == null && local?.score != null) {
+                                    entity.copy(score = local.score)
+                                } else {
+                                    entity
+                                }
+                            )
                         }
                     }
                 }

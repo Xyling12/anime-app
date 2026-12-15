@@ -141,8 +141,7 @@ fun ProfileScreen(
     androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                viewModel.syncFromSettings()
-                viewModel.refreshMe()
+                viewModel.onResumeRefresh()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -435,7 +434,12 @@ private fun ProfileRedesign(
             dismissButton = { if (dialog == "account") TextButton(onClick = { profileDialog = null }) { Text("Отмена") } },
         )
     }
-    val hours = state.watchTimeMs / 3_600_000
+    val hoursValue = if (state.nick != null && state.rankedWatchHours != null) {
+        state.rankedWatchHours
+    } else {
+        state.watchTimeMs / 3_600_000.0
+    }
+    val formattedHours = formatCompactHours(hoursValue)
     val adaptive = com.anipulse.app.ui.common.rememberAdaptiveLayout()
     val isTv = com.anipulse.app.ui.common.rememberIsTv()
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -565,7 +569,7 @@ private fun ProfileRedesign(
                 ReferenceStat(Modifier.weight(1f), "${state.watchingTitles}", "Смотрю")
                 ReferenceStat(Modifier.weight(1f), "${state.plannedTitles}", "В планах")
                 ReferenceStat(Modifier.weight(1f), "${state.completedTitles}", "Просмотрено")
-                ReferenceStat(Modifier.weight(1f), if (hours > 999) "${hours / 1000}.${(hours % 1000) / 100}K" else "$hours", "Часов")
+                ReferenceStat(Modifier.weight(1f), formattedHours, "Часов")
             }
         }
 
@@ -655,6 +659,7 @@ private fun ProfileRedesign(
                     onRankingsDismissed()
                 },
                 onPeriodChange = { viewModel.setLeaderboardPeriod(it) },
+                onRetry = { viewModel.refreshStatsAndLeaderboard(state.leaderboardPeriod) },
                 onUserClick = { nick -> selectedLeaderboardNick = nick },
             )
         }
@@ -1941,6 +1946,7 @@ fun LeaderboardDialog(
     state: ProfileState,
     onDismiss: () -> Unit,
     onPeriodChange: (String) -> Unit = {},
+    onRetry: () -> Unit = {},
     onUserClick: (String) -> Unit = {},
     showAchievementsFirst: Boolean = false,
 ) {
@@ -2015,19 +2021,46 @@ fun LeaderboardDialog(
                         if (!isWide) item { LeaderboardPersonal(state, period) { showAchievements = true } }
                         if (state.leaderboardBusy) {
                             item { CircularProgressIndicator(Modifier.padding(12.dp)) }
-                        } else {
-                            if (state.leaderboard.isEmpty()) item {
-                                Text("За выбранный период пока нет просмотров.", Modifier.padding(vertical = 12.dp))
-                            }
+                        } else if (state.leaderboardError != null) {
                             item {
-                                RankingColumns("Место", "Зритель", "Серии", "Часы", "Тайтлы")
+                                Column(
+                                    Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        state.leaderboardError,
+                                        color = MaterialTheme.colorScheme.error,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    OutlinedButton(
+                                        onClick = onRetry,
+                                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp)),
+                                    ) { Text("Повторить") }
+                                }
                             }
-                            items(state.leaderboard, key = { "${it.rank}_${it.userId}" }) { entry ->
-                                val shape = RoundedCornerShape(8.dp)
-                                Surface(Modifier.fillMaxWidth().tvFocusHighlight(shape).clip(shape).clickable { onUserClick(entry.nick) },
-                                    shape = shape, color = if (entry.rank == 1) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface) {
-                                    RankingColumns(entry.rank.toString(), entry.nick, entry.episodesWatched.toString(),
-                                        entry.watchHours.toString(), entry.completedTitles.toString(), entry, entry.userId == state.userId)
+                        } else {
+                            if (state.leaderboard.isEmpty()) {
+                                item {
+                                    Text("За выбранный период пока нет просмотров.", Modifier.padding(vertical = 12.dp))
+                                }
+                            } else {
+                                item {
+                                    RankingColumns("Место", "Зритель", "Серии", "Часы", "Тайтлы")
+                                }
+                                items(state.leaderboard, key = { "${it.rank}_${it.userId}" }) { entry ->
+                                    val shape = RoundedCornerShape(8.dp)
+                                    Surface(Modifier.fillMaxWidth().tvFocusHighlight(shape).clip(shape).clickable { onUserClick(entry.nick) },
+                                        shape = shape, color = if (entry.rank == 1) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface) {
+                                        RankingColumns(
+                                            rank = entry.rank.toString(),
+                                            name = entry.nick,
+                                            episodes = entry.episodesWatched.toString(),
+                                            hours = formatWatchHours(entry.watchHours),
+                                            completed = entry.completedTitles.toString(),
+                                            entry = entry,
+                                            isMe = entry.userId == state.userId && state.userId > 0L,
+                                        )
+                                    }
                                 }
                             }
                             item { LeaderboardRankScale() }
@@ -2045,16 +2078,24 @@ private fun RankingColumns(rank: String, name: String, episodes: String, hours: 
     entry: com.anipulse.app.data.LeaderboardEntry? = null, isMe: Boolean = false) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = if (entry == null) 5.dp else 9.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(rank, Modifier.width(32.dp), style = MaterialTheme.typography.labelSmall,
+        Text(rank, Modifier.width(34.dp), style = MaterialTheme.typography.labelSmall,
             fontWeight = if (entry != null) FontWeight.Bold else FontWeight.Normal)
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (entry != null) {
-                com.anipulse.app.ui.common.AnimeRankIcon(level = entry.level, boxSize = 26.dp, iconSize = 21.dp)
+                val frame = entry.supporter?.takeIf { it.active }?.frame?.takeIf { it.isNotBlank() && it != "none" }
+                Avatar(
+                    id = entry.avatar,
+                    size = 28.dp,
+                    nick = entry.nick,
+                    rev = entry.avatarRev,
+                    accountId = entry.userId,
+                    supporterFrame = frame,
+                )
             }
             Column(Modifier.weight(1f)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Text(
                         if (isMe) "$name · Вы" else name,
@@ -2065,13 +2106,37 @@ private fun RankingColumns(rank: String, name: String, episodes: String, hours: 
                     )
                     com.anipulse.app.ui.common.SupporterBadge(entry?.supporter, compact = true)
                 }
-                if (entry != null) Text(entry.levelTitle + if (entry.streakDays >= 2) " · ${entry.streakDays} дн. подряд" else "",
-                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (entry != null) Text(
+                    entry.levelTitle + if (entry.streakDays >= 2) " · ${entry.streakDays} дн. подряд" else "",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
             }
         }
         listOf(episodes, hours, completed).forEach {
-            Text(it, Modifier.width(40.dp), textAlign = TextAlign.End, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+            Text(it, Modifier.width(48.dp), textAlign = TextAlign.End, maxLines = 1, style = MaterialTheme.typography.labelSmall)
         }
+    }
+}
+
+private fun formatWatchHours(hours: Double): String {
+    val safe = hours.coerceAtLeast(0.0)
+    val rounded = kotlin.math.round(safe * 10.0) / 10.0
+    return if (rounded == rounded.toLong().toDouble()) {
+        rounded.toLong().toString()
+    } else {
+        String.format(java.util.Locale.US, "%.1f", rounded)
+    }
+}
+
+private fun formatCompactHours(hours: Double): String {
+    val safe = hours.coerceAtLeast(0.0)
+    return if (safe >= 1000.0) {
+        String.format(java.util.Locale.US, "%.1fK", safe / 1000.0)
+    } else {
+        formatWatchHours(safe)
     }
 }
 
@@ -2081,16 +2146,25 @@ private fun LeaderboardPersonal(state: ProfileState, period: String, onAchieveme
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Ваш результат", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             val personal = state.leaderboardMyRank
-            if (personal != null && !state.leaderboardBusy) {
+            if (state.nick == null) {
+                Text(
+                    "Войдите в аккаунт, чтобы участвовать в общем рейтинге зрителей.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else if (personal != null && !state.leaderboardBusy) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     com.anipulse.app.ui.common.AnimeRankIcon(level = personal.level, boxSize = 38.dp, iconSize = 34.dp)
                     Column {
-                        Text(if (personal.rank > 0) "${personal.rank}-е место" else "Без места", style = MaterialTheme.typography.titleLarge)
+                        Text(if (personal.rank > 0) "${personal.rank}-е место" else "Вне рейтинга", style = MaterialTheme.typography.titleLarge)
                         Text(period, style = MaterialTheme.typography.labelSmall)
                     }
                 }
-                Text("${personal.episodesWatched} серий · ${personal.watchHours} ч · ${personal.completedTitles} завершено",
-                    style = MaterialTheme.typography.labelSmall)
+                val epLabel = com.anipulse.app.ui.common.pluralRu(personal.episodesWatched, "серия", "серии", "серий")
+                Text(
+                    "${personal.episodesWatched} $epLabel · ${formatWatchHours(personal.watchHours)} ч · ${personal.completedTitles} завершено",
+                    style = MaterialTheme.typography.labelSmall,
+                )
             }
             if (state.achievementsTotal > 0) {
                 Text("${state.achievementsUnlocked} из ${state.achievementsTotal} достижений", style = MaterialTheme.typography.labelSmall)

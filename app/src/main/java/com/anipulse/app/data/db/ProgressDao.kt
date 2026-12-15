@@ -55,7 +55,7 @@ interface ProgressDao {
     @Query("SELECT COUNT(*) FROM episode_progress WHERE watched = 1")
     suspend fun watchedEpisodes(): Int
 
-    @Query("SELECT COALESCE(SUM(MIN(positionMs, durationMs)), 0) FROM episode_progress")
+    @Query("SELECT COALESCE(SUM(CASE WHEN durationMs > 0 THEN MIN(positionMs, durationMs) ELSE MIN(positionMs, 7200000) END), 0) FROM episode_progress")
     suspend fun totalWatchTimeMs(): Long
 
     @Query("SELECT COUNT(DISTINCT animeId) FROM episode_progress")

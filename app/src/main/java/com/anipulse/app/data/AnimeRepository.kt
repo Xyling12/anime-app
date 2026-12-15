@@ -25,8 +25,22 @@ class AnimeRepository @Inject constructor(
     ): List<ShikiAnime> = shikimori.animes(page = page, order = order, status = status, kind = kind, genre = genre)
         .filter(ContentPolicy::allowed)
 
-    suspend fun search(query: String): List<ShikiAnime> = shikimori.animes(search = query, limit = 30)
-        .filter(ContentPolicy::allowed)
+    suspend fun search(
+        query: String,
+        page: Int = 1,
+        order: String = "popularity",
+        status: String? = null,
+        kind: String? = null,
+        genre: String? = null,
+    ): List<ShikiAnime> = shikimori.animes(
+        page = page,
+        limit = 30,
+        order = order,
+        status = status,
+        kind = kind,
+        genre = genre,
+        search = query,
+    ).filter(ContentPolicy::allowed)
 
     suspend fun genres() = shikimori.genres()
 

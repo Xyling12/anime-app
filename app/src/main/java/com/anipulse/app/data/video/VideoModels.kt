@@ -85,6 +85,27 @@ data class SkipTimes(
     val recap: Skip? = null,
 )
 
+/**
+ * Убирает пересечение повтора с опенингом (все 3 случая):
+ * 1) повтор полностью внутри опенинга → null;
+ * 2) повтор начинается раньше опенинга и залезает на его старт → обрезаем до opening.start;
+ * 3) повтор начинается внутри опенинга и тянется после его конца → обрезаем от opening.stop.
+ * Если оставшийся кусок короче 15 с — отбрасываем.
+ */
+internal fun trimRecapAgainstOpening(recap: Skip?, opening: Skip?): Skip? {
+    if (recap == null || opening == null) return recap
+    if (recap.start >= opening.start && recap.stop <= opening.stop) return null
+    if (recap.start < opening.start && recap.stop > opening.start) {
+        val trimmed = Skip(recap.start, opening.start)
+        return trimmed.takeIf { it.stop - it.start >= 15 }
+    }
+    if (recap.start >= opening.start && recap.start < opening.stop && recap.stop > opening.stop) {
+        val trimmed = Skip(opening.stop, recap.stop)
+        return trimmed.takeIf { it.stop - it.start >= 15 }
+    }
+    return recap
+}
+
 /** Таймкоды для пропуска (в секундах). */
 data class Skip(val start: Int, val stop: Int) {
     /** Непустой интервал с корректными границами (исключает 0..0 и отрицательные значения). */

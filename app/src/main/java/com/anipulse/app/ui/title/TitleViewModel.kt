@@ -140,7 +140,18 @@ class TitleViewModel @Inject constructor(
         }
     }
 
+    fun refreshAuthState() {
+        val loggedIn = settings.authToken != null
+        val nick = settings.authNick
+        val changed = loggedIn != _state.value.isLoggedIn || nick != _state.value.myNick
+        if (changed) {
+            _state.update { it.copy(isLoggedIn = loggedIn, myNick = nick, ratingError = null) }
+            loadSocial()
+        }
+    }
+
     fun rate(score: Int) {
+        if (score !in 1..10) return
         // Не залогинен — покажем почему кнопка не сработала (раньше тихо возвращались).
         val b = bearer()
         if (b == null) {
@@ -148,57 +159,73 @@ class TitleViewModel @Inject constructor(
             if (BuildConfig.DEBUG) android.util.Log.w("TitleVM", "rate($score) aborted: no auth token")
             return
         }
-        // Не спамим запросами, пока предыдущий в полёте.
+        // Не спамим запросами, пока предыдущий в полёте, и не удаляем оценку при повторном выборе той же цифры.
         if (_state.value.ratingSending) return
-        // Запоминаем прежнюю оценку — нужна для отката при ошибке.
         val prevRating = _state.value.myRating
-        // Toggle: повторный клик по текущей оценке = удалить.
-        val isToggle = prevRating == score
+        if (prevRating == score) return
         // Оптимистичное обновление UI: подсветить сразу, до ответа сервера.
-        _state.update { it.copy(ratingSending = true, ratingError = null, myRating = if (isToggle) null else score) }
+        _state.update { it.copy(ratingSending = true, ratingError = null, myRating = score) }
         viewModelScope.launch {
             val result = runCatching {
-                if (isToggle) gateway.deleteRating(b, animeId)
-                else gateway.sendRating(b, com.anipulse.app.data.RatingRequest(animeId, score))
+                gateway.sendRating(b, com.anipulse.app.data.RatingRequest(animeId, score))
             }
-            result
-                .onSuccess { r ->
-                    if (!r.error.isNullOrBlank()) {
-                        // Сервер вернул 200, но в error — откатываем UI.
-                        if (BuildConfig.DEBUG) android.util.Log.w("TitleVM", "rate($score) server error: ${r.error}")
-                        _state.update {
-                            it.copy(ratingSending = false, ratingError = r.error, myRating = prevRating)
-                        }
-                    } else {
-                        _state.update {
-                            it.copy(
-                                ratingSending = false,
-                                ratingError = null,
-                                ratingAvg = r.avg,
-                                ratingCount = r.count,
-                                myRating = r.my,
-                            )
-                        }
+            applyRatingResult(result, prevRating, "Не удалось поставить оценку")
+        }
+    }
+
+    fun clearRating() {
+        val b = bearer()
+        if (b == null) {
+            _state.update { it.copy(ratingError = "Войдите в Профиле, чтобы изменить оценку") }
+            return
+        }
+        if (_state.value.ratingSending || _state.value.myRating == null) return
+        val prevRating = _state.value.myRating
+        _state.update { it.copy(ratingSending = true, ratingError = null, myRating = null) }
+        viewModelScope.launch {
+            val result = runCatching { gateway.deleteRating(b, animeId) }
+            applyRatingResult(result, prevRating, "Не удалось снять оценку")
+        }
+    }
+
+    private fun applyRatingResult(
+        result: Result<com.anipulse.app.data.RatingResponse>,
+        prevRating: Int?,
+        fallbackMsg: String,
+    ) {
+        result
+            .onSuccess { r ->
+                if (!r.error.isNullOrBlank()) {
+                    if (BuildConfig.DEBUG) android.util.Log.w("TitleVM", "rating server error: ${r.error}")
+                    _state.update {
+                        it.copy(ratingSending = false, ratingError = r.error, myRating = prevRating)
                     }
-                }
-                .onFailure { e ->
-                    if (BuildConfig.DEBUG) android.util.Log.e("TitleVM", "rate($score) failed", e)
-                    // Извлекаем тело ответа сервера ({"error":"Подтвердите почту"}),
-                    // а не сухой "HTTP 403" от Retrofit.
-                    val serverMsg = (e as? HttpException)?.response()?.errorBody()?.string()
-                        ?.let { runCatching { JSONObject(it).optString("error", "") }.getOrNull() }
-                        ?.takeIf { it.isNotBlank() }
-                    val friendly = serverMsg ?: (e.message ?: "Не удалось поставить оценку")
-                    // Откатываем оптимистичное обновление: возвращаем прежнюю оценку.
+                } else {
                     _state.update {
                         it.copy(
                             ratingSending = false,
-                            ratingError = friendly,
-                            myRating = prevRating,
+                            ratingError = null,
+                            ratingAvg = r.avg,
+                            ratingCount = r.count,
+                            myRating = r.my,
                         )
                     }
                 }
-        }
+            }
+            .onFailure { e ->
+                if (BuildConfig.DEBUG) android.util.Log.e("TitleVM", "rating request failed", e)
+                val serverMsg = (e as? HttpException)?.response()?.errorBody()?.string()
+                    ?.let { runCatching { JSONObject(it).optString("error", "") }.getOrNull() }
+                    ?.takeIf { it.isNotBlank() }
+                val friendly = serverMsg ?: (e.message ?: fallbackMsg)
+                _state.update {
+                    it.copy(
+                        ratingSending = false,
+                        ratingError = friendly,
+                        myRating = prevRating,
+                    )
+                }
+            }
     }
 
     fun clearRatingError() = _state.update { it.copy(ratingError = null) }

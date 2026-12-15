@@ -445,7 +445,7 @@ fun PlayerScreen(
                         TextButton(
                             onClick = {
                                 viewModel.dismissFinished()
-                                viewModel.setEpisode(state.episode)
+                                viewModel.setEpisode(state.episode, startOver = true)
                             },
                             modifier = Modifier
                                 .then(if (state.nextSequel == null) Modifier.focusRequester(finishedFocus) else Modifier)
@@ -546,7 +546,10 @@ private fun NativePlayer(
 
     val currentState by rememberUpdatedState(state)
     var loadedEpisode by remember { mutableIntStateOf(state.episode) }
+    var loadedReplayNonce by remember { mutableIntStateOf(state.replayNonce) }
     var loadedStreamKey by remember { mutableStateOf<String?>(null) }
+    var mediaReadyStreamKey by remember { mutableStateOf<String?>(null) }
+    var lastCloudSyncAtMs by remember { mutableLongStateOf(0L) }
     var isScrubbing by remember { mutableStateOf(false) }
     var milestonePromptCount by remember { mutableIntStateOf(0) }
     var milestoneDonateDialogOpen by remember { mutableStateOf(false) }
@@ -557,8 +560,10 @@ private fun NativePlayer(
             // или блокировке экрана — поэтому паузу ставим всегда.
             if (event == Lifecycle.Event.ON_STOP) {
                 exo.pause()
-                if (loadedStreamKey != null) {
-                    viewModel.saveProgress(exo.currentPosition, exo.duration.coerceAtLeast(0), loadedEpisode)
+                val dur = exo.duration
+                if (loadedStreamKey != null && mediaReadyStreamKey == loadedStreamKey && dur != C.TIME_UNSET && dur > 0L) {
+                    lastCloudSyncAtMs = System.currentTimeMillis()
+                    viewModel.saveProgress(exo.currentPosition, dur, loadedEpisode, pushCloud = true)
                     runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(context) }
                 }
             }
@@ -608,11 +613,108 @@ private fun NativePlayer(
     var selectedQuality by remember(state.stream, state.preferredQuality, preferFullHd) {
         mutableStateOf(state.stream?.pickQuality(state.preferredQuality, preferFullHd))
     }
-    // Флаги авто-пропуска (сброс на каждой новой серии)
-    var recapSkipped by remember(state.episode) { mutableStateOf(false) }
-    var openingSkipped by remember(state.episode) { mutableStateOf(false) }
-    var endingSkipped by remember(state.episode) { mutableStateOf(false) }
+    // Флаги авто-пропуска и ручного закрытия (сброс на каждой новой серии, смене озвучки или пересмотре)
+    val skipResetKey = Triple(state.episode, state.selectedDub?.id, state.replayNonce)
+    var recapAutoSkipped by remember(skipResetKey) { mutableStateOf(false) }
+    var openingAutoSkipped by remember(skipResetKey) { mutableStateOf(false) }
+    var endingAutoSkipped by remember(skipResetKey) { mutableStateOf(false) }
+    var recapDismissed by remember(skipResetKey) { mutableStateOf(false) }
+    var openingDismissed by remember(skipResetKey) { mutableStateOf(false) }
+    var endingDismissed by remember(skipResetKey) { mutableStateOf(false) }
+    var episodeFinishedHandled by remember(skipResetKey) { mutableStateOf(false) }
     var autoSkipEnding by remember { mutableStateOf(com.anipulse.app.data.PlayerUiPrefs.isAutoSkipEnding(context)) }
+
+    // Если возобновили просмотр прямо внутри интервала — не дёргаем автопропуск сразу после старта.
+    LaunchedEffect(skipResetKey, state.skipTimes, state.resumePositionMs) {
+        val resumeSec = state.resumePositionMs / 1000L
+        if (resumeSec < 3L) return@LaunchedEffect
+        state.skipTimes.recap?.let { r ->
+            if (resumeSec >= r.start + 3 && resumeSec < r.stop) recapAutoSkipped = true
+        }
+        state.skipTimes.opening?.let { op ->
+            if (resumeSec >= op.start + 3 && resumeSec < op.stop) openingAutoSkipped = true
+        }
+        state.skipTimes.ending?.let { ed ->
+            if (resumeSec >= ed.start + 3 && resumeSec < ed.stop) endingAutoSkipped = true
+        }
+    }
+
+    fun applyManualSeekRules(targetMs: Long) {
+        val dur = durationMs
+        if (dur <= 30_000L) return
+        val targetSec = targetMs / 1000L
+        val latest = currentState
+        latest.skipTimes.recap?.takeIf { it.isValidRecap(dur, latest.episode) }?.let { r ->
+            if (targetSec >= r.start && targetSec < r.stop) {
+                recapAutoSkipped = true
+                recapDismissed = false
+            } else if (targetSec < r.start - 2) {
+                recapDismissed = false
+            }
+        }
+        latest.skipTimes.opening?.takeIf { it.isValidOpening(dur) }?.let { op ->
+            if (targetSec >= op.start && targetSec < op.stop) {
+                openingAutoSkipped = true
+                openingDismissed = false
+            } else if (targetSec < op.start - 2) {
+                openingDismissed = false
+            }
+        }
+        latest.skipTimes.ending?.takeIf { it.isValidEnding(dur) }?.let { ed ->
+            if (targetSec >= ed.start && targetSec < ed.stop) {
+                endingAutoSkipped = true
+                endingDismissed = false
+            } else if (targetSec < ed.start - 2) {
+                endingDismissed = false
+            }
+        }
+    }
+
+    fun finishCurrentEpisode(
+        finishedEp: Int,
+        posMs: Long,
+        durMs: Long,
+        forceNext: Boolean,
+    ) {
+        if (episodeFinishedHandled) return
+        episodeFinishedHandled = true
+        lastCloudSyncAtMs = System.currentTimeMillis()
+        viewModel.markWatched(posMs, durMs, finishedEp)
+        val watchedCount = com.anipulse.app.data.PlayerUiPrefs.recordCompletedEpisode(
+            context = context,
+            animeId = currentState.animeId,
+            episode = finishedEp,
+        )
+        runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(context) }
+        if (sleepAtEpisodeEnd) {
+            sleepAtEpisodeEnd = false
+            exo.pause()
+            controlsVisible = true
+            Toast.makeText(context, "Таймер сна: серия завершена", Toast.LENGTH_SHORT).show()
+        } else if (
+            viewModel.hasNext() &&
+            com.anipulse.app.data.PlayerUiPrefs.shouldShowMilestoneDonate(
+                context = context,
+                isSupporter = currentState.supporter?.active == true,
+                watchedCount = watchedCount,
+            )
+        ) {
+            exo.pause()
+            milestonePromptCount = watchedCount
+        } else if ((forceNext || currentState.autoNextEpisode) && viewModel.hasNext()) {
+            loadedStreamKey = null
+            mediaReadyStreamKey = null
+            viewModel.nextEpisode()
+        } else if (!viewModel.hasNext()) {
+            loadedStreamKey = null
+            mediaReadyStreamKey = null
+            exo.pause()
+            viewModel.markSeasonFinished()
+        } else {
+            exo.pause()
+            controlsVisible = true
+        }
+    }
 
     LaunchedEffect(isInPipMode) {
         if (isInPipMode) {
@@ -647,20 +749,30 @@ private fun NativePlayer(
     }
 
     // Загрузка/смена потока (качество/источник) без пересоздания плеера.
-    LaunchedEffect(state.stream, selectedQuality) {
+    LaunchedEffect(state.stream, selectedQuality, state.replayNonce) {
         val s = state.stream
         if (s == null) {
             exo.pause()
+            mediaReadyStreamKey = null
             durationMs = 0L
+            positionMs = 0L
             return@LaunchedEffect
         }
         val q = selectedQuality ?: s.bestQuality()
         val url = s.byQuality[q] ?: s.byQuality.values.firstOrNull() ?: return@LaunchedEffect
-        // При первом запуске серии — сохранённая позиция из БД; при смене качества/озвучки той же серии — текущая позиция.
-        val sameEpisode = loadedStreamKey != null && loadedEpisode == state.episode
+        // При первом запуске/пересмотре серии — сохранённая позиция из БД (или 0);
+        // при смене качества/озвучки той же серии — текущая позиция.
+        val sameEpisode = loadedStreamKey != null &&
+            loadedEpisode == state.episode &&
+            loadedReplayNonce == state.replayNonce
         val resumeAt = if (sameEpisode && exo.currentMediaItem != null) exo.currentPosition else state.resumePositionMs
         loadedEpisode = state.episode
-        loadedStreamKey = url
+        loadedReplayNonce = state.replayNonce
+        val nextKey = "${state.episode}:${state.replayNonce}:$url"
+        loadedStreamKey = nextKey
+        mediaReadyStreamKey = null
+        durationMs = 0L
+        positionMs = resumeAt.coerceAtLeast(0L)
         val isLocal = s.isLocal
         val mediaUri = if (isLocal) {
             android.net.Uri.fromFile(java.io.File(url))
@@ -668,6 +780,8 @@ private fun NativePlayer(
             val safeUrl = runCatching { com.anipulse.app.data.download.HlsPlaylist.requireHttpsUrl(url) }.getOrNull()
             if (safeUrl == null) {
                 exo.pause()
+                loadedStreamKey = null
+                mediaReadyStreamKey = null
                 viewModel.reportPlaybackError("Небезопасная ссылка на видео")
                 return@LaunchedEffect
             }
@@ -686,8 +800,9 @@ private fun NativePlayer(
     }
     DisposableEffect(Unit) {
         onDispose {
-            if (loadedStreamKey != null) {
-                viewModel.saveProgress(exo.currentPosition, exo.duration.coerceAtLeast(0), loadedEpisode)
+            val dur = exo.duration
+            if (loadedStreamKey != null && mediaReadyStreamKey == loadedStreamKey && dur != C.TIME_UNSET && dur > 0L) {
+                viewModel.saveProgress(exo.currentPosition, dur, loadedEpisode, pushCloud = true)
                 runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(context) }
             }
             exo.release()
@@ -702,11 +817,22 @@ private fun NativePlayer(
 
     DisposableEffect(exo) {
         val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+                if (!playing && loadedStreamKey != null && mediaReadyStreamKey == loadedStreamKey && exo.playbackState != Player.STATE_ENDED) {
+                    val dur = exo.duration
+                    val nowMs = System.currentTimeMillis()
+                    if (dur != C.TIME_UNSET && dur > 0L && nowMs - lastCloudSyncAtMs >= 5_000L) {
+                        lastCloudSyncAtMs = nowMs
+                        viewModel.saveProgress(exo.currentPosition, dur, loadedEpisode, pushCloud = true)
+                    }
+                }
+            }
             override fun onTracksChanged(tracks: Tracks) { subtitleTracks = tracks }
             override fun onPlayerError(error: PlaybackException) {
                 buffering = false
                 isPlaying = false
+                mediaReadyStreamKey = null
                 if (viewModel.tryLowerQuality()) {
                     loadedStreamKey = null
                     Toast.makeText(context, "Снижаем качество из-за ошибки потока…", Toast.LENGTH_SHORT).show()
@@ -716,35 +842,21 @@ private fun NativePlayer(
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
                 buffering = playbackState == Player.STATE_BUFFERING
-                if (playbackState == Player.STATE_ENDED) {
-                    val finishedEp = loadedEpisode
-                    viewModel.markWatched(exo.currentPosition, exo.duration.coerceAtLeast(0), finishedEp)
-                    val watchedCount = com.anipulse.app.data.PlayerUiPrefs.recordCompletedEpisode(
-                        context = context,
-                        animeId = currentState.animeId,
-                        episode = finishedEp,
-                    )
-                    runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(context) }
-                    if (sleepAtEpisodeEnd) {
-                        sleepAtEpisodeEnd = false
-                        exo.pause()
-                        Toast.makeText(context, "Таймер сна: серия завершена", Toast.LENGTH_SHORT).show()
-                    } else if (
-                        viewModel.hasNext() &&
-                        com.anipulse.app.data.PlayerUiPrefs.shouldShowMilestoneDonate(
-                            context = context,
-                            isSupporter = currentState.supporter?.active == true,
-                            watchedCount = watchedCount,
-                        )
-                    ) {
-                        exo.pause()
-                        milestonePromptCount = watchedCount
-                    } else if (currentState.autoNextEpisode && viewModel.hasNext()) {
-                        loadedStreamKey = null
-                        viewModel.nextEpisode()
-                    } else if (!viewModel.hasNext()) {
-                        viewModel.markSeasonFinished()
+                if (playbackState == Player.STATE_READY) {
+                    val dur = exo.duration
+                    if (loadedStreamKey != null && dur != C.TIME_UNSET && dur > 0L) {
+                        mediaReadyStreamKey = loadedStreamKey
+                        durationMs = dur
                     }
+                }
+                if (playbackState == Player.STATE_ENDED) {
+                    val dur = exo.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: durationMs
+                    finishCurrentEpisode(
+                        finishedEp = loadedEpisode,
+                        posMs = exo.currentPosition,
+                        durMs = dur.coerceAtLeast(0L),
+                        forceNext = false,
+                    )
                 }
             }
         }
@@ -753,46 +865,80 @@ private fun NativePlayer(
     }
 
     // Как только ExoPlayer узнал реальную длительность текущей серии — запрашиваем точные таймкоды AniSkip
-    // с episodeLength, не перезапуская воспроизведение.
-    LaunchedEffect(state.episode, state.selectedDub?.id, state.stream, durationMs >= 60_000L) {
-        if (state.stream != null && loadedEpisode == state.episode && durationMs >= 60_000L) {
+    // с episodeLength, не перезапуская воспроизведение. Квантование по 5с отсекает мелкий дрейф качества.
+    val durationBucket = if (mediaReadyStreamKey == loadedStreamKey && durationMs >= 60_000L) {
+        ((durationMs / 1000L) / 5L).toInt() * 5
+    } else {
+        0
+    }
+    LaunchedEffect(state.episode, state.selectedDub?.id, state.stream, durationBucket) {
+        if (state.stream != null && loadedEpisode == state.episode && durationBucket >= 60) {
             viewModel.loadSkipTimesForDuration(state.episode, (durationMs / 1000L).toInt())
         }
     }
 
-    // Тик позиции + периодическое сохранение прогресса + авто-пропуск
+    // Тик позиции + периодическое сохранение прогресса (локально каждые 5с, в облако раз в 45с) + авто-пропуск
     LaunchedEffect(Unit) {
         var ticks = 0
         com.anipulse.app.ui.common.AppVisibility.foreground.collectLatest { active ->
             if (!active) return@collectLatest
             while (true) {
                 val latestState = currentState
-                if (!isScrubbing) {
-                    positionMs = exo.currentPosition
+                val streamReady = loadedStreamKey != null && mediaReadyStreamKey == loadedStreamKey
+                if (streamReady) {
+                    if (!isScrubbing) {
+                        positionMs = exo.currentPosition.coerceAtLeast(0L)
+                    }
+                    val rawDur = exo.duration
+                    if (rawDur != C.TIME_UNSET && rawDur > 0L) {
+                        durationMs = rawDur
+                    }
                 }
-                durationMs = exo.duration.coerceAtLeast(0)
                 isPlaying = exo.isPlaying
-                if (++ticks % 10 == 0 && exo.isPlaying && loadedStreamKey != null) {
-                    viewModel.saveProgress(exo.currentPosition, durationMs, loadedEpisode)
+                if (++ticks % 10 == 0 && exo.isPlaying && streamReady && durationMs > 0L) {
+                    val nowMs = System.currentTimeMillis()
+                    val shouldPush = nowMs - lastCloudSyncAtMs >= 45_000L
+                    if (shouldPush) lastCloudSyncAtMs = nowMs
+                    viewModel.saveProgress(exo.currentPosition, durationMs, loadedEpisode, pushCloud = shouldPush)
                 }
                 val sec = positionMs / 1000L
+                val durationSec = durationMs / 1000L
                 // Авто-пропуск работает СТРОГО по проверенным таймкодам (без «угадываний» 80/90с
-                // и без пропуска пролога на 1-й серии) и только во время обычного воспроизведения.
-                if (!isScrubbing && exo.isPlaying && loadedEpisode == latestState.episode && durationMs > 30_000L) {
+                // и без пропуска пролога на 1-й серии) и только когда текущий поток готов.
+                if (
+                    streamReady &&
+                    !isScrubbing &&
+                    exo.isPlaying &&
+                    loadedEpisode == latestState.episode &&
+                    durationMs > 30_000L
+                ) {
                     val validRecap = latestState.skipTimes.recap?.takeIf { it.isValidRecap(durationMs, latestState.episode) }
-                    if (latestState.autoSkipRecap && !recapSkipped && validRecap != null && sec >= validRecap.start && sec < validRecap.stop - 2) {
-                        exo.seekTo((validRecap.stop * 1000L).coerceAtMost(durationMs))
-                        recapSkipped = true
-                    }
                     val validOp = latestState.skipTimes.opening?.takeIf { it.isValidOpening(durationMs) }
-                    if (latestState.autoSkipOpening && !openingSkipped && validOp != null && sec >= validOp.start && sec < validOp.stop - 2) {
-                        exo.seekTo((validOp.stop * 1000L).coerceAtMost(durationMs))
-                        openingSkipped = true
-                    }
                     val validEd = latestState.skipTimes.ending?.takeIf { it.isValidEnding(durationMs) }
-                    if (autoSkipEnding && !endingSkipped && validEd != null && sec >= validEd.start && sec < validEd.stop - 2) {
-                        exo.seekTo((validEd.stop * 1000L).coerceAtMost(durationMs))
-                        endingSkipped = true
+                    if (latestState.autoSkipRecap && !recapAutoSkipped && validRecap != null && sec >= validRecap.start && sec < validRecap.stop - 2) {
+                        val targetMs = (validRecap.stop * 1000L).coerceAtMost(durationMs)
+                        exo.seekTo(targetMs)
+                        positionMs = targetMs
+                        recapAutoSkipped = true
+                    } else if (latestState.autoSkipOpening && !openingAutoSkipped && validOp != null && sec >= validOp.start && sec < validOp.stop - 2) {
+                        val targetMs = (validOp.stop * 1000L).coerceAtMost(durationMs)
+                        exo.seekTo(targetMs)
+                        positionMs = targetMs
+                        openingAutoSkipped = true
+                    } else if (autoSkipEnding && !endingAutoSkipped && validEd != null && sec >= validEd.start && sec < validEd.stop - 2) {
+                        endingAutoSkipped = true
+                        if (validEd.stop.toLong() >= durationSec - 5L) {
+                            finishCurrentEpisode(
+                                finishedEp = loadedEpisode,
+                                posMs = durationMs,
+                                durMs = durationMs,
+                                forceNext = false,
+                            )
+                        } else {
+                            val targetMs = (validEd.stop * 1000L).coerceAtMost(durationMs)
+                            exo.seekTo(targetMs)
+                            positionMs = targetMs
+                        }
                     }
                 }
                 delay(500)
@@ -818,6 +964,7 @@ private fun NativePlayer(
         val target = (basePos + deltaMs).coerceIn(0L, maxPos)
         positionMs = target
         lastSeekAtMs = now
+        applyManualSeekRules(target)
         exo.seekTo(target)
         seekFeedback = if (deltaMs < 0L) -1 else 1
         seekTick++
@@ -856,8 +1003,12 @@ private fun NativePlayer(
         val waitMs = (sleepTimerEndMs - System.currentTimeMillis()).coerceAtLeast(0L)
         delay(waitMs)
         exo.pause()
-        if (loadedStreamKey != null) {
-            viewModel.saveProgress(exo.currentPosition, exo.duration.coerceAtLeast(0), loadedEpisode)
+        if (loadedStreamKey != null && mediaReadyStreamKey == loadedStreamKey) {
+            val dur = exo.duration
+            if (dur != C.TIME_UNSET && dur > 0L) {
+                lastCloudSyncAtMs = System.currentTimeMillis()
+                viewModel.saveProgress(exo.currentPosition, dur, loadedEpisode, pushCloud = true)
+            }
             runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(context) }
         }
         sleepTimerEndMs = 0L
@@ -918,10 +1069,15 @@ private fun NativePlayer(
                     }
                     Key.MediaNext -> {
                         if (viewModel.hasNext()) {
-                            if (loadedStreamKey != null) {
-                                viewModel.saveProgress(exo.currentPosition, exo.duration.coerceAtLeast(0), loadedEpisode)
-                                loadedStreamKey = null
+                            if (loadedStreamKey != null && mediaReadyStreamKey == loadedStreamKey) {
+                                val dur = exo.duration
+                                if (dur != C.TIME_UNSET && dur > 0L) {
+                                    lastCloudSyncAtMs = System.currentTimeMillis()
+                                    viewModel.saveProgress(exo.currentPosition, dur, loadedEpisode, pushCloud = true)
+                                }
                             }
+                            loadedStreamKey = null
+                            mediaReadyStreamKey = null
                             viewModel.nextEpisode()
                             controlsVisible = true
                         }
@@ -929,10 +1085,15 @@ private fun NativePlayer(
                     }
                     Key.MediaPrevious -> {
                         if (viewModel.hasPrev()) {
-                            if (loadedStreamKey != null) {
-                                viewModel.saveProgress(exo.currentPosition, exo.duration.coerceAtLeast(0), loadedEpisode)
-                                loadedStreamKey = null
+                            if (loadedStreamKey != null && mediaReadyStreamKey == loadedStreamKey) {
+                                val dur = exo.duration
+                                if (dur != C.TIME_UNSET && dur > 0L) {
+                                    lastCloudSyncAtMs = System.currentTimeMillis()
+                                    viewModel.saveProgress(exo.currentPosition, dur, loadedEpisode, pushCloud = true)
+                                }
                             }
+                            loadedStreamKey = null
+                            mediaReadyStreamKey = null
                             viewModel.prevEpisode()
                             controlsVisible = true
                         }
@@ -1157,11 +1318,13 @@ private fun NativePlayer(
                         color = MaterialTheme.colorScheme.primary,
                         trackColor = Color(0x55FFFFFF),
                     )
-                    state.skipTimes.opening?.takeIf { it.isValidOpening(durationMs) }?.let { op ->
-                        SeekMarker(op.stop * 1000L / durationMs.toFloat(), Color(0xFFFFD54F))
-                    }
-                    state.skipTimes.ending?.takeIf { it.isValidEnding(durationMs) }?.let { ed ->
-                        SeekMarker(ed.start * 1000L / durationMs.toFloat(), Color(0xFFFF8A65))
+                    if (mediaReadyStreamKey == loadedStreamKey && durationMs > 30_000L) {
+                        state.skipTimes.opening?.takeIf { it.isValidOpening(durationMs) }?.let { op ->
+                            SeekMarker(op.stop * 1000L / durationMs.toFloat(), Color(0xFFFFD54F))
+                        }
+                        state.skipTimes.ending?.takeIf { it.isValidEnding(durationMs) }?.let { ed ->
+                            SeekMarker(ed.start * 1000L / durationMs.toFloat(), Color(0xFFFF8A65))
+                        }
                     }
                 }
                 Text(
@@ -1326,10 +1489,15 @@ private fun NativePlayer(
                 ) {
                     IconButton(
                         onClick = {
-                            if (loadedStreamKey != null) {
-                                viewModel.saveProgress(exo.currentPosition, exo.duration.coerceAtLeast(0), loadedEpisode)
-                                loadedStreamKey = null
+                            if (loadedStreamKey != null && mediaReadyStreamKey == loadedStreamKey) {
+                                val dur = exo.duration
+                                if (dur != C.TIME_UNSET && dur > 0L) {
+                                    lastCloudSyncAtMs = System.currentTimeMillis()
+                                    viewModel.saveProgress(exo.currentPosition, dur, loadedEpisode, pushCloud = true)
+                                }
                             }
+                            loadedStreamKey = null
+                            mediaReadyStreamKey = null
                             viewModel.prevEpisode()
                             controlsVisible = true
                         },
@@ -1382,10 +1550,15 @@ private fun NativePlayer(
                     }
                     IconButton(
                         onClick = {
-                            if (loadedStreamKey != null) {
-                                viewModel.saveProgress(exo.currentPosition, exo.duration.coerceAtLeast(0), loadedEpisode)
-                                loadedStreamKey = null
+                            if (loadedStreamKey != null && mediaReadyStreamKey == loadedStreamKey) {
+                                val dur = exo.duration
+                                if (dur != C.TIME_UNSET && dur > 0L) {
+                                    lastCloudSyncAtMs = System.currentTimeMillis()
+                                    viewModel.saveProgress(exo.currentPosition, dur, loadedEpisode, pushCloud = true)
+                                }
                             }
+                            loadedStreamKey = null
+                            mediaReadyStreamKey = null
                             viewModel.nextEpisode()
                             controlsVisible = true
                         },
@@ -1430,6 +1603,7 @@ private fun NativePlayer(
                                     if (durationMs > 0) { positionMs = (frac * durationMs).toLong() }
                                 },
                                 onValueChangeFinished = {
+                                    applyManualSeekRules(positionMs)
                                     exo.seekTo(positionMs)
                                     isScrubbing = false
                                 },
@@ -1481,7 +1655,7 @@ private fun NativePlayer(
                                 },
                             )
                             // Метки: конец опенинга (жёлтая), начало эндинга (оранжевая)
-                            if (durationMs > 0) {
+                            if (mediaReadyStreamKey == loadedStreamKey && durationMs > 30_000L) {
                                 state.skipTimes.opening?.takeIf { it.isValidOpening(durationMs) }?.let { op ->
                                     SeekMarker(op.stop * 1000L / durationMs.toFloat(), Color(0xFFFFD54F))
                                 }
@@ -1577,76 +1751,67 @@ private fun NativePlayer(
             }
         }
 
-        if (!isInPipMode && !screenLocked) {
-            // Кнопка «Пропустить опенинг»: показываем ТОЛЬКО по реальным проверенным таймкодам
-            // (AniLibria / AniSkip), без слепого фолбэка на 90с.
-            run {
-                val op = state.skipTimes.opening?.takeIf { it.isValidOpening(durationMs) }
-                val sec = positionMs / 1000L
-                if (!openingSkipped && op != null && sec >= op.start.toLong() && sec < (op.stop - 1).coerceAtLeast(op.start + 1).toLong()) {
-                    TextButton(
-                        onClick = {
-                            exo.seekTo((op.stop * 1000L).coerceAtMost(durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE))
-                            openingSkipped = true
-                        },
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(bottom = 128.dp, end = 16.dp)
-                            .focusProperties {
-                                down = if (controlsVisible) seekBarFocusRequester else FocusRequester.Default
-                                up = if (controlsVisible) playButtonFocusRequester else FocusRequester.Default
-                            }
-                            .tvFocusHighlight(RoundedCornerShape(8.dp))
-                            .background(Color(0xCC000000), RoundedCornerShape(8.dp)),
-                    ) {
-                        Text("Пропустить опенинг", color = Color.White)
-                        Spacer(Modifier.width(4.dp))
-                        Icon(Icons.Filled.SkipNext, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                    }
-                }
+        // Единая приоритетная кнопка пропуска (Следующая серия > Опенинг > Повтор > Эндинг):
+        // никогда не перекрывает другие кнопки, не мелькает во время буферизации/смены серии
+        // и учитывает вырез экрана (displayCutout).
+        val streamReadyForSkip = loadedStreamKey != null &&
+            mediaReadyStreamKey == loadedStreamKey &&
+            loadedEpisode == state.episode &&
+            durationMs > 30_000L
+        val activeSkipCta: String? = if (!isInPipMode && !screenLocked && !overlayActive && !anyMenuOpen && streamReadyForSkip) {
+            val sec = positionMs / 1000L
+            val durationSec = durationMs / 1000L
+            val op = state.skipTimes.opening?.takeIf { it.isValidOpening(durationMs) }
+            val recap = state.skipTimes.recap?.takeIf { it.isValidRecap(durationMs, state.episode) }
+            val ed = state.skipTimes.ending?.takeIf { it.isValidEnding(durationMs) }
+            val endingNearEnd = ed != null && ed.stop.toLong() >= durationSec - 12L
+            val showNextBtn = viewModel.hasNext() && durationSec > 60L && (
+                (ed != null && sec >= ed.start.toLong() && endingNearEnd) ||
+                    (sec > 60L && durationSec - sec <= 25L)
+                )
+            val showSkipOp = !openingDismissed && op != null &&
+                sec >= op.start.toLong() && sec < (op.stop - 1).coerceAtLeast(op.start + 1).toLong()
+            val showSkipRecap = !recapDismissed && recap != null &&
+                sec >= recap.start.toLong() && sec < (recap.stop - 1).coerceAtLeast(recap.start + 1).toLong()
+            val showSkipEd = !endingDismissed && ed != null &&
+                sec >= ed.start.toLong() && sec < (ed.stop - 1).coerceAtLeast(ed.start + 1).toLong()
+            when {
+                showNextBtn -> "next"
+                showSkipOp -> "op"
+                showSkipRecap -> "recap"
+                showSkipEd -> "ed"
+                else -> null
             }
+        } else {
+            null
+        }
 
-            // Кнопка «Следующая серия» (в конце серии / на финальном эндинге) либо
-            // «Пропустить эндинг» (если после титров идёт длинная сцена после титров).
-            run {
-                val ed = state.skipTimes.ending?.takeIf { it.isValidEnding(durationMs) }
-                val sec = positionMs / 1000L
-                val durationSec = durationMs / 1000L
-                val endingNearEnd = ed != null && ed.stop.toLong() >= durationSec - 60L
-                val showNextBtn = viewModel.hasNext() && durationSec > 60L && (
-                    (ed != null && sec >= ed.start.toLong() && endingNearEnd) ||
-                        (sec > 60L && durationSec - sec <= 25L)
-                    )
-                if (showNextBtn) {
+        if (activeSkipCta != null) {
+            val skipBottomPad = when {
+                controlsVisible -> 118.dp
+                seekFeedback != 0 -> 78.dp
+                else -> 24.dp
+            }
+            val skipModifier = Modifier
+                .align(Alignment.BottomEnd)
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                .padding(bottom = skipBottomPad, end = 16.dp)
+                .focusProperties {
+                    down = if (controlsVisible) seekBarFocusRequester else FocusRequester.Default
+                    up = if (controlsVisible) playButtonFocusRequester else FocusRequester.Default
+                }
+            when (activeSkipCta) {
+                "next" -> {
                     TextButton(
                         onClick = {
-                            viewModel.markWatched(positionMs, durationMs, loadedEpisode)
-                            val watchedCount = com.anipulse.app.data.PlayerUiPrefs.recordCompletedEpisode(
-                                context = context,
-                                animeId = state.animeId,
-                                episode = loadedEpisode,
+                            finishCurrentEpisode(
+                                finishedEp = loadedEpisode,
+                                posMs = positionMs,
+                                durMs = durationMs,
+                                forceNext = true,
                             )
-                            if (
-                                com.anipulse.app.data.PlayerUiPrefs.shouldShowMilestoneDonate(
-                                    context = context,
-                                    isSupporter = state.supporter?.active == true,
-                                    watchedCount = watchedCount,
-                                )
-                            ) {
-                                exo.pause()
-                                milestonePromptCount = watchedCount
-                            } else {
-                                loadedStreamKey = null
-                                viewModel.nextEpisode()
-                            }
                         },
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(bottom = if (controlsVisible) 114.dp else 72.dp, end = 16.dp)
-                            .focusProperties {
-                                down = if (controlsVisible) seekBarFocusRequester else FocusRequester.Default
-                                up = if (controlsVisible) playButtonFocusRequester else FocusRequester.Default
-                            }
+                        modifier = skipModifier
                             .tvFocusHighlight(RoundedCornerShape(8.dp), borderColor = Color.White)
                             .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp)),
                     ) {
@@ -1655,25 +1820,78 @@ private fun NativePlayer(
                         Spacer(Modifier.width(4.dp))
                         Icon(Icons.Filled.SkipNext, contentDescription = null, tint = onPrimary, modifier = Modifier.size(16.dp))
                     }
-                } else if (!endingSkipped && ed != null && sec >= ed.start.toLong() && sec < (ed.stop - 1).coerceAtLeast(ed.start + 1).toLong()) {
-                    TextButton(
-                        onClick = {
-                            exo.seekTo((ed.stop * 1000L).coerceAtMost(durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE))
-                            endingSkipped = true
-                        },
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(bottom = if (controlsVisible) 114.dp else 72.dp, end = 16.dp)
-                            .focusProperties {
-                                down = if (controlsVisible) seekBarFocusRequester else FocusRequester.Default
-                                up = if (controlsVisible) playButtonFocusRequester else FocusRequester.Default
-                            }
-                            .tvFocusHighlight(RoundedCornerShape(8.dp))
-                            .background(Color(0xCC000000), RoundedCornerShape(8.dp)),
-                    ) {
-                        Text("Пропустить эндинг", color = Color.White)
-                        Spacer(Modifier.width(4.dp))
-                        Icon(Icons.Filled.SkipNext, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                }
+                "op" -> {
+                    val op = state.skipTimes.opening
+                    if (op != null) {
+                        TextButton(
+                            onClick = {
+                                val target = (op.stop * 1000L).coerceAtMost(durationMs)
+                                exo.seekTo(target)
+                                positionMs = target
+                                openingDismissed = true
+                                openingAutoSkipped = true
+                            },
+                            modifier = skipModifier
+                                .tvFocusHighlight(RoundedCornerShape(8.dp))
+                                .background(Color(0xCC000000), RoundedCornerShape(8.dp)),
+                        ) {
+                            Text("Пропустить опенинг", color = Color.White)
+                            Spacer(Modifier.width(4.dp))
+                            Icon(Icons.Filled.SkipNext, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+                "recap" -> {
+                    val recap = state.skipTimes.recap
+                    if (recap != null) {
+                        TextButton(
+                            onClick = {
+                                val target = (recap.stop * 1000L).coerceAtMost(durationMs)
+                                exo.seekTo(target)
+                                positionMs = target
+                                recapDismissed = true
+                                recapAutoSkipped = true
+                            },
+                            modifier = skipModifier
+                                .tvFocusHighlight(RoundedCornerShape(8.dp))
+                                .background(Color(0xCC000000), RoundedCornerShape(8.dp)),
+                        ) {
+                            Text("Пропустить повтор", color = Color.White)
+                            Spacer(Modifier.width(4.dp))
+                            Icon(Icons.Filled.SkipNext, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+                "ed" -> {
+                    val ed = state.skipTimes.ending
+                    if (ed != null) {
+                        TextButton(
+                            onClick = {
+                                val durationSec = durationMs / 1000L
+                                endingDismissed = true
+                                endingAutoSkipped = true
+                                if (ed.stop.toLong() >= durationSec - 5L) {
+                                    finishCurrentEpisode(
+                                        finishedEp = loadedEpisode,
+                                        posMs = durationMs,
+                                        durMs = durationMs,
+                                        forceNext = false,
+                                    )
+                                } else {
+                                    val target = (ed.stop * 1000L).coerceAtMost(durationMs)
+                                    exo.seekTo(target)
+                                    positionMs = target
+                                }
+                            },
+                            modifier = skipModifier
+                                .tvFocusHighlight(RoundedCornerShape(8.dp))
+                                .background(Color(0xCC000000), RoundedCornerShape(8.dp)),
+                        ) {
+                            Text("Пропустить эндинг", color = Color.White)
+                            Spacer(Modifier.width(4.dp))
+                            Icon(Icons.Filled.SkipNext, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
             }
@@ -1690,41 +1908,14 @@ private fun NativePlayer(
             )
         }
 
-        if (!isInPipMode && !screenLocked) {
-            // Кнопка «Пропустить повтор»: показывается ТОЛЬКО по реальному таймкоду recap из AniSkip
-            // и никогда не показывается на 1-й серии или вместо пролога перед опенингом.
-            run {
-                val sec = positionMs / 1000L
-                val recap = state.skipTimes.recap?.takeIf { it.isValidRecap(durationMs, state.episode) }
-                if (!recapSkipped && recap != null && sec >= recap.start.toLong() && sec < (recap.stop - 1).coerceAtLeast(recap.start + 1).toLong()) {
-                    TextButton(
-                        onClick = {
-                            exo.seekTo((recap.stop * 1000L).coerceAtMost(durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE))
-                            recapSkipped = true
-                        },
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(bottom = 184.dp, end = 16.dp)
-                            .focusProperties {
-                                down = if (controlsVisible) seekBarFocusRequester else FocusRequester.Default
-                                up = if (controlsVisible) playButtonFocusRequester else FocusRequester.Default
-                            }
-                            .tvFocusHighlight(RoundedCornerShape(8.dp))
-                            .background(Color(0xCC000000), RoundedCornerShape(8.dp)),
-                    ) {
-                        Text("Пропустить повтор", color = Color.White)
-                        Spacer(Modifier.width(4.dp))
-                        Icon(Icons.Filled.SkipNext, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                    }
-                }
-            }
-
-            if (!controlsVisible) {
-                com.anipulse.app.ui.common.AgeRatingBadge(
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
-                    rating = state.rating,
-                )
-            }
+        if (!isInPipMode && !screenLocked && !controlsVisible && activeSkipCta == null) {
+            com.anipulse.app.ui.common.AgeRatingBadge(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                    .padding(12.dp),
+                rating = state.rating,
+            )
         }
 
         // Панель настроек плеера
@@ -2084,6 +2275,7 @@ private fun NativePlayer(
                     milestonePromptCount = 0
                     if (viewModel.hasNext()) {
                         loadedStreamKey = null
+                        mediaReadyStreamKey = null
                         viewModel.nextEpisode()
                     }
                 },

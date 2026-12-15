@@ -51,7 +51,8 @@ class AnilibriaSource @Inject constructor(
         }
 
         val release = resolveRelease(names) ?: return emptyList()
-        val count = maxOf(release.episodesTotal, release.episodes.size)
+        val integerEpCount = release.episodes.count { it.ordinal == it.ordinal.toInt().toFloat() }
+        val count = maxOf(release.episodesTotal, integerEpCount)
         if (count == 0) return emptyList()
         val has1080 = release.episodes.isEmpty() || release.episodes.any { !it.hls1080.isNullOrBlank() }
         return listOf(
@@ -69,9 +70,9 @@ class AnilibriaSource @Inject constructor(
 
     override suspend fun episodeStream(dub: Dub, episode: Int): EpisodeStream? {
         val releaseId = dub.ref.toLongOrNull() ?: return null
+        val targetOrdinal = episode.toFloat()
         releaseCache[releaseId]?.let { cached ->
-            val ep = cached.episodes.firstOrNull { it.ordinal.toInt() == episode }
-                ?: cached.episodes.getOrNull(episode - 1)
+            val ep = cached.episodes.firstOrNull { it.ordinal == targetOrdinal }
             if (ep != null) {
                 val quality = buildMap {
                     ep.hls480?.let { raw -> runCatching { HlsPlaylist.requireHttpsUrl(raw) }.getOrNull()?.let { put(480, it) } }
@@ -81,17 +82,15 @@ class AnilibriaSource @Inject constructor(
                 if (quality.isNotEmpty()) {
                     return EpisodeStream(
                         byQuality = quality,
-                        opening = ep.opening?.toSkip(),
-                        ending = ep.ending?.toSkip()?.takeIf { it.start > 0 },
+                        opening = ep.opening?.toOpeningSkip(),
+                        ending = ep.ending?.toEndingSkip(),
                     )
                 }
             }
         }
 
         val release = try { api.release(releaseId) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } ?: return null
-        val ep = release.episodes.firstOrNull { it.ordinal.toInt() == episode }
-            ?: release.episodes.getOrNull(episode - 1)
-            ?: return null
+        val ep = release.episodes.firstOrNull { it.ordinal == targetOrdinal } ?: return null
 
         val quality = buildMap {
             ep.hls480?.let { raw -> runCatching { HlsPlaylist.requireHttpsUrl(raw) }.getOrNull()?.let { put(480, it) } }
@@ -102,8 +101,8 @@ class AnilibriaSource @Inject constructor(
 
         return EpisodeStream(
             byQuality = quality,
-            opening = ep.opening?.toSkip(),
-            ending = ep.ending?.toSkip()?.takeIf { it.start > 0 },
+            opening = ep.opening?.toOpeningSkip(),
+            ending = ep.ending?.toEndingSkip(),
         )
     }
 
@@ -124,16 +123,29 @@ class AnilibriaSource @Inject constructor(
 
     private fun String.normalize() = lowercase().replace(Regex("[^a-zа-яё0-9]"), "")
 
-    private fun com.anipulse.app.data.anilibria.AlSkip.toSkip(): Skip? {
-        val s = start ?: return null
-        val e = stop ?: return null
-        return Skip(s, e).takeIf { it.isValidInterval() }
-    }
+    private fun com.anipulse.app.data.anilibria.AlSkip.toOpeningSkip(): Skip? =
+        sanitizeAnilibriaSkip(start, stop, isOpening = true)
 
-    private fun AnilibriaFindSkip.toSkip(): Skip? {
-        val s = start ?: return null
-        val e = stop ?: return null
-        return Skip(s, e).takeIf { it.isValidInterval() }
+    private fun com.anipulse.app.data.anilibria.AlSkip.toEndingSkip(): Skip? =
+        sanitizeAnilibriaSkip(start, stop, isOpening = false)
+
+    private fun AnilibriaFindSkip.toOpeningSkip(): Skip? =
+        sanitizeAnilibriaSkip(start, stop, isOpening = true)
+
+    private fun AnilibriaFindSkip.toEndingSkip(): Skip? =
+        sanitizeAnilibriaSkip(start, stop, isOpening = false)
+}
+
+internal fun sanitizeAnilibriaSkip(start: Int?, stop: Int?, isOpening: Boolean): Skip? {
+    val s = start ?: return null
+    val e = stop ?: return null
+    val skip = Skip(s, e)
+    if (!skip.isValidInterval()) return null
+    val len = e - s
+    return if (isOpening) {
+        skip.takeIf { len in 25..240 }
+    } else {
+        skip.takeIf { s > 0 && len in 10..300 }
     }
 }
 

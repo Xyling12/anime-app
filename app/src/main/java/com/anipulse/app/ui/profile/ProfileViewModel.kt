@@ -71,6 +71,7 @@ data class ProfileState(
     val adminSupporterError: String? = null,
     val rank: Int = 0,
     val rankedEpisodes: Int? = null,
+    val rankedWatchHours: Double? = null,
     val totalParticipants: Int = 0,
     val level: Int = 1,
     val levelTitle: String = "Новичок",
@@ -143,8 +144,7 @@ class ProfileViewModel @Inject constructor(
             val token = settings.authToken
             runCatching { syncRepository.syncAll() }
             if (settings.authToken != token) return@launch
-            refresh()
-            syncStatsToServer()
+            refreshLocalStatsNow()
             refreshStatsAndLeaderboard()
         }
         refreshMe()
@@ -228,8 +228,7 @@ class ProfileViewModel @Inject constructor(
                 settings.authNick = resp.nick
                 settings.authEmail = resp.email
                 runCatching { syncRepository.syncAll() }
-                refresh()
-                syncStatsToServer()
+                refreshLocalStatsNow()
                 refreshStatsAndLeaderboard()
                 _state.update { it.copy(nick = resp.nick, email = resp.email, authBusy = false, authError = null) }
                 runCatching { gateway.me("Bearer ${resp.token}") }.onSuccess { me ->
@@ -541,11 +540,23 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
-    /** Подтянуть аккаунт после возврата из OAuth-браузера (токен кладёт MainActivity). */
+    /** Подтянуть аккаунт и настройки плеера после возврата из OAuth или плеера. */
     fun syncFromSettings() {
         val nick = settings.authNick
         val token = settings.authToken
         val authChanged = nick != _state.value.nick || (token != null && _state.value.userId == 0L)
+        _state.update {
+            it.copy(
+                autoSkipOpening = settings.autoSkipOpening,
+                autoSkipRecap = settings.autoSkipRecap,
+                autoSkipEnding = com.anipulse.app.data.PlayerUiPrefs.isAutoSkipEnding(context),
+                autoNextEpisode = settings.autoNextEpisode,
+                preferredDubType = settings.preferredDubType,
+                preferredQuality = settings.preferredQuality,
+                downloadWifiOnly = settings.downloadWifiOnly,
+                anime4kEnabled = com.anipulse.app.data.PlayerUiPrefs.isAnime4kEnabled(context),
+            )
+        }
         if (authChanged) {
             _state.update { it.copy(nick = nick, email = settings.authEmail, avatarId = settings.avatarId, admin = settings.authAdmin) }
             token?.let { t ->
@@ -570,12 +581,23 @@ class ProfileViewModel @Inject constructor(
                             }
                             if (me.admin) refreshAnalytics()
                             runCatching { syncRepository.syncAll() }
-                            refresh()
-                            syncStatsToServer()
+                            refreshLocalStatsNow()
                             refreshStatsAndLeaderboard()
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /** Обновление локальных и серверных счётчиков при возврате на вкладку «Профиль». */
+    fun onResumeRefresh() {
+        syncFromSettings()
+        refreshMe()
+        viewModelScope.launch {
+            refreshLocalStatsNow()
+            if (!_state.value.leaderboardBusy) {
+                refreshStatsAndLeaderboard()
             }
         }
     }
@@ -616,52 +638,31 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
-    /**
-     * Отправка своей статистики на сервер (для карточки пользователя, которую видят другие).
-     * Просмотры хранятся только локально в Room, поэтому сервер узнаёт их отсюда.
-     */
-    private fun syncStatsToServer() {
-        val token = settings.authToken ?: return
-        viewModelScope.launch {
-            val stats = com.anipulse.app.data.UserStats(
-                watchedEpisodes = runCatching { progressDao.watchedEpisodes() }.getOrDefault(0),
-                watchMinutes = (runCatching { progressDao.totalWatchTimeMs() }.getOrDefault(0L) / 60000L).toInt(),
-                startedTitles = runCatching { progressDao.startedTitles() }.getOrDefault(0),
-                favoritesCount = runCatching { favoriteDao.count() }.getOrDefault(0),
+    private suspend fun refreshLocalStatsNow() {
+        val token = settings.authToken
+        val watchedEpisodes = runCatching { progressDao.watchedEpisodes() }.getOrDefault(0)
+        val watchTimeMs = runCatching { progressDao.totalWatchTimeMs() }.getOrDefault(0L)
+        val startedTitles = runCatching { progressDao.startedTitles() }.getOrDefault(0)
+        val favoritesCount = runCatching { favoriteDao.count() }.getOrDefault(0)
+        val watchingTitles = runCatching { favoriteDao.countByStatus("watching") }.getOrDefault(0)
+        val plannedTitles = runCatching { favoriteDao.countByStatus("planned") }.getOrDefault(0)
+        val completedTitles = runCatching { favoriteDao.countByStatus("completed") }.getOrDefault(0)
+        if (settings.authToken != token) return
+        _state.update {
+            it.copy(
+                watchedEpisodes = watchedEpisodes,
+                watchTimeMs = watchTimeMs,
+                startedTitles = startedTitles,
+                favoritesCount = favoritesCount,
+                watchingTitles = watchingTitles,
+                plannedTitles = plannedTitles,
+                completedTitles = completedTitles,
             )
-            runCatching {
-                gateway.updateProfile(
-                    "Bearer $token",
-                    com.anipulse.app.data.ProfileUpdateRequest(stats = stats),
-                )
-            }
         }
     }
 
-
     fun refresh() {
-        viewModelScope.launch {
-            val token = settings.authToken
-            val watchedEpisodes = runCatching { progressDao.watchedEpisodes() }.getOrDefault(0)
-            val watchTimeMs = runCatching { progressDao.totalWatchTimeMs() }.getOrDefault(0L)
-            val startedTitles = runCatching { progressDao.startedTitles() }.getOrDefault(0)
-            val favoritesCount = runCatching { favoriteDao.count() }.getOrDefault(0)
-            val watchingTitles = runCatching { favoriteDao.countByStatus("watching") }.getOrDefault(0)
-            val plannedTitles = runCatching { favoriteDao.countByStatus("planned") }.getOrDefault(0)
-            val completedTitles = runCatching { favoriteDao.countByStatus("completed") }.getOrDefault(0)
-            if (settings.authToken != token) return@launch
-            _state.update {
-                it.copy(
-                    watchedEpisodes = watchedEpisodes,
-                    watchTimeMs = watchTimeMs,
-                    startedTitles = startedTitles,
-                    favoritesCount = favoritesCount,
-                    watchingTitles = watchingTitles,
-                    plannedTitles = plannedTitles,
-                    completedTitles = completedTitles,
-                )
-            }
-        }
+        viewModelScope.launch { refreshLocalStatsNow() }
     }
 
     fun refreshStatsAndLeaderboard(period: String = _state.value.leaderboardPeriod) {

@@ -214,14 +214,23 @@ fun UserCardSheet(
                         )
                     }
                     Spacer(Modifier.height(14.dp))
+                    val watchedEp = c.stats?.watchedEpisodes ?: 0
+                    val watchMin = c.stats?.watchMinutes ?: 0
+                    val startedCnt = c.stats?.startedTitles ?: 0
+                    val watchValue = if (watchMin >= 60) {
+                        val h = kotlin.math.round((watchMin / 60.0) * 10.0) / 10.0
+                        if (h == h.toLong().toDouble()) "${h.toLong()}ч" else String.format(Locale.US, "%.1fч", h)
+                    } else {
+                        "${watchMin}м"
+                    }
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                     ) {
-                        StatCell("${c.stats?.watchedEpisodes ?: 0}", "серий")
-                        StatCell("${(c.stats?.watchMinutes ?: 0) / 60}ч", "просмотра")
-                        StatCell("${c.stats?.startedTitles ?: 0}", "тайтлов")
-                        StatCell("${c.commentsCount}", "комментов")
+                        StatCell("$watchedEp", pluralRu(watchedEp, "серия", "серии", "серий"))
+                        StatCell(watchValue, "просмотра")
+                        StatCell("$startedCnt", pluralRu(startedCnt, "тайтл", "тайтла", "тайтлов"))
+                        StatCell("${c.commentsCount}", pluralRu(c.commentsCount, "коммент", "коммента", "комментов"))
                     }
                     c.favoriteGenre?.let {
                         Spacer(Modifier.height(10.dp))
