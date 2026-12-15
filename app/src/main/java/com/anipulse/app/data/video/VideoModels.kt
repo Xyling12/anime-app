@@ -48,6 +48,7 @@ data class EpisodeStream(
     val embedUrl: String? = null,
     val opening: Skip? = null,
     val ending: Skip? = null,
+    val recap: Skip? = null,
     val isLocal: Boolean = false,
 ) {
     val isNative: Boolean get() = byQuality.isNotEmpty()
@@ -77,10 +78,48 @@ data class EpisodeStream(
     }
 }
 
+/** Набор проверенных таймкодов пропуска для одной серии. */
+data class SkipTimes(
+    val opening: Skip? = null,
+    val ending: Skip? = null,
+    val recap: Skip? = null,
+)
+
 /** Таймкоды для пропуска (в секундах). */
 data class Skip(val start: Int, val stop: Int) {
     /** Непустой интервал с корректными границами (исключает 0..0 и отрицательные значения). */
     fun isValidInterval(): Boolean = start >= 0 && stop > start
+
+    /**
+     * Проверяет, что интервал опенинга корректен по длительности (10..240 с) и укладывается в серию.
+     */
+    fun isValidOpening(durationMs: Long): Boolean {
+        if (!isValidInterval()) return false
+        val len = stop - start
+        if (len < 10 || len > 240) return false
+        if (durationMs > 30_000L) {
+            val durationSec = durationMs / 1000L
+            if (start >= durationSec - 5L) return false
+            if (len > durationSec / 2L) return false
+        }
+        return true
+    }
+
+    /**
+     * Проверяет, что интервал повтора прошлой серии реален:
+     * - на 1-й серии повтора предыдущей серии быть не может (отсеивает ошибочные метки AniSkip
+     *   вроде лорного вступления в 1-й серии Чёрного клевера);
+     * - длительность повтора 15..360 с в первой половине обычного эпизода (> 3 мин).
+     */
+    fun isValidRecap(durationMs: Long, episode: Int): Boolean {
+        if (episode <= 1) return false
+        if (durationMs <= 180_000L) return false
+        if (!isValidInterval()) return false
+        val durationSec = durationMs / 1000L
+        val len = stop - start
+        if (len < 15 || len > 360) return false
+        return start < durationSec / 2L && stop <= (durationSec * 3L) / 5L
+    }
 
     /**
      * Проверяет, что интервал эндинга действительно относится к концовке серии.
@@ -90,8 +129,9 @@ data class Skip(val start: Int, val stop: Int) {
     fun isValidEnding(durationMs: Long): Boolean {
         if (durationMs <= 30_000L) return false
         val durationSec = durationMs / 1000L
-        if (start <= 0 || stop <= start) return false
+        val len = stop - start
+        if (start <= 0 || len < 10 || len > 300) return false
         if (start >= durationSec) return false
-        return start >= durationSec / 2
+        return start >= durationSec / 2L
     }
 }

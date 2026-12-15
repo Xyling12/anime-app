@@ -70,6 +70,7 @@ class AnimeRepository @Inject constructor(
 
     suspend fun episodeStream(dub: Dub, episode: Int): EpisodeStream? = video.stream(dub, episode)
 
-    /** Точные таймкоды опенинга и эндинга (AniSkip) по MAL id. */
-    suspend fun skipTimes(malId: Long, episode: Int) = video.skipTimes(malId, episode)
+    /** Точные таймкоды опенинга, эндинга и повтора (AniSkip) по MAL id. */
+    suspend fun skipTimes(malId: Long, episode: Int, episodeLengthSec: Int = 0) =
+        video.skipTimes(malId, episode, episodeLengthSec)
 }

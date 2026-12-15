@@ -160,7 +160,9 @@ function publicProxyPolicy(alias, target) {
   if (alias === 'aniskip' &&
       /^\/v2\/skip-times\/\d+\/\d+$/.test(path) &&
       onlyQueryParams(url, new Set(['types', 'episodeLength'])) &&
-      url.searchParams.getAll('types').every(type => type === 'op' || type === 'ed')) {
+      url.searchParams.getAll('types').length > 0 &&
+      url.searchParams.getAll('types').every(type => type === 'op' || type === 'ed' || type === 'recap') &&
+      (!url.searchParams.has('episodeLength') || /^\d{1,5}(?:\.\d{1,3})?$/.test(url.searchParams.get('episodeLength') || ''))) {
     return { kind: 'json', maxBytes: 256 * 1024 };
   }
   if (alias === 'malcdn' && /^\/images\/anime\/[a-z0-9_./-]+\.(?:avif|gif|jpe?g|png|webp)$/i.test(path) && !url.search) {

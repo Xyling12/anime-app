@@ -115,6 +115,10 @@ test('public proxy permits only the routes used by the Android client', () => {
   assert.equal(publicProxyPolicy('shikimori', 'https://shikimori.io/system/animes/preview/1.jpg?1711973439')?.kind, 'image');
   assert.equal(publicProxyPolicy('anilibria', 'https://anilibria.top/api/v1/anime/releases/1')?.kind, 'json');
   assert.equal(publicProxyPolicy('aniskip', 'https://api.aniskip.com/v2/skip-times/1/2?types=op&types=ed')?.kind, 'json');
+  assert.equal(publicProxyPolicy('aniskip', 'https://api.aniskip.com/v2/skip-times/34572/2?types=op&types=ed&types=recap&episodeLength=1450')?.kind, 'json');
+  assert.equal(publicProxyPolicy('aniskip', 'https://api.aniskip.com/v2/skip-times/1/2?types=mixed-op'), null);
+  assert.equal(publicProxyPolicy('aniskip', 'https://api.aniskip.com/v2/skip-times/1/2?types=op&episodeLength=abc'), null);
+  assert.equal(publicProxyPolicy('aniskip', 'https://api.aniskip.com/v2/skip-times/1/2'), null);
   assert.equal(publicProxyPolicy('malcdn', 'https://cdn.myanimelist.net/images/anime/1/2.jpg')?.kind, 'image');
 });
 

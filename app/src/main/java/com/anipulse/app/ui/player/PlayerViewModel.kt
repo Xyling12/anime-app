@@ -30,6 +30,7 @@ data class PlayerUiState(
     val dubs: List<Dub> = emptyList(),
     val selectedDub: Dub? = null,
     val stream: EpisodeStream? = null,
+    val skipTimes: com.anipulse.app.data.video.SkipTimes = com.anipulse.app.data.video.SkipTimes(),
     val loading: Boolean = true,
     val error: String? = null,
     val resumePositionMs: Long = 0,
@@ -71,8 +72,10 @@ class PlayerViewModel @Inject constructor(
         ).coerceAtLeast(1)
 
     private var loadStreamJob: Job? = null
+    private var loadSkipTimesJob: Job? = null
     private var loadCommentsJob: Job? = null
     private var loadGeneration: Long = 0L
+    private var skipFetchedKey: String? = null
 
     private val _state = MutableStateFlow(
         PlayerUiState(
@@ -243,8 +246,17 @@ class PlayerViewModel @Inject constructor(
 
     private fun loadStream() {
         loadStreamJob?.cancel()
+        loadSkipTimesJob?.cancel()
+        skipFetchedKey = null
         val generation = ++loadGeneration
-        _state.update { it.copy(loading = true, error = null, stream = null) }
+        _state.update {
+            it.copy(
+                loading = true,
+                error = null,
+                stream = null,
+                skipTimes = com.anipulse.app.data.video.SkipTimes(),
+            )
+        }
         if (animeId <= 0L) {
             _state.update { it.copy(loading = false, error = "Сессия воспроизведения устарела. Откройте серию заново.") }
             return
@@ -273,6 +285,7 @@ class PlayerViewModel @Inject constructor(
                     it.copy(
                         loading = false,
                         stream = localStream,
+                        skipTimes = com.anipulse.app.data.video.SkipTimes(),
                         resumePositionMs = saved?.takeIf { p -> !p.watched }?.positionMs ?: 0,
                     )
                 }
@@ -338,24 +351,48 @@ class PlayerViewModel @Inject constructor(
             }
             ensureActive()
             if (generation != loadGeneration) return@launch
-            // Точные таймкоды опенинга/эндинга (AniSkip).
-            if (stream != null) {
-                val (op, ed) = runSuspendCatching { repo.skipTimes(animeId, s.episode) }.getOrNull() ?: (null to null)
-                ensureActive()
-                if (generation != loadGeneration) return@launch
-                stream = stream.copy(
-                    opening = stream.opening ?: op,
-                    ending = stream.ending ?: ed,
-                )
-            }
             val finalStream = stream
-            if (generation != loadGeneration) return@launch
             _state.update {
                 if (finalStream == null) it.copy(loading = false, error = missingEpMsg ?: "Не удалось получить видео")
                 else it.copy(
                     loading = false,
                     stream = finalStream,
+                    skipTimes = com.anipulse.app.data.video.SkipTimes(
+                        opening = finalStream.opening,
+                        ending = finalStream.ending,
+                        recap = finalStream.recap,
+                    ),
                     resumePositionMs = saved?.takeIf { p -> !p.watched }?.positionMs ?: 0,
+                )
+            }
+        }
+    }
+
+    /**
+     * Асинхронно запрашивает таймкоды AniSkip (op/ed/recap) с реальной длительностью
+     * загруженного видео, не блокируя старт и не перезапуская ExoPlayer.
+     * Таймкоды AniLibria, привязанные к её собственной нарезке, имеют приоритет над AniSkip.
+     */
+    fun loadSkipTimesForDuration(episode: Int, durationSec: Int) {
+        if (animeId <= 0L || episode < 1 || durationSec < 60) return
+        val generation = loadGeneration
+        val key = "$generation:$episode:${_state.value.selectedDub?.id.orEmpty()}"
+        if (skipFetchedKey == key) return
+        skipFetchedKey = key
+        loadSkipTimesJob?.cancel()
+        loadSkipTimesJob = viewModelScope.launch {
+            val fetched = runSuspendCatching { repo.skipTimes(animeId, episode, durationSec) }.getOrNull()
+                ?: return@launch
+            ensureActive()
+            if (generation != loadGeneration) return@launch
+            _state.update { cur ->
+                if (cur.episode != episode) cur
+                else cur.copy(
+                    skipTimes = com.anipulse.app.data.video.SkipTimes(
+                        opening = cur.skipTimes.opening ?: fetched.opening,
+                        ending = cur.skipTimes.ending ?: fetched.ending,
+                        recap = cur.skipTimes.recap ?: fetched.recap,
+                    ),
                 )
             }
         }

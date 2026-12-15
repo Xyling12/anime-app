@@ -38,15 +38,33 @@ class VideoRepository @Inject constructor(
         Result.failure(e)
     }
 
-    /** Точные таймкоды опенинга и эндинга из AniSkip по MAL id + серии (через шлюз). */
-    suspend fun skipTimes(malId: Long, episode: Int): Pair<Skip?, Skip?> = withContext(Dispatchers.IO) {
-        val url = Api.GATEWAY + "aniskip/v2/skip-times/$malId/$episode?types=op&types=ed&episodeLength=0"
-        val body = runCatching {
-            client.newCall(Request.Builder().url(url).build()).execute().use {
-                if (it.isSuccessful) it.body?.string() else null
+    /**
+     * Точные таймкоды опенинга, эндинга и повтора из AniSkip по MAL id + серии.
+     * Если передана реальная длительность видео (`episodeLengthSec >= 60`), сначала запрашиваем
+     * точное совпадение нарезки, и лишь при пустом ответе/404 откатываемся на `episodeLength=0`.
+     */
+    suspend fun skipTimes(malId: Long, episode: Int, episodeLengthSec: Int = 0): SkipTimes = withContext(Dispatchers.IO) {
+        fun fetch(epLen: Int): String? {
+            val url = Api.GATEWAY + "aniskip/v2/skip-times/$malId/$episode?types=op&types=ed&types=recap&episodeLength=$epLen"
+            return runCatching {
+                client.newCall(Request.Builder().url(url).build()).execute().use {
+                    if (it.isSuccessful) it.body?.string() else null
+                }
+            }.getOrNull()
+        }
+
+        val safeLen = episodeLengthSec.coerceAtLeast(0)
+        if (safeLen >= 60) {
+            val exactBody = fetch(safeLen)
+            if (exactBody != null) {
+                val parsed = parseAniSkipTimes(exactBody, episode = episode, durationSec = safeLen)
+                if (parsed.opening != null || parsed.ending != null || parsed.recap != null) {
+                    return@withContext parsed
+                }
             }
-        }.getOrNull() ?: return@withContext null to null
-        parseAniSkipTimes(body)
+        }
+        val fallbackBody = fetch(0) ?: return@withContext SkipTimes()
+        parseAniSkipTimes(fallbackBody, episode = episode, durationSec = safeLen)
     }
 
     suspend fun dubs(malId: Long, names: List<String>): List<Dub> = coroutineScope {
@@ -124,14 +142,23 @@ internal fun mergeRepositoryDubs(anilibriaDubs: List<Dub>, kodikDubs: List<Dub>)
 private val aniSkipJson = Json { ignoreUnknownKeys = true }
 
 /**
- * Разбирает ответ AniSkip и отсеивает битые/ранние интервалы эндинга
- * (в некоторых сериях AniSkip отдаёт ED на первых секундах серии, напр. 4..94с при длине 1420с).
+ * Разбирает ответ AniSkip и отсеивает битые/чужие интервалы:
+ * - ранние эндинги (например, 4..94с при длине 1420с);
+ * - ложные повторы на 1-й серии (напр. лорное вступление в 1-й серии Чёрного клевера);
+ * - интервалы от другой версии/нарезки, если её длина расходится с текущим видео > 90 с.
+ * При нескольких кандидатах выбирает запись с ближайшей к `durationSec` длиной серии.
  */
-internal fun parseAniSkipTimes(body: String): Pair<Skip?, Skip?> = runCatching {
+internal fun parseAniSkipTimes(
+    body: String,
+    episode: Int = 2,
+    durationSec: Int = 0,
+): SkipTimes = runCatching {
     val results = aniSkipJson.parseToJsonElement(body).jsonObject["results"]?.jsonArray
-        ?: return@runCatching null to null
+        ?: return@runCatching SkipTimes()
 
-    fun find(type: String): Skip? {
+    fun findBest(type: String): Skip? {
+        var best: Skip? = null
+        var bestDiff = Float.MAX_VALUE
         for (el in results) {
             val obj = el.jsonObject
             if (obj["skipType"]?.jsonPrimitive?.content != type) continue
@@ -139,16 +166,43 @@ internal fun parseAniSkipTimes(body: String): Pair<Skip?, Skip?> = runCatching {
             val start = iv["startTime"]?.jsonPrimitive?.content?.toFloatOrNull()?.toInt() ?: continue
             val stop = iv["endTime"]?.jsonPrimitive?.content?.toFloatOrNull()?.toInt() ?: continue
             val epLen = obj["episodeLength"]?.jsonPrimitive?.content?.toFloatOrNull() ?: 0f
-            val skip = Skip(start = start, stop = stop)
-            if (!skip.isValidInterval()) continue
-            if (epLen > 0f && start >= epLen.toInt()) continue
-            if (type == "ed") {
-                if (start <= 0) continue
-                if (epLen > 30f && start < (epLen * 0.5f).toInt()) continue
+            val effectiveDurSec = when {
+                durationSec > 30 -> durationSec
+                epLen > 30f -> epLen.toInt()
+                else -> 0
             }
-            return skip
+            // Отсекаем чужую нарезку (например, 48-минутный спешл против 24-минутной серии).
+            if (durationSec > 60 && epLen > 60f && kotlin.math.abs(epLen - durationSec) > 90f) continue
+            val clampedStop = if (effectiveDurSec > 0) stop.coerceAtMost(effectiveDurSec) else stop
+            val skip = Skip(start = start, stop = clampedStop)
+            val effectiveDurMs = effectiveDurSec * 1000L
+            val valid = when (type) {
+                "op" -> skip.isValidOpening(effectiveDurMs)
+                "ed" -> skip.isValidEnding(effectiveDurMs)
+                "recap" -> skip.isValidRecap(effectiveDurMs, episode)
+                else -> false
+            }
+            if (!valid) continue
+            val diff = if (durationSec > 0 && epLen > 0f) kotlin.math.abs(epLen - durationSec) else 0f
+            if (best == null || diff < bestDiff) {
+                best = skip
+                bestDiff = diff
+                if (durationSec <= 0) break
+            }
         }
-        return null
+        return best
     }
-    find("op") to find("ed")
-}.getOrDefault(null to null)
+
+    val opening = findBest("op")
+    val ending = findBest("ed")
+    var recap = findBest("recap")
+    if (recap != null && opening != null) {
+        if (recap.start >= opening.start && recap.stop <= opening.stop) {
+            recap = null
+        } else if (recap.start < opening.start && recap.stop > opening.start) {
+            val trimmed = Skip(recap.start, opening.start)
+            recap = trimmed.takeIf { it.stop - it.start >= 15 }
+        }
+    }
+    SkipTimes(opening = opening, ending = ending, recap = recap)
+}.getOrDefault(SkipTimes())

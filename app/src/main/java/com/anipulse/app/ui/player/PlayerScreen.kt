@@ -651,6 +651,7 @@ private fun NativePlayer(
         val s = state.stream
         if (s == null) {
             exo.pause()
+            durationMs = 0L
             return@LaunchedEffect
         }
         val q = selectedQuality ?: s.bestQuality()
@@ -751,6 +752,14 @@ private fun NativePlayer(
         onDispose { exo.removeListener(listener) }
     }
 
+    // Как только ExoPlayer узнал реальную длительность текущей серии — запрашиваем точные таймкоды AniSkip
+    // с episodeLength, не перезапуская воспроизведение.
+    LaunchedEffect(state.episode, state.selectedDub?.id, state.stream, durationMs >= 60_000L) {
+        if (state.stream != null && loadedEpisode == state.episode && durationMs >= 60_000L) {
+            viewModel.loadSkipTimesForDuration(state.episode, (durationMs / 1000L).toInt())
+        }
+    }
+
     // Тик позиции + периодическое сохранение прогресса + авто-пропуск
     LaunchedEffect(Unit) {
         var ticks = 0
@@ -766,28 +775,24 @@ private fun NativePlayer(
                 if (++ticks % 10 == 0 && exo.isPlaying && loadedStreamKey != null) {
                     viewModel.saveProgress(exo.currentPosition, durationMs, loadedEpisode)
                 }
-                val sec = positionMs / 1000
-                // Авто-пропуск повтора (в самом начале серии). Прыгаем на начало опенинга
-                // (если есть таймкоды) или на 80с — иначе при «текущая + 80_000» улетим за опенинг.
-                val opForRecap = latestState.stream?.opening
-                val openingStartSec = opForRecap?.start?.toLong()
-                if (latestState.autoSkipRecap && !recapSkipped && sec in 3..8 && durationMs > 200_000) {
-                    exo.seekTo(openingStartSec?.times(1000L) ?: 80_000L); recapSkipped = true
-                }
-                // Авто-пропуск опенинга. Правая граница — строго, и прыжок в фиксированную позицию.
-                if (latestState.autoSkipOpening && !openingSkipped && durationMs > 200_000) {
-                    val op = latestState.stream?.opening
-                    if (op != null && op.isValidInterval() && sec >= op.start.toLong() && sec < op.stop.toLong()) {
-                        exo.seekTo(op.stop * 1000L); openingSkipped = true
-                    } else if (op == null && sec in 5..85) {
-                        exo.seekTo(90_000L); openingSkipped = true
+                val sec = positionMs / 1000L
+                // Авто-пропуск работает СТРОГО по проверенным таймкодам (без «угадываний» 80/90с
+                // и без пропуска пролога на 1-й серии) и только во время обычного воспроизведения.
+                if (!isScrubbing && exo.isPlaying && loadedEpisode == latestState.episode && durationMs > 30_000L) {
+                    val validRecap = latestState.skipTimes.recap?.takeIf { it.isValidRecap(durationMs, latestState.episode) }
+                    if (latestState.autoSkipRecap && !recapSkipped && validRecap != null && sec >= validRecap.start && sec < validRecap.stop - 2) {
+                        exo.seekTo((validRecap.stop * 1000L).coerceAtMost(durationMs))
+                        recapSkipped = true
                     }
-                }
-                if (autoSkipEnding && !endingSkipped && !isScrubbing && exo.isPlaying && loadedEpisode == latestState.episode) {
-                    val ending = latestState.stream?.ending?.takeIf { it.isValidEnding(durationMs) }
-                    if (ending != null && sec >= ending.start && sec < ending.stop) {
+                    val validOp = latestState.skipTimes.opening?.takeIf { it.isValidOpening(durationMs) }
+                    if (latestState.autoSkipOpening && !openingSkipped && validOp != null && sec >= validOp.start && sec < validOp.stop - 2) {
+                        exo.seekTo((validOp.stop * 1000L).coerceAtMost(durationMs))
+                        openingSkipped = true
+                    }
+                    val validEd = latestState.skipTimes.ending?.takeIf { it.isValidEnding(durationMs) }
+                    if (autoSkipEnding && !endingSkipped && validEd != null && sec >= validEd.start && sec < validEd.stop - 2) {
+                        exo.seekTo((validEd.stop * 1000L).coerceAtMost(durationMs))
                         endingSkipped = true
-                        exo.seekTo((ending.stop * 1000L).coerceAtMost(durationMs))
                     }
                 }
                 delay(500)
@@ -1152,10 +1157,10 @@ private fun NativePlayer(
                         color = MaterialTheme.colorScheme.primary,
                         trackColor = Color(0x55FFFFFF),
                     )
-                    state.stream?.opening?.takeIf { it.isValidInterval() }?.let { op ->
+                    state.skipTimes.opening?.takeIf { it.isValidOpening(durationMs) }?.let { op ->
                         SeekMarker(op.stop * 1000L / durationMs.toFloat(), Color(0xFFFFD54F))
                     }
-                    state.stream?.ending?.takeIf { it.isValidEnding(durationMs) }?.let { ed ->
+                    state.skipTimes.ending?.takeIf { it.isValidEnding(durationMs) }?.let { ed ->
                         SeekMarker(ed.start * 1000L / durationMs.toFloat(), Color(0xFFFF8A65))
                     }
                 }
@@ -1477,10 +1482,10 @@ private fun NativePlayer(
                             )
                             // Метки: конец опенинга (жёлтая), начало эндинга (оранжевая)
                             if (durationMs > 0) {
-                                state.stream?.opening?.takeIf { it.isValidInterval() }?.let { op ->
+                                state.skipTimes.opening?.takeIf { it.isValidOpening(durationMs) }?.let { op ->
                                     SeekMarker(op.stop * 1000L / durationMs.toFloat(), Color(0xFFFFD54F))
                                 }
-                                state.stream?.ending?.takeIf { it.isValidEnding(durationMs) }?.let { ed ->
+                                state.skipTimes.ending?.takeIf { it.isValidEnding(durationMs) }?.let { ed ->
                                     SeekMarker(ed.start * 1000L / durationMs.toFloat(), Color(0xFFFF8A65))
                                 }
                             }
@@ -1573,19 +1578,15 @@ private fun NativePlayer(
         }
 
         if (!isInPipMode && !screenLocked) {
-            // Кнопка «Пропустить опенинг»: по таймкодам (AniLibria) либо запасной прыжок ~на 90с для любого источника.
-            // Правая граница диапазона — строго (until), иначе кнопка не пропадает после seekTo на op.stop.
-            // Прыжок делаем в фиксированную позицию (op.stop*1000 или 90_000), а не «текущая + N»:
-            // иначе при втором тике после нажатия можно улететь за опенинг.
+            // Кнопка «Пропустить опенинг»: показываем ТОЛЬКО по реальным проверенным таймкодам
+            // (AniLibria / AniSkip), без слепого фолбэка на 90с.
             run {
-                val op = state.stream?.opening?.takeIf { it.isValidInterval() }
-                val sec = positionMs / 1000
-                val showByTimecode = op != null && sec >= op.start.toLong() && sec < op.stop.toLong()
-                val showGeneric = op == null && sec in 5L..80L && durationMs > 200_000
-                if (!openingSkipped && (showByTimecode || showGeneric)) {
+                val op = state.skipTimes.opening?.takeIf { it.isValidOpening(durationMs) }
+                val sec = positionMs / 1000L
+                if (!openingSkipped && op != null && sec >= op.start.toLong() && sec < (op.stop - 1).coerceAtLeast(op.start + 1).toLong()) {
                     TextButton(
                         onClick = {
-                            if (op != null) exo.seekTo(op.stop * 1000L) else exo.seekTo(90_000L)
+                            exo.seekTo((op.stop * 1000L).coerceAtMost(durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE))
                             openingSkipped = true
                         },
                         modifier = Modifier
@@ -1605,12 +1606,18 @@ private fun NativePlayer(
                 }
             }
 
-            // Кнопка «Следующая серия» на эндинге (по таймкодам AniSkip)
-            // Перед переходом помечаем текущую серию просмотренной — иначе при эндинге ~80–95%
-            // видео галочка не загорается и тайтл снова предлагают «продолжить».
-            state.stream?.ending?.takeIf { it.isValidEnding(durationMs) }?.let { ed ->
-                val sec = positionMs / 1000
-                if (sec >= ed.start && viewModel.hasNext()) {
+            // Кнопка «Следующая серия» (в конце серии / на финальном эндинге) либо
+            // «Пропустить эндинг» (если после титров идёт длинная сцена после титров).
+            run {
+                val ed = state.skipTimes.ending?.takeIf { it.isValidEnding(durationMs) }
+                val sec = positionMs / 1000L
+                val durationSec = durationMs / 1000L
+                val endingNearEnd = ed != null && ed.stop.toLong() >= durationSec - 60L
+                val showNextBtn = viewModel.hasNext() && durationSec > 60L && (
+                    (ed != null && sec >= ed.start.toLong() && endingNearEnd) ||
+                        (sec > 60L && durationSec - sec <= 25L)
+                    )
+                if (showNextBtn) {
                     TextButton(
                         onClick = {
                             viewModel.markWatched(positionMs, durationMs, loadedEpisode)
@@ -1648,6 +1655,26 @@ private fun NativePlayer(
                         Spacer(Modifier.width(4.dp))
                         Icon(Icons.Filled.SkipNext, contentDescription = null, tint = onPrimary, modifier = Modifier.size(16.dp))
                     }
+                } else if (!endingSkipped && ed != null && sec >= ed.start.toLong() && sec < (ed.stop - 1).coerceAtLeast(ed.start + 1).toLong()) {
+                    TextButton(
+                        onClick = {
+                            exo.seekTo((ed.stop * 1000L).coerceAtMost(durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE))
+                            endingSkipped = true
+                        },
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(bottom = if (controlsVisible) 114.dp else 72.dp, end = 16.dp)
+                            .focusProperties {
+                                down = if (controlsVisible) seekBarFocusRequester else FocusRequester.Default
+                                up = if (controlsVisible) playButtonFocusRequester else FocusRequester.Default
+                            }
+                            .tvFocusHighlight(RoundedCornerShape(8.dp))
+                            .background(Color(0xCC000000), RoundedCornerShape(8.dp)),
+                    ) {
+                        Text("Пропустить эндинг", color = Color.White)
+                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.Filled.SkipNext, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    }
                 }
             }
         }
@@ -1664,24 +1691,19 @@ private fun NativePlayer(
         }
 
         if (!isInPipMode && !screenLocked) {
-            // Кнопка «Пропустить повтор» (в начале серии)
-            // Прыгаем в начало опенинга (если есть таймкоды) либо на фиксированные 80с.
-            // Не прибавляем «текущая + 80_000» — иначе улетим за опенинг при втором тике.
+            // Кнопка «Пропустить повтор»: показывается ТОЛЬКО по реальному таймкоду recap из AniSkip
+            // и никогда не показывается на 1-й серии или вместо пролога перед опенингом.
             run {
-                val sec = positionMs / 1000
-                val op = state.stream?.opening?.takeIf { it.isValidInterval() }
-                val openingStart = op?.start?.toLong()
-                val beforeOpening = openingStart == null || sec < openingStart
-                if (!recapSkipped && sec in 3L..15L && beforeOpening && durationMs > 200_000) {
+                val sec = positionMs / 1000L
+                val recap = state.skipTimes.recap?.takeIf { it.isValidRecap(durationMs, state.episode) }
+                if (!recapSkipped && recap != null && sec >= recap.start.toLong() && sec < (recap.stop - 1).coerceAtLeast(recap.start + 1).toLong()) {
                     TextButton(
                         onClick = {
-                            exo.seekTo(openingStart?.times(1000L) ?: 80_000L)
+                            exo.seekTo((recap.stop * 1000L).coerceAtMost(durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE))
                             recapSkipped = true
                         },
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            // Вертикальный стек: следующая серия 72/114dp, опенинг 128dp, повтор 184dp.
-                            // Раньше повтор (120dp) физически накладывался на опенинг (128dp).
                             .padding(bottom = 184.dp, end = 16.dp)
                             .focusProperties {
                                 down = if (controlsVisible) seekBarFocusRequester else FocusRequester.Default

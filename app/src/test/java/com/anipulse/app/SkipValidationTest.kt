@@ -42,7 +42,24 @@ class SkipValidationTest {
     }
 
     @Test
-    fun `parseAniSkipTimes filters early ending and preserves valid op and ed`() {
+    fun `isValidOpening and isValidRecap enforce real bounds and suppress episode 1 recap`() {
+        val epLenMs = 1_450_000L
+
+        assertFalse(Skip(0, 5).isValidOpening(epLenMs)) // < 10с — логотип/помеха
+        assertFalse(Skip(0, 300).isValidOpening(epLenMs)) // > 240с — не опенинг
+        assertTrue(Skip(638, 728).isValidOpening(epLenMs)) // Врата Штейна сер. 1
+
+        // 1-я серия: повтор запрещён даже если в AniSkip отмечено лорное вступление (Чёрный клевер сер. 1).
+        assertFalse(Skip(0, 103).isValidRecap(epLenMs, episode = 1))
+        // 2-я серия: реальный повтор Чёрного клевера 0..164с проходит проверку.
+        assertTrue(Skip(0, 164).isValidRecap(epLenMs, episode = 2))
+        // Слишком короткий (< 15с) или слишком поздний повтор отклоняется.
+        assertFalse(Skip(0, 10).isValidRecap(epLenMs, episode = 2))
+        assertFalse(Skip(900, 960).isValidRecap(epLenMs, episode = 2))
+    }
+
+    @Test
+    fun `parseAniSkipTimes filters early ending, episode 1 recap, mismatched cuts and picks closest length`() {
         val earlyEdJson = """
             {
               "found": true,
@@ -53,9 +70,10 @@ class SkipValidationTest {
             }
         """.trimIndent()
 
-        val (op1, ed1) = parseAniSkipTimes(earlyEdJson)
-        assertEquals(Skip(0, 11), op1)
-        assertNull(ed1)
+        val r1 = parseAniSkipTimes(earlyEdJson, episode = 1, durationSec = 1422)
+        assertEquals(Skip(0, 11), r1.opening)
+        assertNull(r1.ending)
+        assertNull(r1.recap)
 
         val normalJson = """
             {
@@ -67,9 +85,10 @@ class SkipValidationTest {
             }
         """.trimIndent()
 
-        val (op2, ed2) = parseAniSkipTimes(normalJson)
-        assertEquals(Skip(62, 152), op2)
-        assertEquals(Skip(1323, 1415), ed2)
+        val r2 = parseAniSkipTimes(normalJson, episode = 2, durationSec = 1422)
+        assertEquals(Skip(62, 152), r2.opening)
+        assertEquals(Skip(1323, 1415), r2.ending)
+        assertNull(r2.recap)
 
         val fallbackSecondEdJson = """
             {
@@ -81,8 +100,41 @@ class SkipValidationTest {
             }
         """.trimIndent()
 
-        val (_, ed3) = parseAniSkipTimes(fallbackSecondEdJson)
-        assertEquals(Skip(1325, 1415), ed3)
+        val r3 = parseAniSkipTimes(fallbackSecondEdJson, episode = 2, durationSec = 1420)
+        assertEquals(Skip(1325, 1415), r3.ending)
+
+        // Чёрный клевер сер. 1 vs сер. 2 + выбор ближайшей нарезки по длительности.
+        val blackCloverJson = """
+            {
+              "found": true,
+              "results": [
+                {"interval":{"startTime":173.9,"endTime":263.9},"skipType":"op","episodeLength":1429.9},
+                {"interval":{"startTime":180.7,"endTime":270.7},"skipType":"op","episodeLength":1448.0},
+                {"interval":{"startTime":0,"endTime":164},"skipType":"recap","episodeLength":1449.0},
+                {"interval":{"startTime":1335.4,"endTime":1425.4},"skipType":"ed","episodeLength":1449.0}
+              ]
+            }
+        """.trimIndent()
+
+        val bcEp1 = parseAniSkipTimes(blackCloverJson, episode = 1, durationSec = 1450)
+        assertEquals(Skip(180, 270), bcEp1.opening)
+        assertNull(bcEp1.recap)
+
+        val bcEp2 = parseAniSkipTimes(blackCloverJson, episode = 2, durationSec = 1450)
+        assertEquals(Skip(180, 270), bcEp2.opening)
+        assertEquals(Skip(0, 164), bcEp2.recap)
+        assertEquals(Skip(1335, 1425), bcEp2.ending)
+
+        // Чужая нарезка (расхождение > 90с, напр. 2800с спешл vs 1430с серия) отсеивается.
+        val wrongCutJson = """
+            {
+              "found": true,
+              "results": [
+                {"interval":{"startTime":100,"endTime":190},"skipType":"op","episodeLength":2800}
+              ]
+            }
+        """.trimIndent()
+        assertNull(parseAniSkipTimes(wrongCutJson, episode = 2, durationSec = 1430).opening)
     }
 
     @Test
