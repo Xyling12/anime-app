@@ -248,18 +248,22 @@ fun PlayerScreen(
         } else {
             // Держим NativePlayer (и ExoPlayer) смонтированным при state.loading, чтобы смена серии/озвучки
             // не уничтожала плеер и не сохраняла прогресс старой серии под номером новой.
-            NativePlayer(state, viewModel, isInPipMode, onBack)
+            val overlayActive = state.loading || state.error != null || state.finishedSeason
+            NativePlayer(state, viewModel, isInPipMode, overlayActive, onBack)
         }
         if (state.loading) {
             Box(Modifier.fillMaxSize().background(Color(0x88000000))) {
                 CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
             }
         } else if (state.error != null) {
+            val errorFocus = remember { FocusRequester() }
+            LaunchedEffect(state.error) { runCatching { errorFocus.requestFocus() } }
             Box(Modifier.fillMaxSize().background(Color(0xDD0F1015))) {
                 Column(
                     Modifier
                         .align(Alignment.Center)
                         .widthIn(max = 460.dp)
+                        .verticalScroll(rememberScrollState())
                         .padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -313,22 +317,33 @@ fun PlayerScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Button(
                             onClick = viewModel::retry,
+                            modifier = Modifier
+                                .focusRequester(errorFocus)
+                                .tvFocusHighlight(RoundedCornerShape(10.dp), borderColor = Color.White),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary,
                             ),
                             shape = RoundedCornerShape(10.dp),
                         ) { Text("Повторить", fontWeight = FontWeight.Bold) }
-                        TextButton(onClick = onBack) { Text("Назад", color = Color.White) }
+                        TextButton(
+                            onClick = onBack,
+                            modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp), borderColor = Color.White),
+                        ) { Text("Назад", color = Color.White) }
                     }
                 }
             }
         } else if (state.finishedSeason) {
+            val finishedFocus = remember { FocusRequester() }
+            LaunchedEffect(state.finishedSeason, state.nextSequel?.id) {
+                runCatching { finishedFocus.requestFocus() }
+            }
             Box(Modifier.fillMaxSize().background(Color(0xE60F1015))) {
                 Column(
                     Modifier
                         .align(Alignment.Center)
                         .widthIn(max = 680.dp)
+                        .verticalScroll(rememberScrollState())
                         .padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -348,7 +363,9 @@ fun PlayerScreen(
                         )
                         Button(
                             onClick = { onOpenTitle(sequel.id) },
-                            modifier = Modifier.tvFocusHighlight(RoundedCornerShape(12.dp), borderColor = Color.White),
+                            modifier = Modifier
+                                .focusRequester(finishedFocus)
+                                .tvFocusHighlight(RoundedCornerShape(12.dp), borderColor = Color.White),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -430,7 +447,9 @@ fun PlayerScreen(
                                 viewModel.dismissFinished()
                                 viewModel.setEpisode(state.episode)
                             },
-                            modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp), borderColor = Color.White),
+                            modifier = Modifier
+                                .then(if (state.nextSequel == null) Modifier.focusRequester(finishedFocus) else Modifier)
+                                .tvFocusHighlight(RoundedCornerShape(8.dp), borderColor = Color.White),
                         ) { Text("Пересмотреть серию", color = Color.White) }
                         TextButton(
                             onClick = onBack,
@@ -482,6 +501,7 @@ private fun NativePlayer(
     state: PlayerUiState,
     viewModel: PlayerViewModel,
     isInPipMode: Boolean,
+    overlayActive: Boolean,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -846,8 +866,8 @@ private fun NativePlayer(
         else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
     }
 
-    LaunchedEffect(isTv, controlsVisible, anyMenuOpen) {
-        if (!isTv) return@LaunchedEffect
+    LaunchedEffect(isTv, controlsVisible, anyMenuOpen, overlayActive) {
+        if (!isTv || overlayActive) return@LaunchedEffect
         if (!controlsVisible && !anyMenuOpen) {
             runCatching { playerFocusRequester.requestFocus() }
         } else if (controlsVisible && !anyMenuOpen) {
@@ -863,7 +883,7 @@ private fun NativePlayer(
             .focusRequester(playerFocusRequester)
             .focusable()
             .onPreviewKeyEvent { ev ->
-                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (overlayActive || ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 if (controlsVisible) controlsInteractionTick++
                 when (ev.key) {
                     Key.MediaPlayPause -> {
@@ -1717,7 +1737,7 @@ private fun NativePlayer(
                             )
                         }
                     }
-                    items(state.comments, key = { "cm-${it.id}" }) { cm ->
+                    items(state.comments.distinctBy { it.id }, key = { "cm-${it.id}" }) { cm ->
                         Row {
                             com.anipulse.app.ui.common.Avatar(
                                 cm.avatar,
@@ -1805,7 +1825,7 @@ private fun NativePlayer(
             ) {
                 val firstSetting = remember { FocusRequester() }
                 LaunchedEffect(isTv) {
-                    if (isTv) firstSetting.requestFocus()
+                    if (isTv) runCatching { firstSetting.requestFocus() }
                 }
                 PlayerSettingToggle(
                     "Автопропуск опенинга",
@@ -1914,6 +1934,10 @@ private fun NativePlayer(
 
         // Меню выбора скорости воспроизведения
         AnimatedVisibility(visible = speedMenu, modifier = Modifier.align(Alignment.CenterEnd)) {
+            val speedFirstFocus = remember { FocusRequester() }
+            LaunchedEffect(isTv, speedMenu) {
+                if (isTv && speedMenu) runCatching { speedFirstFocus.requestFocus() }
+            }
             Column(
                 Modifier.fillMaxHeight().background(Color(0xE6000000)).padding(12.dp)
                     .pointerInput(Unit) { detectTapGestures { } },
@@ -1925,7 +1949,9 @@ private fun NativePlayer(
                         FilterChip(
                             selected = spd == state.playbackSpeed,
                             onClick = { viewModel.setPlaybackSpeed(spd); speedMenu = false },
-                            modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                            modifier = Modifier
+                                .then(if (spd == state.playbackSpeed) Modifier.focusRequester(speedFirstFocus) else Modifier)
+                                .tvFocusHighlight(RoundedCornerShape(8.dp)),
                             label = { Text(formatPlaybackSpeed(spd)) },
                         )
                     }
@@ -1940,6 +1966,10 @@ private fun NativePlayer(
 
         // Меню выбора качества
         AnimatedVisibility(visible = qualityMenu, modifier = Modifier.align(Alignment.CenterEnd)) {
+            val qualityFirstFocus = remember { FocusRequester() }
+            LaunchedEffect(isTv, qualityMenu) {
+                if (isTv && qualityMenu) runCatching { qualityFirstFocus.requestFocus() }
+            }
             val qualities = state.stream?.byQuality?.keys?.sortedDescending().orEmpty()
             val fullHdAltDub = if (1080 !in qualities) {
                 state.dubs.firstOrNull { it.has1080 && it.id != state.selectedDub?.id }
@@ -1947,7 +1977,12 @@ private fun NativePlayer(
                 null
             }
             Column(
-                Modifier.fillMaxHeight().widthIn(min = 190.dp, max = 260.dp).background(Color(0xE6000000)).padding(12.dp)
+                Modifier
+                    .fillMaxHeight()
+                    .widthIn(min = 190.dp, max = 260.dp)
+                    .background(Color(0xE6000000))
+                    .verticalScroll(rememberScrollState())
+                    .padding(12.dp)
                     .pointerInput(Unit) { detectTapGestures { } },
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1959,7 +1994,9 @@ private fun NativePlayer(
                         selectedQuality = state.stream?.pickQuality(0, preferFullHd)
                         qualityMenu = false
                     },
-                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                    modifier = Modifier
+                        .focusRequester(qualityFirstFocus)
+                        .tvFocusHighlight(RoundedCornerShape(8.dp)),
                     label = { Text(if (preferFullHd) "Авто (до 1080p)" else "Авто") },
                 )
                 qualities.forEach { q ->
@@ -2074,9 +2111,15 @@ private fun GestureBadge(icon: androidx.compose.ui.graphics.vector.ImageVector, 
 
 @Composable
 private fun DubMenu(dubs: List<Dub>, selected: Dub?, onSelect: (Dub) -> Unit) {
+    val isTv = rememberIsTv()
+    val firstDubFocus = remember { FocusRequester() }
     val voiceDubs = dubs.filter { it.type != DubType.SUB }
     val subDubs = dubs.filter { it.type == DubType.SUB }
     val hasBoth = voiceDubs.isNotEmpty() && subDubs.isNotEmpty()
+    val focusTargetId = selected?.id ?: voiceDubs.firstOrNull()?.id ?: dubs.firstOrNull()?.id
+    LaunchedEffect(isTv, focusTargetId) {
+        if (isTv && focusTargetId != null) runCatching { firstDubFocus.requestFocus() }
+    }
     Column(
         Modifier
             .fillMaxHeight()
@@ -2104,7 +2147,9 @@ private fun DubMenu(dubs: List<Dub>, selected: Dub?, onSelect: (Dub) -> Unit) {
                     FilterChip(
                         selected = dub.id == selected?.id,
                         onClick = { onSelect(dub) },
-                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                        modifier = Modifier
+                            .then(if (dub.id == focusTargetId) Modifier.focusRequester(firstDubFocus) else Modifier)
+                            .tvFocusHighlight(RoundedCornerShape(8.dp)),
                         label = { Text(dub.displayLabel()) },
                     )
                 }
@@ -2121,7 +2166,9 @@ private fun DubMenu(dubs: List<Dub>, selected: Dub?, onSelect: (Dub) -> Unit) {
                     FilterChip(
                         selected = dub.id == selected?.id,
                         onClick = { onSelect(dub) },
-                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                        modifier = Modifier
+                            .then(if (dub.id == focusTargetId) Modifier.focusRequester(firstDubFocus) else Modifier)
+                            .tvFocusHighlight(RoundedCornerShape(8.dp)),
                         label = { Text(dub.displayLabel(stripSubSuffix = true)) },
                     )
                 }
@@ -2130,7 +2177,9 @@ private fun DubMenu(dubs: List<Dub>, selected: Dub?, onSelect: (Dub) -> Unit) {
                     FilterChip(
                         selected = dub.id == selected?.id,
                         onClick = { onSelect(dub) },
-                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                        modifier = Modifier
+                            .then(if (dub.id == focusTargetId) Modifier.focusRequester(firstDubFocus) else Modifier)
+                            .tvFocusHighlight(RoundedCornerShape(8.dp)),
                         label = { Text(dub.displayLabel()) },
                     )
                 }

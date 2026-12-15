@@ -300,6 +300,7 @@ class ProfileViewModel @Inject constructor(
                 profileSaveMessage = null,
                 admin = false,
                 analytics = null,
+                supporter = null,
             )
         }
     }

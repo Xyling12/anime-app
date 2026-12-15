@@ -76,7 +76,9 @@ fun AnimeAvatarFrame(
 ) {
     val style = FrameStyle.entries.firstOrNull { it.id.equals(frame?.trim(), ignoreCase = true) }
     if (style == null) {
-        content()
+        Box(modifier = modifier, contentAlignment = Alignment.Center) {
+            content()
+        }
         return
     }
 

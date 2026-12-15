@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -443,12 +444,22 @@ private fun ProfileRedesign(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            val activeProfileFrame = state.supporter?.takeIf { it.active }?.frame?.takeIf { it.isNotBlank() && it != "none" }
             Box(
                 Modifier
-                    .border(2.dp, com.anipulse.app.ui.theme.AniPulseTokens.Violet, CircleShape)
-                    .padding(3.dp)
-                    .tvFocusHighlight(CircleShape)
-                    .clip(CircleShape)
+                    .then(
+                        if (activeProfileFrame == null) {
+                            Modifier
+                                .border(2.dp, com.anipulse.app.ui.theme.AniPulseTokens.Violet, CircleShape)
+                                .padding(3.dp)
+                                .tvFocusHighlight(CircleShape)
+                                .clip(CircleShape)
+                        } else {
+                            Modifier
+                                .padding(4.dp)
+                                .tvFocusHighlight(CircleShape)
+                        },
+                    )
                     .clickable { avatarDialog = true },
             ) {
                 Avatar(
@@ -457,7 +468,7 @@ private fun ProfileRedesign(
                     nick = state.nick,
                     rev = state.avatarRev,
                     accountId = state.userId,
-                    supporterFrame = state.supporter?.frame,
+                    supporterFrame = activeProfileFrame,
                 )
             }
             Column(Modifier.padding(start = 12.dp).weight(1f)) {
@@ -465,7 +476,14 @@ private fun ProfileRedesign(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(state.nick ?: "Гость", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        state.nick ?: "Гость",
+                        modifier = Modifier.weight(1f, fill = false),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
                     com.anipulse.app.ui.common.SupporterBadge(state.supporter, compact = true)
                 }
                 if (state.nick != null) {
@@ -792,7 +810,10 @@ private fun ProfileRedesign(
                     }
                     Spacer(Modifier.height(2.dp))
                     Text("Качество по умолчанию", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         listOf(0 to "Авто", 1080 to "1080p", 720 to "720p", 480 to "480p").forEach { (q, label) ->
                             com.anipulse.app.ui.common.PillChip(
                                 selected = state.preferredQuality == q,
@@ -1077,7 +1098,7 @@ private fun decodeSampledBitmap(
             Spacer(Modifier.width(28.dp))
         }
         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        Switch(checked = checked, onCheckedChange = onChange)
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
 
@@ -2035,7 +2056,13 @@ private fun RankingColumns(rank: String, name: String, episodes: String, hours: 
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(if (isMe) "$name · Вы" else name, style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        if (isMe) "$name · Вы" else name,
+                        modifier = Modifier.weight(1f, fill = false),
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
                     com.anipulse.app.ui.common.SupporterBadge(entry?.supporter, compact = true)
                 }
                 if (entry != null) Text(entry.levelTitle + if (entry.streakDays >= 2) " · ${entry.streakDays} дн. подряд" else "",

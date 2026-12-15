@@ -191,4 +191,55 @@ class GatewayFailoverInterceptorTest {
         assertEquals(200, resp.code)
         assertEquals(listOf(Api.PRIMARY_HOST, Api.FALLBACK_HOST), seenHosts)
     }
+
+    @Test
+    fun `fails over on HTTP proxy CONNECT error even for POST`() {
+        val seenHosts = mutableListOf<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(GatewayFailoverInterceptor())
+            .addInterceptor { chain ->
+                val req = chain.request()
+                seenHosts += req.url.host
+                if (req.url.host == Api.PRIMARY_HOST) {
+                    throw java.io.IOException("Unexpected response code for CONNECT: 502")
+                }
+                okResponse(req)
+            }
+            .build()
+
+        val resp = client.newCall(
+            Request.Builder()
+                .url("https://${Api.PRIMARY_HOST}/alapi/comments")
+                .post("{}".toRequestBody())
+                .build(),
+        ).execute()
+
+        assertEquals(200, resp.code)
+        assertEquals(listOf(Api.PRIMARY_HOST, Api.FALLBACK_HOST), seenHosts)
+    }
+
+    @Test
+    fun `fails over GET on EOFException from dropped VPN tunnel`() {
+        val seenHosts = mutableListOf<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(GatewayFailoverInterceptor())
+            .addInterceptor { chain ->
+                val req = chain.request()
+                seenHosts += req.url.host
+                if (req.url.host == Api.PRIMARY_HOST) {
+                    throw java.io.EOFException("unexpected end of stream")
+                }
+                okResponse(req)
+            }
+            .build()
+
+        val resp = client.newCall(
+            Request.Builder()
+                .url("https://${Api.PRIMARY_HOST}/alapi/genres")
+                .build(),
+        ).execute()
+
+        assertEquals(200, resp.code)
+        assertEquals(listOf(Api.PRIMARY_HOST, Api.FALLBACK_HOST), seenHosts)
+    }
 }

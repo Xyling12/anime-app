@@ -588,12 +588,15 @@ fun DonateSupportDialog(
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
                                         Text(
                                             text = walletNumber,
-                                            style = MaterialTheme.typography.bodyMedium,
+                                            modifier = Modifier.weight(1f),
+                                            style = MaterialTheme.typography.bodySmall,
                                             fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                         )
                                         OutlinedButton(
                                             onClick = {
@@ -605,8 +608,8 @@ fun DonateSupportDialog(
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                         ) {
                                             Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
-                                            Spacer(Modifier.width(5.dp))
-                                            Text("Скопировать", style = MaterialTheme.typography.labelSmall)
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Копировать", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                                         }
                                     }
                                     Text(
@@ -671,18 +674,22 @@ private fun ServerGoalProgressCard(cfg: DonateConfigResponse) {
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = "Серверы ($monthLabel)",
+                    modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "${ruFmt.format(cfg.monthlyCollectedRub)} из ${ruFmt.format(cfg.monthlyGoalRub)} ₽ · ${cfg.monthlyPercent}%",
+                    text = "${ruFmt.format(cfg.monthlyCollectedRub)} / ${ruFmt.format(cfg.monthlyGoalRub)} ₽ · ${cfg.monthlyPercent}%",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
                 )
             }
             LinearProgressIndicator(

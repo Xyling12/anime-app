@@ -3,6 +3,10 @@ package com.anipulse.app.ui.title
 
 import com.anipulse.app.ui.common.tvFocusHighlight
 import com.anipulse.app.ui.common.rememberIsTv
+import com.anipulse.app.ui.common.topSafePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 
 import com.anipulse.app.data.video.DubType
 
@@ -265,7 +269,11 @@ fun TitleScreen(
                 .build()
 
             LazyColumn(
-                modifier = Modifier.fillMaxSize().imePadding(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .topSafePadding()
+                    .navigationBarsPadding()
+                    .imePadding(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 item {
@@ -477,14 +485,22 @@ fun TitleScreen(
                     Column(contentWidth.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
                             Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("Озвучки и субтитры", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Озвучки и субтитры",
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                             if (fullHdDub != null) {
                                 val isActive1080 = selected?.id == fullHdDub.id
                                 Surface(
                                     modifier = Modifier
+                                        .widthIn(max = 176.dp)
                                         .tvFocusHighlight(RoundedCornerShape(20.dp))
                                         .clip(RoundedCornerShape(20.dp))
                                         .clickable { viewModel.selectDub(fullHdDub) },
@@ -501,10 +517,12 @@ fun TitleScreen(
                                     ),
                                 ) {
                                     Text(
-                                        text = "1080p Full HD · ${fullHdDub.title}",
+                                        text = "1080p · ${fullHdDub.title}",
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                         color = if (isActive1080) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
@@ -853,7 +871,10 @@ fun TitleScreen(
                             }
                         }
                     }
-                // Комментарии
+                } // End of if (!state.isLoading && d != null && state.related.isNotEmpty())
+
+                // Комментарии — отображаются для всех тайтлов, включая одиночные без связанных сезонов
+                if (!state.isLoading && d != null) {
                 item {
                     Text(
                         "Комментарии · ${state.comments.size}",
@@ -862,7 +883,7 @@ fun TitleScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
-                items(state.comments, key = { "cm-${it.id}" }) { cm ->
+                items(state.comments.distinctBy { it.id }, key = { "cm-${it.id}" }) { cm ->
                     // Спойлеры скрыты до тапа
                     var revealed by remember(cm.id) { mutableStateOf(false) }
                     Row(contentWidth.padding(horizontal = 16.dp, vertical = 6.dp)) {
@@ -1065,6 +1086,7 @@ private fun EpisodeBottomSheet(
         Column(
             Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -1093,6 +1115,7 @@ private fun EpisodeBottomSheet(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }

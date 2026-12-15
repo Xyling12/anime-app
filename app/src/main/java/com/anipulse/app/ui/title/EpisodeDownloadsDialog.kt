@@ -123,7 +123,7 @@ internal fun EpisodeDownloadsDialog(
                         val focusModifier = if (episode == startEpisode) Modifier.focusRequester(initialFocus) else Modifier
                         if (episode == startEpisode && pendingFocus) {
                             LaunchedEffect(Unit) {
-                                initialFocus.requestFocus()
+                                runCatching { initialFocus.requestFocus() }
                                 pendingFocus = false
                             }
                         }

@@ -354,7 +354,10 @@ private fun DownloadedCard(
                 Text(meta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Row(Modifier.padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onDelete) {
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.tvFocusHighlight(androidx.compose.foundation.shape.CircleShape),
+                ) {
                     Icon(Icons.Filled.Delete, "Удалить", tint = MaterialTheme.colorScheme.error)
                 }
             }

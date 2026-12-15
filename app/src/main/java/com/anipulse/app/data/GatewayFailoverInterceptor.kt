@@ -89,16 +89,21 @@ class GatewayFailoverInterceptor(
         ) {
             return true
         }
+        val msg = error.message.orEmpty()
+        // Отказ HTTP-прокси на этапе CONNECT (502/503/504/403) происходит до отправки
+        // HTTP-запроса и тела, поэтому переключение на зеркало безопасно даже для POST.
+        if (msg.contains("CONNECT", ignoreCase = true)) {
+            return true
+        }
         if (error is SocketTimeoutException) {
             // Если таймаут произошёл на этапе TCP-коннекта (до отправки тела запроса),
             // безопасно переключить на зеркало даже для POST.
-            val msg = error.message.orEmpty()
             if (msg.contains("connect", ignoreCase = true)) {
                 return true
             }
             return isIdempotentRequest(request)
         }
-        if (error is SocketException) {
+        if (error is SocketException || error is java.io.EOFException || error is java.net.ProtocolException) {
             return isIdempotentRequest(request)
         }
         return false

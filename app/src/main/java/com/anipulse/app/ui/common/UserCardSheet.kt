@@ -78,8 +78,10 @@ fun UserCardSheet(
             .onFailure { error = "Не удалось загрузить профиль" }
     }
 
+    val sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = AniPulseTokens.ElevatedSurface,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
@@ -114,7 +116,7 @@ fun UserCardSheet(
                                 nick = c.nick,
                                 rev = c.avatarRev,
                                 accountId = c.userId,
-                                supporterFrame = c.supporter?.frame,
+                                supporterFrame = c.supporter?.takeIf { it.active }?.frame,
                             )
                         }
                         if (c.online) {
@@ -132,7 +134,14 @@ fun UserCardSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(c.nick, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text(
+                            c.nick,
+                            modifier = Modifier.weight(1f, fill = false),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
                         SupporterBadge(c.supporter)
                     }
                     if (!c.restricted && c.levelTitle.isNotBlank()) {
@@ -253,10 +262,25 @@ fun UserCardSheet(
                                         }
                                     }
                                 },
-                                modifier = Modifier.weight(1f),
-                            ) { Text(if (blocked) "Разблокировать" else "Заблокировать", maxLines = 1) }
-                            OutlinedButton(onClick = { reportOpen = true }, modifier = Modifier.weight(1f)) {
-                                Text("Пожаловаться")
+                                modifier = Modifier.weight(1f).tvFocusHighlight(RoundedCornerShape(20.dp)),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                            ) {
+                                Text(
+                                    if (blocked) "Разблокировать" else "Заблокировать",
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { reportOpen = true },
+                                modifier = Modifier.weight(1f).tvFocusHighlight(RoundedCornerShape(20.dp)),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                            ) {
+                                Text(
+                                    "Пожаловаться",
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                )
                             }
                         }
                         actionMessage?.let {

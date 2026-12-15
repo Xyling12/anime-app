@@ -101,7 +101,8 @@ fun CatalogScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(52.dp)
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = 16.dp)
+                .tvFocusHighlight(RoundedCornerShape(28.dp), scaleFocused = 1.0f),
             shape = RoundedCornerShape(28.dp),
             color = com.anipulse.app.ui.theme.AniPulseTokens.CardSurface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
@@ -277,7 +278,11 @@ fun CatalogScreen(
         }
 
         if (state.genresSheetOpen) {
-            ModalBottomSheet(onDismissRequest = { viewModel.setGenresSheet(false) }) {
+            val genresSheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = { viewModel.setGenresSheet(false) },
+                sheetState = genresSheetState,
+            ) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 20.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -289,7 +294,10 @@ fun CatalogScreen(
                         modifier = Modifier.weight(1f),
                     )
                     if (state.selectedGenres.isNotEmpty()) {
-                        TextButton(onClick = viewModel::clearGenres) { Text("Сбросить") }
+                        TextButton(
+                            onClick = viewModel::clearGenres,
+                            modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                        ) { Text("Сбросить") }
                     }
                 }
                 if (state.allGenres.isEmpty()) {
@@ -305,6 +313,7 @@ fun CatalogScreen(
                             .padding(bottom = 24.dp)
                             .weight(1f, fill = false),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         state.allGenres.forEach { g ->
                             PillChip(

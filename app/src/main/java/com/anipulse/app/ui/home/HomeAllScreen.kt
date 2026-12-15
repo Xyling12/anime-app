@@ -1,5 +1,6 @@
 package com.anipulse.app.ui.home
 
+import com.anipulse.app.ui.common.tvFocusHighlight
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -88,20 +89,15 @@ fun HomeAllScreen(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.tvFocusHighlight(androidx.compose.foundation.shape.CircleShape),
+            ) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
             Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         }
         val isCatalogSection = section == HomeSection.ONGOING || section == HomeSection.POPULAR || section == HomeSection.TOP_RATED
-        PullToRefreshBox(
-            isRefreshing = if (isCatalogSection) {
-                catalogState.isLoading && catalogState.items.isNotEmpty()
-            } else state.isRefreshing,
-            onRefresh = {
-                if (isCatalogSection) catalogViewModel.refresh()
-                else viewModel.refresh()
-            },
-            modifier = Modifier.fillMaxSize(),
-        ) {
+        val isTv = com.anipulse.app.ui.common.rememberIsTv()
+        val listContent: @Composable () -> Unit = {
           if (section == HomeSection.CONTINUE) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                 LazyColumn(
@@ -111,7 +107,10 @@ fun HomeAllScreen(
                 ) {
                 items(continueItems, key = { it.animeId }) { item ->
                     Surface(
-                        Modifier.fillMaxWidth().clickable { onTitleClick(item.animeId) },
+                        Modifier
+                            .fillMaxWidth()
+                            .tvFocusHighlight(RoundedCornerShape(14.dp), scaleFocused = 1.02f)
+                            .clickable { onTitleClick(item.animeId) },
                         shape = RoundedCornerShape(14.dp),
                         color = com.anipulse.app.ui.theme.AniPulseTokens.CardSurface,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -164,6 +163,20 @@ fun HomeAllScreen(
                 }
             }
           }
+        }
+        if (isTv) {
+            Box(Modifier.fillMaxSize()) { listContent() }
+        } else {
+            PullToRefreshBox(
+                isRefreshing = if (isCatalogSection) {
+                    catalogState.isLoading && catalogState.items.isNotEmpty()
+                } else state.isRefreshing,
+                onRefresh = {
+                    if (isCatalogSection) catalogViewModel.refresh()
+                    else viewModel.refresh()
+                },
+                modifier = Modifier.fillMaxSize(),
+            ) { listContent() }
         }
     }
 }
