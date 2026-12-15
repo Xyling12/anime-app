@@ -19,7 +19,11 @@ data class AdaptiveLayoutInfo(
     val readableMaxWidth: Dp,
 )
 
-internal fun computeAdaptiveLayout(widthDp: Int, smallestWidthDp: Int): AdaptiveLayoutInfo {
+internal fun computeAdaptiveLayout(
+    widthDp: Int,
+    smallestWidthDp: Int,
+    heightDp: Int = 800,
+): AdaptiveLayoutInfo {
     val widthClass = when {
         widthDp >= 840 -> WidthClass.EXPANDED
         widthDp >= 600 -> WidthClass.MEDIUM
@@ -40,7 +44,8 @@ internal fun computeAdaptiveLayout(widthDp: Int, smallestWidthDp: Int): Adaptive
         smallestWidthDp = smallestWidthDp,
         widthClass = widthClass,
         isTabletDevice = smallestWidthDp >= 600,
-        useNavigationRail = widthClass != WidthClass.COMPACT,
+        // В ландшафте смартфона (heightDp ~ 360dp) 5 пунктов NavigationRail не влезают по вертикали.
+        useNavigationRail = widthClass != WidthClass.COMPACT && heightDp >= 480,
         episodeColumns = episodeCols,
         bannerCardWidthFraction = bannerFraction,
         readableMaxWidth = 760.dp,
@@ -53,5 +58,6 @@ fun rememberAdaptiveLayout(): AdaptiveLayoutInfo {
     return computeAdaptiveLayout(
         widthDp = config.screenWidthDp,
         smallestWidthDp = config.smallestScreenWidthDp,
+        heightDp = config.screenHeightDp,
     )
 }

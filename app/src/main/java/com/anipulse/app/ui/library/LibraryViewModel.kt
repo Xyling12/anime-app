@@ -12,7 +12,11 @@ import com.anipulse.app.data.download.DownloadedItem
 import com.anipulse.app.data.shikimori.ShikiAnimeDetails
 import com.anipulse.app.data.video.PlaybackSession
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -37,10 +41,12 @@ data class AnimeWatchSummary(
 
 @HiltViewModel
 class LibraryViewModel @Inject constructor(
+    @dagger.hilt.android.qualifiers.ApplicationContext private val context: android.content.Context,
     private val favoriteDao: FavoriteDao,
     private val progressDao: ProgressDao,
     private val settings: SettingsStore,
     private val repository: AnimeRepository,
+    private val gateway: com.anipulse.app.data.GatewayApi,
     private val syncRepository: com.anipulse.app.data.SyncRepository,
     private val downloadManager: DownloadManager,
     private val session: PlaybackSession,
@@ -87,12 +93,14 @@ class LibraryViewModel @Inject constructor(
     private val _ongoingAired = MutableStateFlow<Map<Long, Int>>(emptyMap())
     val ongoingAired: StateFlow<Map<Long, Int>> = _ongoingAired.asStateFlow()
 
+    private val _pulseRatings = MutableStateFlow<Map<Long, Double>>(emptyMap())
+    val pulseRatings: StateFlow<Map<Long, Double>> = _pulseRatings.asStateFlow()
+
     private val _subscriptionsLoading = MutableStateFlow(false)
     val subscriptionsLoading: StateFlow<Boolean> = _subscriptionsLoading.asStateFlow()
     private var subscriptionsJob: Job? = null
 
     init {
-        refreshSubscriptions()
         viewModelScope.launch {
             runCatching { repository.catalog(page = 1, order = "popularity", status = "ongoing") }
                 .onSuccess { list ->
@@ -100,9 +108,29 @@ class LibraryViewModel @Inject constructor(
                     if (map.isNotEmpty()) _ongoingAired.value = _ongoingAired.value + map
                 }
         }
+        viewModelScope.launch {
+            favorites.collect { favs ->
+                val missing = favs.map { it.animeId }.filter { it !in _pulseRatings.value }.distinct()
+                if (missing.isNotEmpty()) {
+                    missing.chunked(40).forEach { chunk ->
+                        runCatching { gateway.ratings(chunk.joinToString(",")) }.onSuccess { map ->
+                            val parsed = map.mapNotNull { (k, v) ->
+                                val id = k.toLongOrNull() ?: return@mapNotNull null
+                                val avg = v.avg ?: return@mapNotNull null
+                                id to avg
+                            }.toMap()
+                            if (parsed.isNotEmpty()) _pulseRatings.value = _pulseRatings.value + parsed
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    fun setFilter(f: String) { _filter.value = f }
+    fun setFilter(f: String) {
+        _filter.value = f
+        if (f == "subscriptions") refreshSubscriptions()
+    }
     fun setQuery(q: String) { _query.value = q }
     fun setSort(s: LibrarySort) { _sort.value = s }
 
@@ -122,21 +150,28 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun deleteDownload(item: DownloadedItem) {
-        downloadManager.deleteDownload(item.animeId, item.episode)
+        viewModelScope.launch(Dispatchers.IO) {
+            downloadManager.deleteDownload(item.animeId, item.episode)
+        }
     }
 
     fun deleteWatchedDownloads() {
         val keys = watchedDownloadKeys.value
         if (keys.isNotEmpty()) {
-            downloadManager.deleteDownloads(keys)
+            viewModelScope.launch(Dispatchers.IO) {
+                downloadManager.deleteDownloads(keys)
+            }
         }
     }
 
     fun deleteAllDownloads() {
-        downloadManager.deleteAllDownloads()
+        viewModelScope.launch(Dispatchers.IO) {
+            downloadManager.deleteAllDownloads()
+        }
     }
 
     fun playDownloaded(item: DownloadedItem) {
+        val knownTotal = watchSummaries.value[item.animeId]?.totalEpisodes ?: 0
         session.start(
             animeId = item.animeId,
             title = item.title,
@@ -144,7 +179,7 @@ class LibraryViewModel @Inject constructor(
             dubs = emptyList(),
             selectedDubId = null,
             episode = item.episode,
-            totalEpisodes = item.episode,
+            totalEpisodes = knownTotal,
             startOver = false,
         )
     }
@@ -159,8 +194,12 @@ class LibraryViewModel @Inject constructor(
         subscriptionsJob?.cancel()
         subscriptionsJob = viewModelScope.launch {
             _subscriptionsLoading.value = true
-            _subscriptions.value = ids.mapNotNull { id -> runCatching { repository.details(id) }.getOrNull() }
-                .sortedBy { it.russian?.ifBlank { null } ?: it.name }
+            val loaded = ids.chunked(4).flatMap { chunk ->
+                coroutineScope {
+                    chunk.map { id -> async { runCatching { repository.details(id) }.getOrNull() } }.awaitAll()
+                }
+            }.filterNotNull().sortedBy { it.russian?.ifBlank { null } ?: it.name }
+            _subscriptions.value = loaded
             _subscriptionsLoading.value = false
         }
     }
@@ -169,6 +208,7 @@ class LibraryViewModel @Inject constructor(
         val ids = settings.episodeNotifyIds.toMutableSet()
         ids.remove(animeId.toString())
         settings.episodeNotifyIds = ids
+        com.anipulse.app.notify.NotifyWorker.syncSchedule(context, ids.isNotEmpty())
         _subscriptions.value = _subscriptions.value.filterNot { it.id == animeId }
     }
 }

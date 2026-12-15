@@ -54,15 +54,26 @@ class ScheduleViewModel @Inject constructor(
     private val _state = MutableStateFlow(ScheduleState())
     val state: StateFlow<ScheduleState> = _state.asStateFlow()
 
+    private var cachedFavIds: Set<Long> = emptySet()
+
     init {
         load()
         viewModelScope.launch {
             favoriteDao.all().collect { favs ->
-                val notifyIds = settings.episodeNotifyIds.mapNotNull(String::toLongOrNull)
-                val ids = favs.mapTo(mutableSetOf()) { it.animeId }.apply { addAll(notifyIds) }
-                _state.update { it.copy(myAnimeIds = ids) }
+                cachedFavIds = favs.mapTo(mutableSetOf()) { it.animeId }
+                refreshMyAnimeIds()
             }
         }
+    }
+
+    /** Перечитывает подписки колокольчика при возврате на экран Эфир. */
+    fun refreshMyAnimeIds() {
+        val notifyIds = settings.episodeNotifyIds.mapNotNull(String::toLongOrNull)
+        val ids = HashSet<Long>(cachedFavIds.size + notifyIds.size).apply {
+            addAll(cachedFavIds)
+            addAll(notifyIds)
+        }
+        _state.update { it.copy(myAnimeIds = ids) }
     }
 
     fun setTab(tab: Int) = _state.update { it.copy(tab = tab) }

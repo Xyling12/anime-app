@@ -18,6 +18,8 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Фоновая загрузка серии под управлением WorkManager Foreground Service,
@@ -53,19 +55,21 @@ class EpisodeDownloadWorker(
         trySetForeground(createForegroundInfo(animeId, episode, title, 0))
 
         return try {
-            val ok = manager.runWorkerDownload(
-                animeId = animeId,
-                episode = episode,
-                title = title,
-                dubTitle = dubTitle,
-                streamUrl = streamUrl,
-                posterId = posterId,
-                image = image,
-            ) { percent ->
-                if (lastNotifiedPercent < 0 || percent >= lastNotifiedPercent + 5 || percent == 100) {
-                    lastNotifiedPercent = percent
-                    setProgress(workDataOf(KEY_PROGRESS to percent))
-                    if (percent > 0) trySetForeground(createForegroundInfo(animeId, episode, title, percent))
+            val ok = withContext(Dispatchers.IO) {
+                manager.runWorkerDownload(
+                    animeId = animeId,
+                    episode = episode,
+                    title = title,
+                    dubTitle = dubTitle,
+                    streamUrl = streamUrl,
+                    posterId = posterId,
+                    image = image,
+                ) { percent ->
+                    if (lastNotifiedPercent < 0 || percent >= lastNotifiedPercent + 5 || percent == 100) {
+                        lastNotifiedPercent = percent
+                        setProgress(workDataOf(KEY_PROGRESS to percent))
+                        if (percent > 0) trySetForeground(createForegroundInfo(animeId, episode, title, percent))
+                    }
                 }
             }
             if (ok) Result.success() else Result.failure()

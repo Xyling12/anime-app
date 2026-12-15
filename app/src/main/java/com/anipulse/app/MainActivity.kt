@@ -34,6 +34,10 @@ import com.anipulse.app.data.GatewayApi
 import com.anipulse.app.data.SettingsStore
 import com.anipulse.app.store.retryStoreUpdateCheck
 import com.anipulse.app.ui.AnimeLibRoot
+import com.anipulse.app.ui.common.tvFocusHighlight
+import com.anipulse.app.ui.theme.AnimeLibTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Modifier
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
@@ -47,8 +51,8 @@ class MainActivity : ComponentActivity() {
 
     @Inject lateinit var settings: SettingsStore
     @Inject lateinit var gateway: GatewayApi
-    @Inject lateinit var syncRepository: com.anipulse.app.data.SyncRepository
-    @Inject lateinit var progressDao: com.anipulse.app.data.db.ProgressDao
+    @Inject lateinit var syncRepository: dagger.Lazy<com.anipulse.app.data.SyncRepository>
+    @Inject lateinit var progressDao: dagger.Lazy<com.anipulse.app.data.db.ProgressDao>
 
     private var analyticsJob: Job? = null
     private var storeUpdateHelper: com.anipulse.app.store.StoreUpdateHelper? = null
@@ -139,7 +143,7 @@ class MainActivity : ComponentActivity() {
             handleWidgetIntent(intent)
         }
         settings.firstSeenAtMs
-        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { syncRepository.syncAll() } }
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { syncRepository.get().syncAll() } }
         setContent {
             var showLaunchSplash by rememberSaveable { mutableStateOf(savedInstanceState == null) }
             Box {
@@ -160,124 +164,144 @@ class MainActivity : ComponentActivity() {
                 // Объяснение для тех, кого обновление разлогинило. Без него выход из аккаунта
                 // без всякого действия пользователя читается как поломка приложения.
                 var reauthNotice by remember { mutableStateOf(settings.reauthNoticePending) }
-                if (reauthNotice) {
-                    AlertDialog(
-                        onDismissRequest = {
-                            settings.reauthNoticePending = false
-                            reauthNotice = false
-                        },
-                        title = { Text("Нужно войти заново") },
-                        text = {
-                            Text(
-                                "В этой версии данные на устройстве шифруются. " +
-                                    "Прежний ключ входа хранился незащищённым, поэтому мы его удалили — " +
-                                    "войдите в аккаунт ещё раз.\n\n" +
-                                    "История просмотра и списки сохранены."
-                            )
-                        },
-                        confirmButton = {
-                            TextButton(onClick = {
-                                settings.reauthNoticePending = false
-                                reauthNotice = false
-                            }) { Text("Понятно") }
-                        },
-                    )
-                }
-
-                pendingLogin?.let { (token, me) ->
-                    val nick = me.nick.orEmpty()
-                    AlertDialog(
-                        onDismissRequest = { pendingLogin = null },
-                        title = { Text("Подтвердите вход") },
-                        text = {
-                            val dialogView = androidx.compose.ui.platform.LocalView.current
-                            androidx.compose.runtime.SideEffect {
-                                dialogView.filterTouchesWhenObscured = true
-                                val dialogWindow = (dialogView.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
-                                if (dialogWindow != null) {
-                                    dialogWindow.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-                                    dialogWindow.decorView.filterTouchesWhenObscured = true
-                                    if (android.os.Build.VERSION.SDK_INT >= 31) {
-                                        runCatching { dialogWindow.setHideOverlayWindows(true) }
-                                    }
-                                }
-                            }
-                            Text("Войти как $nick?")
-                        },
-                        confirmButton = {
-                            TextButton(onClick = {
-                                settings.authToken = token
-                                settings.authNick = nick
-                                settings.authEmail = me.email
-                                settings.avatarId = me.avatar
-                                settings.authAdmin = me.admin
-                                lifecycleScope.launch { runCatching { syncRepository.syncAll() } }
-                                sendBroadcast(Intent(ACTION_AUTH_CHANGED).setPackage(packageName))
-                                pendingLogin = null
-                                Toast.makeText(this@MainActivity, "Добро пожаловать, $nick!", Toast.LENGTH_LONG).show()
-                            }) { Text("Войти") }
-                        },
-                        dismissButton = { TextButton(onClick = { pendingLogin = null }) { Text("Отмена") } },
-                    )
-                }
-
-                var pendingCrash by remember {
-                    mutableStateOf(com.anipulse.app.data.CrashReporter.readPendingCrash(this@MainActivity))
-                }
+                var pendingCrash by remember { mutableStateOf<com.anipulse.app.data.CrashRecord?>(null) }
                 var sendingCrash by remember { mutableStateOf(false) }
-                pendingCrash?.let { crash ->
-                    AlertDialog(
-                        onDismissRequest = {
-                            if (!sendingCrash) {
-                                com.anipulse.app.data.CrashReporter.clearPendingCrash(this@MainActivity)
-                                pendingCrash = null
-                            }
-                        },
-                        title = { Text("Приложение завершилось с ошибкой") },
-                        text = {
-                            val detail = crash.summary.ifBlank { "неизвестная ошибка" }
-                            Text(
-                                "В прошлый раз произошёл сбой ($detail). " +
-                                    "Отправить технический отчёт разработчику?"
+                LaunchedEffect(Unit) {
+                    pendingCrash = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.anipulse.app.data.CrashReporter.readPendingCrash(this@MainActivity)
+                    }
+                }
+
+                if (reauthNotice || pendingLogin != null || pendingCrash != null || rustoreUpdateDownloaded) {
+                    AnimeLibTheme(darkTheme = settings.isDarkTheme) {
+                        if (reauthNotice) {
+                            AlertDialog(
+                                onDismissRequest = {
+                                    settings.reauthNoticePending = false
+                                    reauthNotice = false
+                                },
+                                title = { Text("Нужно войти заново") },
+                                text = {
+                                    Text(
+                                        "В этой версии данные на устройстве шифруются. " +
+                                            "Прежний ключ входа хранился незащищённым, поэтому мы его удалили — " +
+                                            "войдите в аккаунт ещё раз.\n\n" +
+                                            "История просмотра и списки сохранены."
+                                    )
+                                },
+                                confirmButton = {
+                                    TextButton(
+                                        onClick = {
+                                            settings.reauthNoticePending = false
+                                            reauthNotice = false
+                                        },
+                                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                                    ) { Text("Понятно") }
+                                },
                             )
-                        },
-                        confirmButton = {
-                            TextButton(
-                                enabled = !sendingCrash,
-                                onClick = {
-                                    sendingCrash = true
-                                    lifecycleScope.launch {
-                                        val bearer = settings.authToken?.let { "Bearer $it" }
-                                        val body = com.anipulse.app.data.BugReportRequest(
-                                            text = crash.reportText,
-                                            device = crash.device,
-                                            osVersion = crash.osVersion,
-                                        )
-                                        runCatching { gateway.sendBugReport(bearer, body) }
-                                            .onSuccess {
-                                                com.anipulse.app.data.CrashReporter.clearPendingCrash(this@MainActivity)
-                                                pendingCrash = null
-                                                sendingCrash = false
-                                                Toast.makeText(
-                                                    this@MainActivity,
-                                                    "Отчёт отправлен, спасибо!",
-                                                    Toast.LENGTH_SHORT,
-                                                ).show()
+                        }
+
+                        pendingLogin?.let { (token, me) ->
+                            val nick = me.nick.orEmpty()
+                            AlertDialog(
+                                onDismissRequest = { pendingLogin = null },
+                                title = { Text("Подтвердите вход") },
+                                text = {
+                                    val dialogView = androidx.compose.ui.platform.LocalView.current
+                                    androidx.compose.runtime.SideEffect {
+                                        dialogView.filterTouchesWhenObscured = true
+                                        val dialogWindow = (dialogView.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+                                        if (dialogWindow != null) {
+                                            dialogWindow.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                                            dialogWindow.decorView.filterTouchesWhenObscured = true
+                                            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                                                runCatching { dialogWindow.setHideOverlayWindows(true) }
                                             }
-                                            .onFailure {
-                                                sendingCrash = false
-                                                Toast.makeText(
-                                                    this@MainActivity,
-                                                    "Не удалось отправить отчёт",
-                                                    Toast.LENGTH_SHORT,
-                                                ).show()
+                                        }
+                                    }
+                                    Text("Войти как $nick?")
+                                },
+                                confirmButton = {
+                                    TextButton(
+                                        onClick = {
+                                            settings.authToken = token
+                                            settings.authNick = nick
+                                            settings.authEmail = me.email
+                                            settings.avatarId = me.avatar
+                                            settings.authAdmin = me.admin
+                                            lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                                runCatching { syncRepository.get().syncAll() }
                                             }
+                                            sendBroadcast(Intent(ACTION_AUTH_CHANGED).setPackage(packageName))
+                                            pendingLogin = null
+                                            Toast.makeText(this@MainActivity, "Добро пожаловать, $nick!", Toast.LENGTH_LONG).show()
+                                        },
+                                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                                    ) { Text("Войти") }
+                                },
+                                dismissButton = {
+                                    TextButton(
+                                        onClick = { pendingLogin = null },
+                                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                                    ) { Text("Отмена") }
+                                },
+                            )
+                        }
+
+                        pendingCrash?.let { crash ->
+                            AlertDialog(
+                                onDismissRequest = {
+                                    if (!sendingCrash) {
+                                        com.anipulse.app.data.CrashReporter.clearPendingCrash(this@MainActivity)
+                                        pendingCrash = null
                                     }
                                 },
-                            ) {
-                                Text(if (sendingCrash) "Отправка…" else "Отправить")
-                            }
-                        },
+                                title = { Text("Приложение завершилось с ошибкой") },
+                                text = {
+                                    val detail = crash.summary.ifBlank { "неизвестная ошибка" }
+                                    Text(
+                                        "В прошлый раз произошёл сбой ($detail). " +
+                                            "Отправить технический отчёт разработчику?"
+                                    )
+                                },
+                                confirmButton = {
+                                    TextButton(
+                                        enabled = !sendingCrash,
+                                        onClick = {
+                                            sendingCrash = true
+                                            lifecycleScope.launch {
+                                                val bearer = settings.authToken?.let { "Bearer $it" }
+                                                val body = com.anipulse.app.data.BugReportRequest(
+                                                    text = crash.reportText,
+                                                    device = crash.device,
+                                                    osVersion = crash.osVersion,
+                                                )
+                                                runCatching { gateway.sendBugReport(bearer, body) }
+                                                    .onSuccess {
+                                                        com.anipulse.app.data.CrashReporter.clearPendingCrash(this@MainActivity)
+                                                        pendingCrash = null
+                                                        sendingCrash = false
+                                                        Toast.makeText(
+                                                            this@MainActivity,
+                                                            "Отчёт отправлен, спасибо!",
+                                                            Toast.LENGTH_SHORT,
+                                                        ).show()
+                                                    }
+                                                    .onFailure {
+                                                        sendingCrash = false
+                                                        Toast.makeText(
+                                                            this@MainActivity,
+                                                            "Не удалось отправить отчёт",
+                                                            Toast.LENGTH_SHORT,
+                                                        ).show()
+                                                    }
+                                            }
+                                        },
+                                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                                    ) {
+                                        Text(if (sendingCrash) "Отправка…" else "Отправить")
+                                    }
+                                },
                                 dismissButton = {
                                     TextButton(
                                         enabled = !sendingCrash,
@@ -285,6 +309,7 @@ class MainActivity : ComponentActivity() {
                                             com.anipulse.app.data.CrashReporter.clearPendingCrash(this@MainActivity)
                                             pendingCrash = null
                                         },
+                                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
                                     ) { Text("Закрыть") }
                                 },
                             )
@@ -309,13 +334,19 @@ class MainActivity : ComponentActivity() {
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = androidx.compose.ui.graphics.Color(0xFFFF4D8D),
                                         ),
+                                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
                                     ) { Text("Установить") }
                                 },
                                 dismissButton = {
-                                    TextButton(onClick = { rustoreUpdateDownloaded = false }) { Text("Позже") }
+                                    TextButton(
+                                        onClick = { rustoreUpdateDownloaded = false },
+                                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                                    ) { Text("Позже") }
                                 },
                             )
                         }
+                    }
+                }
 
                         LaunchedEffect(reauthNotice, pendingLogin, pendingCrash) {
                             if (reauthNotice || pendingLogin != null || pendingCrash != null) return@LaunchedEffect
@@ -330,7 +361,7 @@ class MainActivity : ComponentActivity() {
                             delay(4_000)
                             if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@LaunchedEffect
                             val watched = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                runCatching { progressDao.watchedEpisodes() }.getOrDefault(0)
+                                runCatching { progressDao.get().watchedEpisodes() }.getOrDefault(0)
                             }
                             if (com.anipulse.app.store.StoreReviewPolicy.shouldPromptReview(
                                     watchedEpisodes = watched,

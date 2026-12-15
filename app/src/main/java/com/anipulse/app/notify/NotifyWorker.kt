@@ -9,7 +9,12 @@ import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.anipulse.app.MainActivity
 import com.anipulse.app.R
@@ -146,6 +151,31 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
     }
 
     companion object {
+        const val WORK_NAME = "anipulse-notify"
+
+        /** Планирует фоновую проверку серий только при наличии подписок (иначе отменяет задачу ради батареи). */
+        fun syncSchedule(ctx: Context, hasSubscriptions: Boolean) {
+            val wm = WorkManager.getInstance(ctx.applicationContext)
+            if (!hasSubscriptions) {
+                runCatching { wm.cancelUniqueWork(WORK_NAME) }
+                return
+            }
+            ensureChannels(ctx)
+            val notifyConstraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .setRequiresBatteryNotLow(true)
+                .build()
+            runCatching {
+                wm.enqueueUniquePeriodicWork(
+                    WORK_NAME,
+                    ExistingPeriodicWorkPolicy.KEEP,
+                    PeriodicWorkRequestBuilder<NotifyWorker>(30, TimeUnit.MINUTES)
+                        .setConstraints(notifyConstraints)
+                        .build(),
+                )
+            }
+        }
+
         /** Каналы уведомлений (создание идемпотентно). */
         fun ensureChannels(ctx: Context) {
             val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager

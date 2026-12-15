@@ -54,6 +54,7 @@ fun LibraryScreen(
     val sort by viewModel.sort.collectAsState()
     val subscriptions by viewModel.subscriptions.collectAsState()
     val ongoingAired by viewModel.ongoingAired.collectAsState()
+    val pulseRatings by viewModel.pulseRatings.collectAsState()
     val subscriptionsLoading by viewModel.subscriptionsLoading.collectAsState()
     var confirmClearAll by remember { mutableStateOf(false) }
 
@@ -66,9 +67,12 @@ fun LibraryScreen(
     }
 
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val currentFilter = androidx.compose.runtime.rememberUpdatedState(filter)
     androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) viewModel.refreshSubscriptions()
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && currentFilter.value == "subscriptions") {
+                viewModel.refreshSubscriptions()
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -80,12 +84,18 @@ fun LibraryScreen(
             title = { Text("Удалить все загрузки?") },
             text = { Text("Все скачанные серии (${downloads.size}) будут удалены с устройства.") },
             confirmButton = {
-                TextButton(onClick = { viewModel.deleteAllDownloads(); confirmClearAll = false }) {
+                TextButton(
+                    onClick = { viewModel.deleteAllDownloads(); confirmClearAll = false },
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                ) {
                     Text("Удалить все", color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { confirmClearAll = false }) { Text("Отмена") }
+                TextButton(
+                    onClick = { confirmClearAll = false },
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                ) { Text("Отмена") }
             },
         )
     }
@@ -140,6 +150,7 @@ fun LibraryScreen(
                                 TextButton(
                                     onClick = { confirmClearAll = true },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
                                 ) {
                                     Text("Удалить все", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium)
                                 }
@@ -147,7 +158,7 @@ fun LibraryScreen(
                             if (watchedDownloadKeys.isNotEmpty()) {
                                 OutlinedButton(
                                     onClick = viewModel::deleteWatchedDownloads,
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier.fillMaxWidth().tvFocusHighlight(RoundedCornerShape(10.dp)),
                                     shape = RoundedCornerShape(10.dp),
                                 ) {
                                     Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -191,9 +202,13 @@ fun LibraryScreen(
                             title = anime.russian?.ifBlank { null } ?: anime.name,
                             subtitle = "Уведомления включены · ${anime.episodesAired}/${anime.episodes.takeIf { it > 0 } ?: "?"} серий",
                             score = anime.score,
+                            pulseRating = pulseRatings[anime.id],
                             onClick = { onTitleClick(anime.id) },
                             trailing = {
-                                IconButton(onClick = { viewModel.removeSubscription(anime.id) }) {
+                                IconButton(
+                                    onClick = { viewModel.removeSubscription(anime.id) },
+                                    modifier = Modifier.tvFocusHighlight(androidx.compose.foundation.shape.CircleShape),
+                                ) {
                                     Icon(Icons.Filled.NotificationsActive, "Отключить уведомления", tint = Color(0xFFFF4D8D))
                                 }
                             },
@@ -279,11 +294,15 @@ fun LibraryScreen(
                                 title = fav.title,
                                 subtitle = subtitle,
                                 score = fav.score,
+                                pulseRating = pulseRatings[fav.animeId],
                                 badge = if (hasNewEpisode) "Новая серия" else null,
                                 onClick = { onTitleClick(fav.animeId) },
                                 trailing = {
                                     Box {
-                                        IconButton(onClick = { menuExpanded = true }) {
+                                        IconButton(
+                                            onClick = { menuExpanded = true },
+                                            modifier = Modifier.tvFocusHighlight(androidx.compose.foundation.shape.CircleShape),
+                                        ) {
                                             Icon(Icons.Filled.MoreVert, "Дополнительно", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                         DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
@@ -291,12 +310,14 @@ fun LibraryScreen(
                                                 DropdownMenuItem(
                                                     text = { Text(label) },
                                                     onClick = { viewModel.setStatus(fav, key); menuExpanded = false },
+                                                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
                                                 )
                                             }
                                             HorizontalDivider()
                                             DropdownMenuItem(
                                                 text = { Text("Удалить из Моего", color = MaterialTheme.colorScheme.error) },
                                                 onClick = { viewModel.removeFavorite(fav.animeId); menuExpanded = false },
+                                                modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
                                             )
                                         }
                                     }
@@ -323,35 +344,43 @@ private fun DownloadedCard(
     onPlay: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val shape = RoundedCornerShape(14.dp)
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .tvFocusHighlight(RoundedCornerShape(14.dp), scaleFocused = 1.02f)
-            .clickable(onClick = onPlay),
+        modifier = Modifier.fillMaxWidth(),
         color = com.anipulse.app.ui.theme.AniPulseTokens.CardSurface,
-        shape = RoundedCornerShape(14.dp),
+        shape = shape,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Row(Modifier.height(112.dp), verticalAlignment = Alignment.CenterVertically) {
-            AsyncImage(
-                Api.GATEWAY + "poster/${item.animeId}",
-                item.title,
-                Modifier.width(86.dp).fillMaxHeight().clip(RoundedCornerShape(topStart = 15.dp, bottomStart = 15.dp)),
-                contentScale = ContentScale.Crop,
-            )
-            Column(Modifier.weight(1f).padding(12.dp)) {
-                Text(item.title, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "Серия ${item.episode} · ${item.dubTitle.ifBlank { "Скачано" }}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color(0xFF0288D1),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            Row(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .tvFocusHighlight(shape, scaleFocused = 1.0f)
+                    .clip(shape)
+                    .clickable(onClick = onPlay),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AsyncImage(
+                    Api.GATEWAY + "poster/${item.animeId}",
+                    item.title,
+                    Modifier.width(86.dp).fillMaxHeight().clip(RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp)),
+                    contentScale = ContentScale.Crop,
                 )
-                val sizeMb = if (item.sizeBytes > 0) formatStorageSize(item.sizeBytes) else "Офлайн"
-                val meta = if (watched) "$sizeMb · Просмотрено" else sizeMb
-                Text(meta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(Modifier.weight(1f).padding(12.dp)) {
+                    Text(item.title, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Серия ${item.episode} · ${item.dubTitle.ifBlank { "Скачано" }}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xFF0288D1),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val sizeMb = if (item.sizeBytes > 0) formatStorageSize(item.sizeBytes) else "Офлайн"
+                    val meta = if (watched) "$sizeMb · Просмотрено" else sizeMb
+                    Text(meta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
             Row(Modifier.padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
@@ -371,59 +400,78 @@ private fun LibraryCard(
     title: String,
     subtitle: String,
     score: String?,
+    pulseRating: Double? = null,
     badge: String? = null,
     onClick: () -> Unit,
     trailing: @Composable () -> Unit,
 ) {
+    val shape = RoundedCornerShape(14.dp)
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .tvFocusHighlight(RoundedCornerShape(14.dp), scaleFocused = 1.02f)
-            .clickable(onClick = onClick),
+        modifier = Modifier.fillMaxWidth(),
         color = com.anipulse.app.ui.theme.AniPulseTokens.CardSurface,
-        shape = RoundedCornerShape(14.dp),
+        shape = shape,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Row(Modifier.height(112.dp), verticalAlignment = Alignment.CenterVertically) {
-            AsyncImage(
-                Api.GATEWAY + "poster/$id",
-                title,
-                Modifier.width(86.dp).fillMaxHeight().clip(RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp)),
-                contentScale = ContentScale.Crop,
-            )
-            Column(Modifier.weight(1f).padding(12.dp)) {
-                Text(title, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        subtitle,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (badge != null) {
-                        Surface(
+            Row(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .tvFocusHighlight(shape, scaleFocused = 1.0f)
+                    .clip(shape)
+                    .clickable(onClick = onClick),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AsyncImage(
+                    Api.GATEWAY + "poster/$id",
+                    title,
+                    Modifier.width(86.dp).fillMaxHeight().clip(RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp)),
+                    contentScale = ContentScale.Crop,
+                )
+                Column(Modifier.weight(1f).padding(12.dp)) {
+                    Text(title, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            subtitle,
+                            style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary,
-                            shape = RoundedCornerShape(6.dp),
-                        ) {
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (badge != null) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primary,
+                                shape = RoundedCornerShape(6.dp),
+                            ) {
+                                Text(
+                                    badge,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        score?.takeIf { (it.toDoubleOrNull() ?: 0.0) > 0.0 }?.let {
+                            Text("★ $it", style = MaterialTheme.typography.labelSmall, color = com.anipulse.app.ui.theme.AniPulseTokens.RatingGold)
+                        }
+                        pulseRating?.let {
                             Text(
-                                badge,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                String.format(java.util.Locale.US, "♥ %.1f", it),
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                maxLines = 1,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
                             )
                         }
                     }
-                }
-                score?.takeIf { (it.toDoubleOrNull() ?: 0.0) > 0.0 }?.let {
-                    Text("Shikimori ★ $it", style = MaterialTheme.typography.labelSmall, color = com.anipulse.app.ui.theme.AniPulseTokens.RatingGold)
                 }
             }
             trailing()

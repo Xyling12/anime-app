@@ -22,8 +22,15 @@ class AnimeRepository @Inject constructor(
         status: String? = null,
         kind: String? = null,
         genre: String? = null,
-    ): List<ShikiAnime> = shikimori.animes(page = page, order = order, status = status, kind = kind, genre = genre)
-        .filter(ContentPolicy::allowed)
+        genreV2: String? = null,
+    ): List<ShikiAnime> = shikimori.animes(
+        page = page,
+        order = order,
+        status = status,
+        kind = kind,
+        genre = genre,
+        genreV2 = genreV2,
+    ).filter(ContentPolicy::allowed)
 
     suspend fun search(
         query: String,
@@ -32,6 +39,7 @@ class AnimeRepository @Inject constructor(
         status: String? = null,
         kind: String? = null,
         genre: String? = null,
+        genreV2: String? = null,
     ): List<ShikiAnime> = shikimori.animes(
         page = page,
         limit = 30,
@@ -39,6 +47,7 @@ class AnimeRepository @Inject constructor(
         status = status,
         kind = kind,
         genre = genre,
+        genreV2 = genreV2,
         search = query,
     ).filter(ContentPolicy::allowed)
 

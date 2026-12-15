@@ -15,6 +15,7 @@ interface ShikimoriApi {
         @Query("status") status: String? = null,
         @Query("season") season: String? = null,
         @Query("genre") genre: String? = null,
+        @Query("genre_v2") genreV2: String? = null,
         @Query("search") search: String? = null,
         @Query("censored") censored: Boolean = true,
     ): List<ShikiAnime>

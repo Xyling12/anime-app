@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.horizontalScroll
@@ -32,16 +33,19 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.anipulse.app.ui.common.PillChip
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -60,6 +64,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -120,7 +125,7 @@ fun CatalogScreen(
                     onValueChange = viewModel::setSearch,
                     modifier = Modifier
                         .weight(1f)
-                        .padding(end = 12.dp)
+                        .padding(end = if (state.searchQuery.isNotEmpty()) 4.dp else 12.dp)
                         .onPreviewKeyEvent { ev ->
                             if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
                                 focusManager.moveFocus(FocusDirection.Down)
@@ -128,6 +133,7 @@ fun CatalogScreen(
                             } else false
                         },
                     singleLine = true,
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                     decorationBox = { innerTextField ->
                         if (state.searchQuery.isEmpty()) {
@@ -136,6 +142,21 @@ fun CatalogScreen(
                         innerTextField()
                     }
                 )
+                if (state.searchQuery.isNotEmpty()) {
+                    IconButton(
+                        onClick = {
+                            showSearchSuggestions = false
+                            viewModel.setSearch("")
+                        },
+                        modifier = Modifier.padding(end = 4.dp).tvFocusHighlight(CircleShape),
+                    ) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = "Очистить поиск",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         }
 
@@ -144,14 +165,17 @@ fun CatalogScreen(
             Column(
                 Modifier
                     .fillMaxWidth()
+                    .heightIn(max = 220.dp)
                     .padding(horizontal = 16.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .verticalScroll(rememberScrollState()),
             ) {
                 state.items.take(6).forEach { anime ->
                     Row(
                         Modifier
                             .fillMaxWidth()
+                            .tvFocusHighlight(RoundedCornerShape(8.dp), scaleFocused = 1.0f)
                             .clickable {
                                 showSearchSuggestions = false
                                 onTitleClick(anime.id)
@@ -194,7 +218,10 @@ fun CatalogScreen(
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { viewModel.setSearch(q) },
+                        modifier = Modifier
+                            .tvFocusHighlight(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { viewModel.setSearch(q) },
                     ) {
                         Text(q, Modifier.padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall)
                     }
@@ -203,7 +230,12 @@ fun CatalogScreen(
                     "Очистить",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(start = 4.dp).clickable { viewModel.clearRecentSearches() },
+                    modifier = Modifier
+                        .padding(start = 4.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .tvFocusHighlight(RoundedCornerShape(6.dp))
+                        .clickable { viewModel.clearRecentSearches() }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
                 )
             }
         }
@@ -275,6 +307,21 @@ fun CatalogScreen(
                 onClick = { viewModel.setGenresSheet(true) },
                 label = if (state.selectedGenres.isEmpty()) "Жанры" else "Жанры (${state.selectedGenres.size})"
             )
+            val hasActiveFilters = state.order != "popularity" ||
+                state.status != null ||
+                state.kind != null ||
+                state.selectedGenres.isNotEmpty() ||
+                state.searchQuery.isNotBlank()
+            if (hasActiveFilters) {
+                PillChip(
+                    selected = false,
+                    onClick = {
+                        showSearchSuggestions = false
+                        viewModel.resetFilters()
+                    },
+                    label = "Сбросить",
+                )
+            }
         }
 
         if (state.genresSheetOpen) {
@@ -330,12 +377,40 @@ fun CatalogScreen(
         when {
             state.error != null && state.items.isEmpty() -> {
                 Column(
-                    Modifier.fillMaxSize(),
+                    Modifier.fillMaxSize().padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
                     Text(state.error ?: "", color = MaterialTheme.colorScheme.error)
-                    TextButton(onClick = viewModel::retry) { Text("Повторить") }
+                    TextButton(
+                        onClick = viewModel::retry,
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                    ) { Text("Повторить") }
+                }
+            }
+            !state.isLoading && state.error == null && state.items.isEmpty() -> {
+                Column(
+                    Modifier.fillMaxSize().padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+                ) {
+                    Text(
+                        "Ничего не найдено",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        "Попробуйте изменить запрос или сбросить фильтры",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(
+                        onClick = {
+                            showSearchSuggestions = false
+                            viewModel.resetFilters()
+                        },
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                    ) { Text("Сбросить фильтры") }
                 }
             }
             else -> {
@@ -415,15 +490,19 @@ fun PosterCard(anime: ShikiAnime, onClick: () -> Unit, pulseRating: Double? = nu
             }
             
             val preferFull = com.anipulse.app.ui.common.rememberAdaptiveLayout().widthClass != com.anipulse.app.ui.common.WidthClass.COMPACT
+            val ctx = androidx.compose.ui.platform.LocalContext.current
             var posterUrl by remember(anime.id, preferFull) {
                 mutableStateOf(posterFor(anime.id, anime.image, preferFull))
             }
-            AsyncImage(
-                model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
+            val posterRequest = remember(ctx, posterUrl, anime.id, preferFull) {
+                coil.request.ImageRequest.Builder(ctx)
                     .data(posterUrl)
                     .memoryCacheKey(if (preferFull) "poster_${anime.id}" else "poster_prev_${anime.id}")
                     .placeholderMemoryCacheKey("poster_prev_${anime.id}")
-                    .build(),
+                    .build()
+            }
+            AsyncImage(
+                model = posterRequest,
                 contentDescription = anime.russian ?: anime.name,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,

@@ -690,6 +690,9 @@ interface GatewayApi {
     @retrofit2.http.POST("auth/reset")
     suspend fun resetPassword(@retrofit2.http.Body body: ResetRequest): AuthResponse
 
+    @retrofit2.http.POST("auth/logout")
+    suspend fun logout(@retrofit2.http.Header("Authorization") bearer: String): kotlinx.serialization.json.JsonObject
+
     @retrofit2.http.POST("auth/logoutall")
     suspend fun logoutAll(@retrofit2.http.Header("Authorization") bearer: String): AuthResponse
 

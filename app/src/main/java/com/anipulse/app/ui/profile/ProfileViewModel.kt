@@ -139,6 +139,17 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
+    private var lastResumeRefreshAtMs: Long = 0L
+
+    private fun notifyAuthChanged() {
+        runCatching {
+            context.sendBroadcast(
+                android.content.Intent(com.anipulse.app.MainActivity.ACTION_AUTH_CHANGED)
+                    .setPackage(context.packageName),
+            )
+        }
+    }
+
     init {
         viewModelScope.launch {
             val token = settings.authToken
@@ -250,9 +261,12 @@ class ProfileViewModel @Inject constructor(
                             authBusy = false,
                             authError = null,
                             admin = me.admin,
+                            supporter = me.supporter,
                         )
                     }
+                    if (!resolvedNick.isNullOrBlank()) loadProfileMeta(resp.token, resolvedNick)
                     if (me.admin) refreshAnalytics()
+                    notifyAuthChanged()
                 }
             } else {
                 _state.update { it.copy(authBusy = false, authError = resp.error ?: "Ошибка") }
@@ -261,15 +275,21 @@ class ProfileViewModel @Inject constructor(
     }
 
     fun logout() {
+        val oldToken = settings.authToken
         rankings.cancel()
         settings.clearAuth()
         settings.avatarId = 0
         settings.episodeNotifyIds = emptySet()
         settings.clearRecentSearches()
         settings.notifyStateJson = null
+        com.anipulse.app.notify.NotifyWorker.syncSchedule(context, false)
         runCatching { context.deleteSharedPreferences("anipulse_notify_state") }
+        notifyAuthChanged()
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            runCatching { db.clearAllTables() }
+            if (!oldToken.isNullOrBlank()) {
+                runCatching { gateway.logout("Bearer $oldToken") }
+            }
+            runCatching { syncRepository.clearLocalData() }
         }
         _state.update {
             it.clearRankings().copy(
@@ -503,7 +523,7 @@ class ProfileViewModel @Inject constructor(
 
     fun saveProfileInfo(bio: String, favoriteGenre: String) {
         val token = settings.authToken ?: return
-        val cleanBio = bio.trim().take(160)
+        val cleanBio = bio.trim().take(200)
         val cleanGenre = favoriteGenre.trim().take(40)
         _state.update { it.copy(profileSaveBusy = true, profileSaveMessage = null) }
         viewModelScope.launch {
@@ -577,9 +597,12 @@ class ProfileViewModel @Inject constructor(
                                     avatarRev = me.avatarRev,
                                     emailVerified = me.emailVerified,
                                     admin = me.admin,
+                                    supporter = me.supporter,
                                 )
                             }
+                            loadProfileMeta(t, me.nick)
                             if (me.admin) refreshAnalytics()
+                            notifyAuthChanged()
                             runCatching { syncRepository.syncAll() }
                             refreshLocalStatsNow()
                             refreshStatsAndLeaderboard()
@@ -590,15 +613,18 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
-    /** Обновление локальных и серверных счётчиков при возврате на вкладку «Профиль». */
+    /** Обновление локальных и серверных счётчиков при возврате на вкладку «Профиль» (с 20с защитой от лишних запросов). */
     fun onResumeRefresh() {
+        val prevNick = _state.value.nick
+        val authChanged = settings.authNick != prevNick || (settings.authToken != null && _state.value.userId == 0L)
         syncFromSettings()
-        refreshMe()
-        viewModelScope.launch {
-            refreshLocalStatsNow()
-            if (!_state.value.leaderboardBusy) {
-                refreshStatsAndLeaderboard()
-            }
+        viewModelScope.launch { refreshLocalStatsNow() }
+        val now = System.currentTimeMillis()
+        if (!authChanged && now - lastResumeRefreshAtMs < 20_000L) return
+        lastResumeRefreshAtMs = now
+        if (!authChanged) refreshMe()
+        if (!_state.value.leaderboardBusy) {
+            refreshStatsAndLeaderboard()
         }
     }
 
@@ -770,7 +796,10 @@ class ProfileViewModel @Inject constructor(
                         supporterSaveMessage = if (res.ok) "Сохранено и синхронизировано с сайтом" else (res.error ?: "Не удалось сохранить"),
                     )
                 }
-                if (res.ok) refreshStatsAndLeaderboard()
+                if (res.ok) {
+                    notifyAuthChanged()
+                    refreshStatsAndLeaderboard()
+                }
             }.onFailure {
                 _state.update {
                     it.copy(

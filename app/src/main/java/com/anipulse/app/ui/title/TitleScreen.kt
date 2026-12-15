@@ -4,7 +4,12 @@ package com.anipulse.app.ui.title
 import com.anipulse.app.ui.common.tvFocusHighlight
 import com.anipulse.app.ui.common.rememberIsTv
 import com.anipulse.app.ui.common.topSafePadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 
@@ -118,11 +123,18 @@ private fun parseEpisodeQuery(
     text.split(',', ' ', '\n', '\t').forEach { token ->
         val t = token.trim()
         if (t.isEmpty()) return@forEach
+        val dotRange = t.indexOf("..")
         val dash = t.indexOfAny(charArrayOf('-', '—'))
-        if (dash > 0) {
-            // Диапазон: «12-15» или «12..15» (вторая '.' съедается removePrefix).
+        if (dotRange > 0) {
+            val a = t.substring(0, dotRange).trim().toIntOrNull()
+            val b = t.substring(dotRange + 2).trim().toIntOrNull()
+            if (a != null && b != null) {
+                val (lo, hi) = if (a <= b) a to b else b to a
+                for (n in lo..hi) if (n in 1..maxEp) out += n
+            }
+        } else if (dash > 0) {
             val a = t.substring(0, dash).trim().toIntOrNull()
-            val b = t.substring(dash + 1).trim().removePrefix(".").trim().toIntOrNull()
+            val b = t.substring(dash + 1).trim().toIntOrNull()
             if (a != null && b != null) {
                 val (lo, hi) = if (a <= b) a to b else b to a
                 for (n in lo..hi) if (n in 1..maxEp) out += n
@@ -187,11 +199,12 @@ fun TitleScreen(
     var previousVoice by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     var showEpisodeDownloads by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val totalEpisodes = viewModel.episodeCount()
+    val resumeTarget = remember(state.progress, totalEpisodes) { viewModel.resumeTarget() }
     if (showEpisodeDownloads && totalEpisodes > 0 && state.selectedDub != null) {
         val nextEpisodes = viewModel.nextDownloadEpisodes()
         EpisodeDownloadsDialog(
             episodeCount = totalEpisodes,
-            initialEpisode = viewModel.resumeTarget().first.coerceIn(1, totalEpisodes),
+            initialEpisode = resumeTarget.first.coerceIn(1, totalEpisodes),
             dubName = state.selectedDub?.title.orEmpty(),
             state = state,
             nextCount = nextEpisodes.size,
@@ -257,13 +270,33 @@ fun TitleScreen(
     val animeId = viewModel.animeId
     
     when {
-        state.error != null -> Column(
-            Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
+        state.error != null -> Box(
+            Modifier
+                .fillMaxSize()
+                .topSafePadding()
+                .navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
         ) {
-            Text(state.error ?: "", color = MaterialTheme.colorScheme.error)
-            TextButton(onClick = viewModel::load) { Text("Повторить") }
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(16.dp)
+                    .tvFocusHighlight(CircleShape),
+            ) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
+            }
+            Column(
+                Modifier.align(Alignment.Center).padding(horizontal = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(state.error ?: "", color = MaterialTheme.colorScheme.error)
+                TextButton(
+                    onClick = viewModel::load,
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                ) { Text("Повторить") }
+            }
         }
         else -> {
             val d = state.details
@@ -272,17 +305,21 @@ fun TitleScreen(
             val wide = adaptive.widthClass != com.anipulse.app.ui.common.WidthClass.COMPACT
             val contentWidth = Modifier.widthIn(max = 1120.dp).fillMaxWidth()
             val statusOptions = listOf("watching" to "Смотрю", "planned" to "В планах", "completed" to "Просмотрено")
-            val posterRequest = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
-                .data(posterOf(animeId, d?.image))
-                .memoryCacheKey("poster_$animeId")
-                .placeholderMemoryCacheKey("poster_prev_$animeId")
-                .build()
+            var posterUrl by remember(animeId, d?.image) { mutableStateOf(posterOf(animeId, d?.image)) }
+            val posterRequest = remember(toastContext, posterUrl, animeId) {
+                coil.request.ImageRequest.Builder(toastContext)
+                    .data(posterUrl)
+                    .memoryCacheKey("poster_$animeId")
+                    .placeholderMemoryCacheKey("poster_prev_$animeId")
+                    .build()
+            }
 
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
                     .topSafePadding()
                     .navigationBarsPadding()
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                     .imePadding(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -341,13 +378,21 @@ fun TitleScreen(
                                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                     ) {
                                         Box(Modifier.fillMaxSize()) {
-                                            AsyncImage(model = posterRequest, contentDescription = displayTitle,
-                                                modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                                            AsyncImage(
+                                                model = posterRequest,
+                                                contentDescription = displayTitle,
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentScale = ContentScale.Crop,
+                                                onError = {
+                                                    val fallback = com.anipulse.app.data.Api.GATEWAY + "poster/$animeId"
+                                                    if (posterUrl != fallback) posterUrl = fallback
+                                                },
+                                            )
                                             com.anipulse.app.ui.common.AgeRatingBadge(Modifier.align(Alignment.TopEnd).padding(6.dp), rating = d.rating)
                                         }
                                     }
                                     if (state.dubs.isNotEmpty()) {
-                                        val (episode, position) = viewModel.resumeTarget()
+                                        val (episode, position) = resumeTarget
                                         val seconds = position / 1000
                                         val seek = if (seconds > 0) " с %d:%02d".format(seconds / 60, seconds % 60) else ""
                                         val shape = RoundedCornerShape(10.dp)
@@ -386,15 +431,14 @@ fun TitleScreen(
                                     d.airedOn?.take(4)?.let { TitleFact("Выход", it) }
                                     val studios = d.studios.map { it.name }.filter { it.isNotBlank() }
                                     if (studios.isNotEmpty()) TitleFact("Студия", studios.joinToString(", "))
-                                    val lastPosition = viewModel.resumeTarget().second
+                                    val (resumeEp, lastPosition) = resumeTarget
                                     if (lastPosition > 0) {
-                                        val (episode, position) = viewModel.resumeTarget()
-                                        val seconds = position / 1_000
-                                        val episodeProgress = state.progress[episode]
-                                        TitleFact("Ваш просмотр", "Серия $episode · %d:%02d".format(seconds / 60, seconds % 60))
+                                        val seconds = lastPosition / 1_000
+                                        val episodeProgress = state.progress[resumeEp]
+                                        TitleFact("Ваш просмотр", "Серия $resumeEp · %d:%02d".format(seconds / 60, seconds % 60))
                                         if (episodeProgress != null && episodeProgress.durationMs > 0) {
                                             LinearProgressIndicator(
-                                                progress = { (position.toFloat() / episodeProgress.durationMs).coerceIn(0f, 1f) },
+                                                progress = { (lastPosition.toFloat() / episodeProgress.durationMs).coerceIn(0f, 1f) },
                                                 modifier = Modifier.widthIn(max = 260.dp).fillMaxWidth().height(3.dp),
                                             )
                                         }
@@ -673,7 +717,7 @@ fun TitleScreen(
                     }
                     val previewCount = adaptive.episodeColumns
                     val canCollapse = episodeQuery.isBlank() && episodeFilter == EpisodeFilter.ALL && total > previewCount
-                    val previewStart = (viewModel.resumeTarget().first - 1).coerceIn(0, (total - previewCount).coerceAtLeast(0))
+                    val previewStart = (resumeTarget.first - 1).coerceIn(0, (total - previewCount).coerceAtLeast(0))
                     val visible = if (canCollapse && !allEpisodes) matchingEpisodes.drop(previewStart).take(previewCount) else matchingEpisodes
                     if (visible.isEmpty()) {
                         if (!canCollapse || allEpisodes) item {
@@ -713,7 +757,7 @@ fun TitleScreen(
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(
                                                 when {
-                                                    started || ep == viewModel.resumeTarget().first -> MaterialTheme.colorScheme.primaryContainer
+                                                    started || ep == resumeTarget.first -> MaterialTheme.colorScheme.primaryContainer
                                                     watched -> Color(0x2266BB6A)
                                                     isDownloaded -> Color(0x220288D1)
                                                     else -> com.anipulse.app.ui.theme.AniPulseTokens.CardSurface
@@ -829,15 +873,22 @@ fun TitleScreen(
                                             .clip(RoundedCornerShape(8.dp))
                                             .background(Color(0xFF15151F)),
                                     ) {
-                                        val url = posterFor(a.id, a.image, wide)
-                                        AsyncImage(
-                                            model = coil.request.ImageRequest.Builder(ctx)
-                                                .data(url)
+                                        var relPosterUrl by remember(a.id, wide) { mutableStateOf(posterFor(a.id, a.image, wide)) }
+                                        val relReq = remember(ctx, relPosterUrl) {
+                                            coil.request.ImageRequest.Builder(ctx)
+                                                .data(relPosterUrl)
                                                 .crossfade(true)
-                                                .build(),
+                                                .build()
+                                        }
+                                        AsyncImage(
+                                            model = relReq,
                                             contentDescription = null,
                                             modifier = Modifier.fillMaxSize(),
                                             contentScale = ContentScale.Crop,
+                                            onError = {
+                                                val fallback = com.anipulse.app.data.Api.GATEWAY + "poster/${a.id}"
+                                                if (relPosterUrl != fallback) relPosterUrl = fallback
+                                            },
                                         )
                                         // Порядковый номер (по году выхода)
                                         Box(
@@ -900,7 +951,12 @@ fun TitleScreen(
                     // Спойлеры скрыты до тапа
                     var revealed by remember(cm.id) { mutableStateOf(false) }
                     Row(contentWidth.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                        Box(Modifier.clickable { commentProfileNick = cm.nick }) {
+                        Box(
+                            Modifier
+                                .clip(CircleShape)
+                                .tvFocusHighlight(CircleShape)
+                                .clickable { commentProfileNick = cm.nick },
+                        ) {
                             com.anipulse.app.ui.common.Avatar(
                                 cm.avatar,
                                 30.dp,
@@ -960,6 +1016,7 @@ fun TitleScreen(
                             if (cm.spoiler && !revealed) {
                                 Row(
                                     modifier = Modifier
+                                        .tvFocusHighlight(RoundedCornerShape(8.dp))
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(MaterialTheme.colorScheme.surface)
                                         .clickable { revealed = true }
@@ -983,16 +1040,79 @@ fun TitleScreen(
                                 Text(cm.text, style = MaterialTheme.typography.bodyMedium)
                             }
                             Row(Modifier.align(Alignment.End).padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Text("Ответить", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall, modifier = Modifier.clickable {
-                                    val tag = "@${cm.nick} "
-                                    if (!commentInput.contains(tag)) commentInput = tag + commentInput
-                                })
-                                if (!cm.nick.equals(state.myNick, ignoreCase = true)) {
-                                    Text("Профиль", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall, modifier = Modifier.clickable { commentProfileNick = cm.nick })
-                                    Text("Жалоба", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall, modifier = Modifier.clickable { viewModel.reportComment(cm) })
-                                    Text("Блок", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall, modifier = Modifier.clickable { viewModel.blockCommentAuthor(cm.nick) })
-                                } else {
-                                    Text("Удалить", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall, modifier = Modifier.clickable { viewModel.deleteComment(cm.id) })
+                                val isMine = cm.nick.equals(state.myNick, ignoreCase = true)
+                                val canDelete = state.isLoggedIn && (state.isAdmin || isMine)
+                                if (state.isLoggedIn) {
+                                    Text(
+                                        "Ответить",
+                                        color = MaterialTheme.colorScheme.primary,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .tvFocusHighlight(RoundedCornerShape(4.dp))
+                                            .clickable {
+                                                val tag = "@${cm.nick} "
+                                                if (!commentInput.contains(tag)) commentInput = tag + commentInput
+                                            },
+                                    )
+                                }
+                                if (!isMine) {
+                                    Text(
+                                        "Профиль",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .tvFocusHighlight(RoundedCornerShape(4.dp))
+                                            .clickable { commentProfileNick = cm.nick },
+                                    )
+                                    if (state.isLoggedIn) {
+                                        Text(
+                                            "Жалоба",
+                                            color = MaterialTheme.colorScheme.error,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .tvFocusHighlight(RoundedCornerShape(4.dp))
+                                                .clickable {
+                                                    viewModel.reportComment(cm) { ok ->
+                                                        android.widget.Toast.makeText(
+                                                            toastContext,
+                                                            if (ok) "Жалоба отправлена" else "Не удалось отправить жалобу",
+                                                            android.widget.Toast.LENGTH_SHORT,
+                                                        ).show()
+                                                    }
+                                                },
+                                        )
+                                        Text(
+                                            "Блок",
+                                            color = MaterialTheme.colorScheme.error,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .tvFocusHighlight(RoundedCornerShape(4.dp))
+                                                .clickable {
+                                                    viewModel.blockCommentAuthor(cm.nick) { ok ->
+                                                        android.widget.Toast.makeText(
+                                                            toastContext,
+                                                            if (ok) "Пользователь заблокирован" else "Не удалось заблокировать",
+                                                            android.widget.Toast.LENGTH_SHORT,
+                                                        ).show()
+                                                    }
+                                                },
+                                        )
+                                    }
+                                }
+                                if (canDelete) {
+                                    Text(
+                                        "Удалить",
+                                        color = MaterialTheme.colorScheme.error,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .tvFocusHighlight(RoundedCornerShape(4.dp))
+                                            .clickable { viewModel.deleteComment(cm.id) },
+                                    )
                                 }
                             }
                         }
@@ -1030,6 +1150,7 @@ fun TitleScreen(
                                     enabled = !state.commentSending && commentInput.isNotBlank(),
                                     modifier = Modifier
                                         .padding(start = 8.dp)
+                                        .tvFocusHighlight(CircleShape)
                                         .clip(CircleShape)
                                         .background(MaterialTheme.colorScheme.primary),
                                 ) {
@@ -1043,6 +1164,7 @@ fun TitleScreen(
                             FilterChip(
                                 selected = commentSpoiler,
                                 onClick = { commentSpoiler = !commentSpoiler },
+                                modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
                                 leadingIcon = {
                                     Icon(
                                         Icons.Rounded.WarningAmber,
@@ -1187,7 +1309,8 @@ private fun EpisodeBottomSheet(
                 onClick = onPlayResume,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp),
+                    .height(50.dp)
+                    .tvFocusHighlight(RoundedCornerShape(14.dp), scaleFocused = 1.02f),
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
@@ -1209,6 +1332,7 @@ private fun EpisodeBottomSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(50.dp)
+                        .tvFocusHighlight(RoundedCornerShape(14.dp), scaleFocused = 1.02f)
                         .clip(RoundedCornerShape(14.dp))
                         .clickable { onPlayStartOver() },
                     color = MaterialTheme.colorScheme.surfaceVariant,
@@ -1244,6 +1368,7 @@ private fun EpisodeBottomSheet(
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .tvFocusHighlight(RoundedCornerShape(14.dp), scaleFocused = 1.02f)
                             .clip(RoundedCornerShape(14.dp))
                             .clickable { onDeleteDownload() },
                         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
@@ -1314,7 +1439,10 @@ private fun EpisodeBottomSheet(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            TextButton(onClick = onCancelDownload) {
+                            TextButton(
+                                onClick = onCancelDownload,
+                                modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                            ) {
                                 Text("Отменить")
                             }
                         }
@@ -1324,6 +1452,7 @@ private fun EpisodeBottomSheet(
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .tvFocusHighlight(RoundedCornerShape(14.dp), scaleFocused = 1.02f)
                             .clip(RoundedCornerShape(14.dp))
                             .clickable { onDownload() },
                         color = MaterialTheme.colorScheme.surfaceVariant,

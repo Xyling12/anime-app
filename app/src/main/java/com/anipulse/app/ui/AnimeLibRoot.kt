@@ -27,8 +27,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
@@ -133,6 +140,20 @@ fun AnimeLibRoot(
         val updateInfo by menuViewModel.update.collectAsState()
         var updateDismissed by remember { mutableStateOf(false) }
         val updCtx = androidx.compose.ui.platform.LocalContext.current
+        androidx.compose.runtime.DisposableEffect(updCtx, menuViewModel) {
+            val receiver = object : android.content.BroadcastReceiver() {
+                override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
+                    menuViewModel.refreshAuth()
+                }
+            }
+            androidx.core.content.ContextCompat.registerReceiver(
+                updCtx,
+                receiver,
+                android.content.IntentFilter(com.anipulse.app.MainActivity.ACTION_AUTH_CHANGED),
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            onDispose { runCatching { updCtx.unregisterReceiver(receiver) } }
+        }
         if (com.anipulse.app.BuildConfig.ENABLE_OTA) updateInfo?.takeIf { !updateDismissed }?.let { u ->
             val safeVersionName = u.versionName.trim().take(32)
             androidx.compose.material3.AlertDialog(
@@ -194,8 +215,16 @@ fun AnimeLibRoot(
             if (currentTab != null && adaptive.useNavigationRail) {
                 androidx.compose.material3.NavigationRail(
                     containerColor = com.anipulse.app.ui.theme.AniPulseTokens.ElevatedSurface,
-                    modifier = Modifier.fillMaxHeight().topSafePadding().navigationBarsPadding(),
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Start))
+                        .topSafePadding()
+                        .navigationBarsPadding(),
                 ) {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
                     Image(
                         painterResource(com.anipulse.app.R.drawable.anipulse_ap), "AniPulse",
                         Modifier.padding(top = 12.dp, bottom = 10.dp).size(34.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
@@ -222,6 +251,7 @@ fun AnimeLibRoot(
                                 unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             ),
                         )
+                    }
                     }
                 }
                 androidx.compose.material3.VerticalDivider(
@@ -364,20 +394,20 @@ fun AnimeLibRoot(
                         onTitleClick = { id -> navController.navigate("title/$id") },
                         onResume = { id, episode -> navController.navigate("title/$id?resumeEpisode=$episode") },
                         onSchedule = { updates ->
-                            navController.switchTab("schedule")
+                            navController.switchTabToRoot("schedule")
                             navController.getBackStackEntry("schedule").savedStateHandle["homeScheduleTab"] = if (updates) 1 else 0
                         },
                         onRankings = { achievements ->
-                            navController.switchTab("profile")
+                            navController.switchTabToRoot("profile")
                             navController.getBackStackEntry("profile").savedStateHandle["homeRankings"] = achievements
                         },
                         onManageSupport = {
-                            navController.switchTab("profile")
+                            navController.switchTabToRoot("profile")
                             navController.getBackStackEntry("profile").savedStateHandle["openSupportSettings"] = true
                         },
                         onShowAll = { section ->
                             if (section == com.anipulse.app.ui.home.HomeSection.CONTINUE) {
-                                navController.switchTab("library")
+                                navController.switchTabToRoot("library")
                                 navController.getBackStackEntry("library")
                                     .savedStateHandle["initialFilter"] = "watching"
                             } else {
@@ -454,7 +484,7 @@ fun AnimeLibRoot(
                         onPlay = { navController.navigate("player") },
                         onOpenTitle = { id -> navController.navigate("title/$id") },
                         onGenreClick = { genreId ->
-                            navController.switchTab("catalog")
+                            navController.switchTabToRoot("catalog")
                             navController.getBackStackEntry("catalog")
                                 .savedStateHandle["initialGenreId"] = genreId
                         },
@@ -502,4 +532,10 @@ private fun androidx.navigation.NavController.switchTab(route: String) {
         launchSingleTop = true
         restoreState = true
     }
+}
+
+/** Переход строго в корень вкладки (снимает вложенные экраны поверх вкладки, например при клике по жанру). */
+private fun androidx.navigation.NavController.switchTabToRoot(route: String) {
+    switchTab(route)
+    popBackStack(route, inclusive = false)
 }

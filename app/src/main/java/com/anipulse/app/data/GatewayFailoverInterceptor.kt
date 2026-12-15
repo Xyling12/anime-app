@@ -61,7 +61,9 @@ class GatewayFailoverInterceptor(
 
         return try {
             val resp = fastPrimaryChain.proceed(original)
-            onFallbackChanged?.invoke(false)
+            if (clockMs() >= useFallbackUntilMs.get()) {
+                onFallbackChanged?.invoke(false)
+            }
             resp
         } catch (e: IOException) {
             if (!canRetryRequest(original, e)) throw e

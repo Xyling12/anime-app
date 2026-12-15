@@ -33,8 +33,8 @@ android {
         applicationId = "com.anipulse.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 40
-        versionName = "1.2.4"
+        versionCode = 41
+        versionName = "1.2.5"
 
         ndk {
             // Нативные библиотеки SQLCipher весят ~5 МБ на каждую архитектуру. x86 и x86_64
@@ -151,7 +151,6 @@ dependencies {
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.exoplayer.hls)
     implementation(libs.media3.ui)
-    implementation(libs.media3.session)
 
     implementation(libs.work.runtime)
 

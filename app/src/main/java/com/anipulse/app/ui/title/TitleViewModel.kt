@@ -54,6 +54,7 @@ data class TitleState(
     val isLoggedIn: Boolean = false,
     val commentSending: Boolean = false,
     val myNick: String? = null,
+    val isAdmin: Boolean = false,
     val episodeNotifyEnabled: Boolean = false,
     // Связанные тайтлы (sequel/prequel/side_story/…) — порядок просмотра.
     val related: List<ShikiRelatedNode> = emptyList(),
@@ -63,6 +64,7 @@ data class TitleState(
 
 @HiltViewModel
 class TitleViewModel @Inject constructor(
+    @dagger.hilt.android.qualifiers.ApplicationContext private val context: android.content.Context,
     private val repo: AnimeRepository,
     private val session: PlaybackSession,
     private val progressDao: ProgressDao,
@@ -123,7 +125,14 @@ class TitleViewModel @Inject constructor(
                 if (message != null) _state.update { it.copy(downloadMessage = message) }
             }
         }
-        _state.update { it.copy(isLoggedIn = settings.authToken != null, myNick = settings.authNick, episodeNotifyEnabled = animeId.toString() in settings.episodeNotifyIds) }
+        _state.update {
+            it.copy(
+                isLoggedIn = settings.authToken != null,
+                myNick = settings.authNick,
+                isAdmin = settings.authAdmin,
+                episodeNotifyEnabled = animeId.toString() in settings.episodeNotifyIds,
+            )
+        }
         loadSocial()
     }
 
@@ -143,9 +152,10 @@ class TitleViewModel @Inject constructor(
     fun refreshAuthState() {
         val loggedIn = settings.authToken != null
         val nick = settings.authNick
-        val changed = loggedIn != _state.value.isLoggedIn || nick != _state.value.myNick
+        val admin = settings.authAdmin
+        val changed = loggedIn != _state.value.isLoggedIn || nick != _state.value.myNick || admin != _state.value.isAdmin
         if (changed) {
-            _state.update { it.copy(isLoggedIn = loggedIn, myNick = nick, ratingError = null) }
+            _state.update { it.copy(isLoggedIn = loggedIn, myNick = nick, isAdmin = admin, ratingError = null) }
             loadSocial()
         }
     }
@@ -238,10 +248,10 @@ class TitleViewModel @Inject constructor(
         }
     }
 
-    fun reportComment(comment: com.anipulse.app.data.ChatMessage) {
+    fun reportComment(comment: com.anipulse.app.data.ChatMessage, onDone: (Boolean) -> Unit = {}) {
         val b = bearer() ?: return
         viewModelScope.launch {
-            runCatching {
+            val ok = runCatching {
                 gateway.report(
                     b,
                     com.anipulse.app.data.ReportRequest(
@@ -249,20 +259,24 @@ class TitleViewModel @Inject constructor(
                         animeId = animeId.toString(), reason = "Нарушение правил комментариев",
                     ),
                 )
-            }
+            }.isSuccess
+            onDone(ok)
         }
     }
 
-    fun blockCommentAuthor(nick: String) {
+    fun blockCommentAuthor(nick: String, onDone: (Boolean) -> Unit = {}) {
         val b = bearer() ?: return
         viewModelScope.launch {
-            runCatching { gateway.blockUser(b, com.anipulse.app.data.BlockRequest(nick)) }
+            val ok = runCatching { gateway.blockUser(b, com.anipulse.app.data.BlockRequest(nick)) }
                 .onSuccess { _state.update { state -> state.copy(comments = state.comments.filterNot { it.nick.equals(nick, true) }) } }
+                .isSuccess
+            onDone(ok)
         }
     }
 
     fun toggleEpisodeNotification() {
         val enabled = settings.toggleEpisodeNotify(animeId)
+        com.anipulse.app.notify.NotifyWorker.syncSchedule(context, settings.episodeNotifyIds.isNotEmpty())
         _state.update { it.copy(episodeNotifyEnabled = enabled) }
         if (enabled && !_state.value.isFavorite) {
             viewModelScope.launch {
@@ -449,7 +463,9 @@ class TitleViewModel @Inject constructor(
     fun clearDownloadMessage() = _state.update { it.copy(downloadMessage = null) }
 
     fun deleteDownload(episode: Int) {
-        downloadManager.deleteDownload(animeId, episode)
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            downloadManager.deleteDownload(animeId, episode)
+        }
     }
 
     fun cancelDownload(episode: Int) {

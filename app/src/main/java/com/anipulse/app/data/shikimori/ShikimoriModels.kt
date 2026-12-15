@@ -29,6 +29,7 @@ data class ShikiGenre(
     val id: Long,
     val name: String,
     val russian: String? = null,
+    val kind: String? = null,
     @SerialName("entry_type") val entryType: String? = null,
 )
 

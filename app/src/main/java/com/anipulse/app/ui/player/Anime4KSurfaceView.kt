@@ -20,7 +20,7 @@ import javax.microedition.khronos.opengles.GL10
 class Anime4KSurfaceView(
     context: Context,
     private val onSurfaceReady: (Surface) -> Unit,
-    private val onSurfaceDestroyed: () -> Unit,
+    private val onSurfaceDestroyed: (Surface) -> Unit,
 ) : GLSurfaceView(context) {
 
     private val renderer: Anime4KRenderer
@@ -43,8 +43,12 @@ class Anime4KSurfaceView(
     }
 
     override fun onDetachedFromWindow() {
-        onSurfaceDestroyed()
-        renderer.release()
+        val surface = renderer.currentSurface()
+        if (surface != null) {
+            onSurfaceDestroyed(surface)
+        }
+        onPause()
+        queueEvent { renderer.release() }
         super.onDetachedFromWindow()
     }
 }
@@ -61,9 +65,11 @@ private class Anime4KRenderer(
     private var texMatrixHandle = 0
     private var texelHandle = 0
 
-    private var surfaceTexture: SurfaceTexture? = null
-    private var videoSurface: Surface? = null
+    @Volatile private var surfaceTexture: SurfaceTexture? = null
+    @Volatile private var videoSurface: Surface? = null
     @Volatile private var frameAvailable = false
+
+    fun currentSurface(): Surface? = videoSurface
 
     private var viewWidth = 1
     private var viewHeight = 1
@@ -97,6 +103,8 @@ private class Anime4KRenderer(
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        // Освобождаем прошлую поверхность при пересоздании EGL-контекста (поворот/фон).
+        release()
         val vs = compileShader(GLES20.GL_VERTEX_SHADER, VERT_SHADER)
         val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, FRAG_SHADER)
         program = GLES20.glCreateProgram().also { p ->

@@ -79,17 +79,11 @@ fun LaunchPulseOverlay(onFinished: () -> Unit = {}) {
         onFinished()
     }
 
-    val t = progress.value
-    val exit = easeOutCubic(phase(t, 1.04f, 1.28f))
-    val arrive = easeOutCubic(phase(t, 0f, 0.36f))
-    val current = easeOutCubic(phase(t, 0.25f, 0.84f))
-    val flashPhase = phase(t, 0.37f, 0.94f)
-    val flashAlpha = (sin(flashPhase * PI).toFloat() * 0.30f).coerceIn(0f, 0.30f)
-
     Box(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer {
+                val exit = easeOutCubic(phase(progress.value, 1.04f, 1.28f))
                 alpha = 1f - exit
             }
             .background(
@@ -107,12 +101,18 @@ fun LaunchPulseOverlay(onFinished: () -> Unit = {}) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.graphicsLayer {
+                val exit = easeOutCubic(phase(progress.value, 1.04f, 1.28f))
                 val s = 1f + 0.08f * exit
                 scaleX = s
                 scaleY = s
             },
         ) {
             Canvas(Modifier.size(164.dp)) {
+                val t = progress.value
+                val arrive = easeOutCubic(phase(t, 0f, 0.36f))
+                val current = easeOutCubic(phase(t, 0.25f, 0.84f))
+                val flashPhase = phase(t, 0.37f, 0.94f)
+                val flashAlpha = (sin(flashPhase * PI).toFloat() * 0.30f).coerceIn(0f, 0.30f)
                 val s = size.minDimension / 200f
                 fun sx(x: Float, y: Float, dy: Float = 0f): Offset {
                     val p = skewPt(x, y, dy)
@@ -260,7 +260,7 @@ fun LaunchPulseOverlay(onFinished: () -> Unit = {}) {
                 fontSize = 20.sp,
                 fontWeight = FontWeight.ExtraBold,
                 letterSpacing = (-0.5).sp,
-                modifier = Modifier.graphicsLayer { alpha = arrive },
+                modifier = Modifier.graphicsLayer { alpha = easeOutCubic(phase(progress.value, 0f, 0.36f)) },
             )
         }
     }

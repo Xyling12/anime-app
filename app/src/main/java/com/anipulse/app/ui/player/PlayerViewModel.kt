@@ -39,12 +39,15 @@ data class PlayerUiState(
     val autoNextEpisode: Boolean = true,
     val playbackSpeed: Float = 1f,
     val preferredQuality: Int = 0,
+    /** Временное понижение качества при ошибке потока (не перезаписывает настройку пользователя). */
+    val forcedQuality: Int? = null,
     val finishedSeason: Boolean = false,
     val nextSequel: com.anipulse.app.data.shikimori.ShikiAnime? = null,
     val similarAnime: List<com.anipulse.app.data.shikimori.ShikiAnime> = emptyList(),
     // Комментарии к текущей серии
     val comments: List<com.anipulse.app.data.ChatMessage> = emptyList(),
     val isLoggedIn: Boolean = false,
+    val isAdmin: Boolean = false,
     val userId: Long = 0L,
     val nick: String? = null,
     val supporter: com.anipulse.app.data.SupporterInfoDto? = null,
@@ -85,6 +88,9 @@ class PlayerViewModel @Inject constructor(
         )
     }
 
+    val socialGateway: com.anipulse.app.data.GatewayApi get() = gateway
+    fun currentToken(): String? = settings.authToken
+
     private val _state = MutableStateFlow(
         PlayerUiState(
             animeId = animeId,
@@ -102,6 +108,8 @@ class PlayerViewModel @Inject constructor(
             playbackSpeed = settings.playbackSpeed,
             preferredQuality = settings.preferredQuality,
             isLoggedIn = settings.authToken != null,
+            isAdmin = settings.authAdmin,
+            nick = settings.authNick,
         )
     )
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
@@ -125,7 +133,7 @@ class PlayerViewModel @Inject constructor(
     fun setPreferredQuality(quality: Int) {
         val safe = if (quality in listOf(0, 360, 480, 720, 1080)) quality else 0
         settings.preferredQuality = safe
-        _state.update { it.copy(preferredQuality = safe) }
+        _state.update { it.copy(preferredQuality = safe, forcedQuality = null) }
     }
 
     init {
@@ -135,6 +143,8 @@ class PlayerViewModel @Inject constructor(
             if (session.title.isNotBlank()) savedStateHandle["title"] = session.title
             if (session.totalEpisodes > 0) savedStateHandle["totalEpisodes"] = session.totalEpisodes
             if (session.rating != null) savedStateHandle["rating"] = session.rating
+            val initialDubId = _state.value.selectedDub?.id ?: session.selectedDubId
+            if (!initialDubId.isNullOrBlank()) savedStateHandle["dubId"] = initialDubId
         }
         loadStream()
         loadComments()
@@ -150,6 +160,7 @@ class PlayerViewModel @Inject constructor(
                     it.copy(
                         userId = me.userId,
                         nick = me.nick,
+                        isAdmin = me.admin,
                         supporter = me.supporter,
                     )
                 }
@@ -190,15 +201,14 @@ class PlayerViewModel @Inject constructor(
         _state.update { it.copy(finishedSeason = false) }
     }
 
-    /** При ошибке потока пробует автоматически снизить качество, если есть вариант ниже. */
-    fun tryLowerQuality(): Boolean {
+    /** При ошибке потока пробует автоматически снизить качество, не портя настройку пользователя. */
+    fun tryLowerQuality(currentQuality: Int? = null): Boolean {
         val stream = _state.value.stream ?: return false
         val qualities = stream.byQuality.keys.sortedDescending()
         if (qualities.size <= 1) return false
-        val currentQ = _state.value.preferredQuality.takeIf { it > 0 } ?: qualities.first()
+        val currentQ = currentQuality ?: _state.value.forcedQuality ?: _state.value.preferredQuality.takeIf { it > 0 } ?: qualities.first()
         val lower = qualities.firstOrNull { it < currentQ } ?: return false
-        setPreferredQuality(lower)
-        _state.update { it.copy(error = null) }
+        _state.update { it.copy(forcedQuality = lower, error = null, replayNonce = it.replayNonce + 1) }
         return true
     }
 
@@ -215,13 +225,16 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    fun postComment(text: String, onSuccess: () -> Unit = {}) {
+    fun postComment(text: String, spoiler: Boolean = false, onSuccess: () -> Unit = {}) {
         val token = settings.authToken ?: return
         if (text.isBlank()) return
         _state.update { it.copy(commentSending = true) }
         viewModelScope.launch {
             runSuspendCatching {
-                gateway.sendComment("Bearer $token", com.anipulse.app.data.CommentRequest(episodeKey(), text.trim()))
+                gateway.sendComment(
+                    "Bearer $token",
+                    com.anipulse.app.data.CommentRequest(episodeKey(), text.trim(), spoiler = spoiler),
+                )
             }.onSuccess { cm ->
                 _state.update { it.copy(comments = it.comments + cm, commentSending = false) }
                 onSuccess()
@@ -231,10 +244,18 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    fun reportComment(comment: com.anipulse.app.data.ChatMessage) {
+    fun deleteComment(id: Long) {
         val token = settings.authToken ?: return
         viewModelScope.launch {
-            runSuspendCatching {
+            runSuspendCatching { gateway.deleteComment("Bearer $token", episodeKey(), id) }
+                .onSuccess { _state.update { st -> st.copy(comments = st.comments.filterNot { it.id == id }) } }
+        }
+    }
+
+    fun reportComment(comment: com.anipulse.app.data.ChatMessage, onDone: (Boolean) -> Unit = {}) {
+        val token = settings.authToken ?: return
+        viewModelScope.launch {
+            val ok = runSuspendCatching {
                 gateway.report(
                     "Bearer $token",
                     com.anipulse.app.data.ReportRequest(
@@ -242,7 +263,8 @@ class PlayerViewModel @Inject constructor(
                         animeId = episodeKey(), reason = "Нарушение правил комментариев",
                     ),
                 )
-            }
+            }.isSuccess
+            onDone(ok)
         }
     }
 
@@ -263,6 +285,7 @@ class PlayerViewModel @Inject constructor(
                 loading = true,
                 error = null,
                 stream = null,
+                forcedQuality = null,
                 skipTimes = com.anipulse.app.data.video.SkipTimes(),
             )
         }
@@ -279,7 +302,11 @@ class PlayerViewModel @Inject constructor(
                     downloadedItem.dubTitle.isBlank() ||
                     s.selectedDub.title.equals(downloadedItem.dubTitle, ignoreCase = true)
                 )
-            val localFile = if (useLocal) downloadManager.getLocalFile(animeId, s.episode) else null
+            val localFile = if (useLocal) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    downloadManager.getLocalFile(animeId, s.episode)
+                }
+            } else null
             if (localFile != null && localFile.exists() && localFile.length() > 0) {
                 val startOver = session.startOver && s.episode == session.episode
                 session.startOver = false

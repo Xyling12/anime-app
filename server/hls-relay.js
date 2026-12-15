@@ -133,6 +133,25 @@ const UA = 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Geck
 const safeLookup = createSafeLookup();
 const agent = new https.Agent({ keepAlive: true, maxSockets: 64 });
 
+const ALLOWED_MEDIA_CTYPES = new Set([
+  'application/vnd.apple.mpegurl',
+  'application/x-mpegurl',
+  'audio/mpegurl',
+  'audio/x-mpegurl',
+  'video/mp2t',
+  'video/mp4',
+  'video/iso.segment',
+  'audio/mp4',
+  'audio/mpeg',
+  'text/vtt',
+  'application/octet-stream',
+]);
+
+function safeMediaContentType(raw) {
+  const base = String(raw || '').split(';', 1)[0].trim().toLowerCase();
+  return ALLOWED_MEDIA_CTYPES.has(base) ? base : 'application/octet-stream';
+}
+
 function corsHeaders() {
   return {
     'Access-Control-Allow-Origin': '*',
@@ -140,6 +159,8 @@ function corsHeaders() {
     'Access-Control-Allow-Headers': 'Range, Origin, Accept',
     'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges',
     'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Content-Security-Policy': "default-src 'none'; sandbox",
   };
 }
 
@@ -180,7 +201,8 @@ function handleRequest(req, res) {
     agent,
   }, (upstreamRes) => {
     const outHeaders = { ...corsHeaders() };
-    for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified']) {
+    outHeaders['content-type'] = safeMediaContentType(upstreamRes.headers['content-type']);
+    for (const h of ['content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified']) {
       if (upstreamRes.headers[h]) outHeaders[h] = upstreamRes.headers[h];
     }
     outHeaders['Cache-Control'] = check.isPlaylist
@@ -191,6 +213,9 @@ function handleRequest(req, res) {
       upstreamRes.resume();
       return res.end();
     }
+    upstreamRes.on('error', () => {
+      if (!res.destroyed) res.destroy();
+    });
     upstreamRes.pipe(res);
   });
 
@@ -212,6 +237,9 @@ function handleRequest(req, res) {
 }
 
 const server = http.createServer(handleRequest);
+server.headersTimeout = 15_000;
+server.requestTimeout = 30_000;
+server.keepAliveTimeout = 5_000;
 server.listen(PORT, HOST, () => {
   console.log(`anipulse-hls-relay listening on ${HOST}:${PORT} (secret=${SECRET ? 'ok' : 'missing'})`);
 });

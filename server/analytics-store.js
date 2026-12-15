@@ -9,6 +9,7 @@ const INSTALL_RETENTION_DAYS = 180;
 const MAX_INSTALLS = 100_000;
 const FLUSH_DELAY_MS = 120000;
 const MAX_DEFER_MS = 300000;
+const PRUNE_INTERVAL_MS = 15 * 60 * 1000;
 
 const storeCache = new Map();
 
@@ -48,7 +49,7 @@ function readDiskEntry(resolved) {
   const store = load(resolved);
   let mtimeMs = 0;
   try { mtimeMs = fs.statSync(resolved).mtimeMs; } catch (_) {}
-  return { store, dirty: false, dirtySince: 0, timer: null, mtimeMs };
+  return { store, dirty: false, dirtySince: 0, timer: null, mtimeMs, lastPruneAt: 0 };
 }
 
 function getEntry(file) {
@@ -68,7 +69,7 @@ function getEntry(file) {
       }
     } catch (error) {
       if (error.code === 'ENOENT') {
-        entry = { store: emptyStore(), dirty: false, dirtySince: 0, timer: null, mtimeMs: 0 };
+        entry = { store: emptyStore(), dirty: false, dirtySince: 0, timer: null, mtimeMs: 0, lastPruneAt: 0 };
         storeCache.set(key, entry);
       }
     }
@@ -88,6 +89,11 @@ function flush(file) {
   if (!fs.existsSync(path.dirname(key))) {
     storeCache.delete(key);
     return false;
+  }
+  const now = Date.now();
+  if (!entry.lastPruneAt || now - entry.lastPruneAt >= PRUNE_INTERVAL_MS) {
+    prune(entry.store, now);
+    entry.lastPruneAt = now;
   }
   save(key, entry.store);
   try { entry.mtimeMs = fs.statSync(key).mtimeMs; } catch (_) {}
@@ -201,7 +207,10 @@ function recordHeartbeat(file, body, userId = null, now = Date.now()) {
   day.active[installId] = platform;
   day.sessionMs += delta;
   if (firstOpen) day.firstOpens += 1;
-  prune(store, now);
+  if (!entry.lastPruneAt || now - entry.lastPruneAt >= PRUNE_INTERVAL_MS || Object.keys(store.installs).length > MAX_INSTALLS) {
+    prune(store, now);
+    entry.lastPruneAt = now;
+  }
   // Буферизуем все heartbeat'ы (включая первый запуск), чтобы не блокировать event loop синхронной записью.
   scheduleFlush(file, entry, false);
   return { ok: true, firstOpen };

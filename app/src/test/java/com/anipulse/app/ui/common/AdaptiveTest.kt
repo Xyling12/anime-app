@@ -35,4 +35,12 @@ class AdaptiveTest {
         assertEquals(10, info.episodeColumns)
         assertTrue(info.bannerCardWidthFraction < 0.7f)
     }
+
+    @Test
+    fun landscapeCompactPhoneKeepsBottomBar() {
+        val info = computeAdaptiveLayout(widthDp = 800, smallestWidthDp = 360, heightDp = 360)
+        assertEquals(WidthClass.MEDIUM, info.widthClass)
+        assertFalse(info.isTabletDevice)
+        assertFalse(info.useNavigationRail)
+    }
 }

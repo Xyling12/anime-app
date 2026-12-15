@@ -59,6 +59,11 @@ class SyncRepository @Inject constructor(
         apply(gateway.mergeSyncState(bearer, SyncPayload(favorites = listOf(tombstone))))
     }
 
+    /** Безопасная очистка локальной БД под тем же mutex, чтобы in-flight syncAll не вернул чужие данные. */
+    suspend fun clearLocalData() = mutex.withLock {
+        db.clearAllTables()
+    }
+
     private suspend fun apply(payload: SyncPayload) {
         db.withTransaction {
             if (payload.progress.isNotEmpty()) {
@@ -67,9 +72,17 @@ class SyncRepository @Inject constructor(
                     val local = existingProgress[remote.animeId to remote.episode]
                     if (shouldApplyRemote(remote.updatedAt, local?.updatedAt)) {
                         if (remote.deleted) {
-                            progressDao.delete(remote.animeId, remote.episode)
+                            if (local != null) progressDao.delete(remote.animeId, remote.episode)
                         } else {
-                            progressDao.upsert(remote.toEntity())
+                            val entity = remote.toEntity()
+                            val unchanged = local != null &&
+                                local.updatedAt == entity.updatedAt &&
+                                local.positionMs == entity.positionMs &&
+                                local.durationMs == entity.durationMs &&
+                                local.watched == entity.watched &&
+                                local.dubId == entity.dubId &&
+                                local.totalEpisodes == entity.totalEpisodes
+                            if (!unchanged) progressDao.upsert(entity)
                         }
                     }
                 }
@@ -80,16 +93,20 @@ class SyncRepository @Inject constructor(
                     val local = existingFavorites[remote.animeId]
                     if (shouldApplyRemote(remote.updatedAt, local?.addedAt)) {
                         if (remote.deleted || remote.status == "none") {
-                            favoriteDao.delete(remote.animeId)
+                            if (local != null) favoriteDao.delete(remote.animeId)
                         } else {
-                            val entity = remote.toEntity()
-                            favoriteDao.upsert(
-                                if (entity.score == null && local?.score != null) {
-                                    entity.copy(score = local.score)
-                                } else {
-                                    entity
-                                }
-                            )
+                            val rawEntity = remote.toEntity()
+                            val entity = if (rawEntity.score == null && local?.score != null) {
+                                rawEntity.copy(score = local.score)
+                            } else {
+                                rawEntity
+                            }
+                            val unchanged = local != null &&
+                                local.addedAt == entity.addedAt &&
+                                local.status == entity.status &&
+                                local.title == entity.title &&
+                                local.score == entity.score
+                            if (!unchanged) favoriteDao.upsert(entity)
                         }
                     }
                 }

@@ -44,9 +44,8 @@ class RootMenuViewModel @Inject constructor(
 
     init {
         if (BuildConfig.ENABLE_OTA) {
-            viewModelScope.launchForegroundPolling(60_000) {
-                // Проверяем OTA не только при холодном запуске: серверный манифест
-                // мог обновиться, пока приложение было открыто.
+            // Проверяем OTA при запуске и далее раз в 6 часов (не раз в минуту).
+            viewModelScope.launchForegroundPolling(6L * 60L * 60L * 1000L) {
                 runCatching { gateway.appVersion() }.onSuccess { v ->
                     if (v.versionCode > BuildConfig.VERSION_CODE && v.url.isNotBlank()) {
                         update.value = v
@@ -54,20 +53,32 @@ class RootMenuViewModel @Inject constructor(
                 }
             }
         }
+        refreshAuth()
+    }
 
-        // Актуализируем ник/аватар с сервера (prefs может не знать ник после OAuth-входа)
+    /** Обновляет шапку/поддержку при входе, выходе или смене статуса Хранителя. */
+    fun refreshAuth() {
+        val token = settings.authToken
+        if (token == null) {
+            nick.value = null
+            avatarId.value = settings.avatarId
+            userId.value = 0L
+            supporter.value = null
+            return
+        }
+        nick.value = settings.authNick
+        avatarId.value = settings.avatarId
         viewModelScope.launch {
-            settings.authToken?.let { t ->
-                runCatching { gateway.me("Bearer $t") }.onSuccess { me ->
-                    if (me.nick != null) {
-                        settings.authNick = me.nick
-                        settings.avatarId = me.avatar
-                        settings.authAdmin = me.admin
-                        nick.value = me.nick
-                        avatarId.value = me.avatar
-                        userId.value = me.userId
-                        supporter.value = me.supporter
-                    }
+            runCatching { gateway.me("Bearer $token") }.onSuccess { me ->
+                if (settings.authToken != token) return@onSuccess
+                if (me.nick != null) {
+                    settings.authNick = me.nick
+                    settings.avatarId = me.avatar
+                    settings.authAdmin = me.admin
+                    nick.value = me.nick
+                    avatarId.value = me.avatar
+                    userId.value = me.userId
+                    supporter.value = me.supporter
                 }
             }
         }

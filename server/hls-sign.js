@@ -16,6 +16,18 @@ function isSafePathname(pathname) {
   if (pathname.includes('..') || pathname.includes('\\') || /[\x00-\x1f\x7f]/.test(pathname)) {
     return false;
   }
+  if (/%2e|%2f|%5c|%00/i.test(pathname)) {
+    return false;
+  }
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch (_) {
+    return false;
+  }
+  if (decoded.includes('..') || decoded.includes('\\') || /[\x00-\x1f\x7f]/.test(decoded)) {
+    return false;
+  }
   return true;
 }
 
@@ -88,7 +100,7 @@ function verifySignedRelayPath(reqUrl, secret, nowSec = Math.floor(Date.now() / 
   return {
     ok: true,
     host,
-    upstreamUrl: `https://${host}${upstreamPath}${parsed.search}`,
+    upstreamUrl: `https://${host}${upstreamPath}`,
     isPlaylist: /\.m3u8$/i.test(upstreamPath),
   };
 }

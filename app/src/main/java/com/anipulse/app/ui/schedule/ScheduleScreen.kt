@@ -28,8 +28,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,6 +56,16 @@ fun ScheduleScreen(
     viewModel: ScheduleViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshMyAnimeIds()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     androidx.compose.runtime.LaunchedEffect(requestedTab) {
         requestedTab?.let {
             viewModel.setTab(it)
@@ -106,7 +120,10 @@ fun ScheduleScreen(
                 verticalArrangement = Arrangement.Center,
             ) {
                 Text(state.error ?: "", color = MaterialTheme.colorScheme.error)
-                TextButton(onClick = viewModel::load) { Text("Повторить") }
+                TextButton(
+                    onClick = viewModel::load,
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                ) { Text("Повторить") }
             }
             state.tab == 0 -> ScheduleList(viewModel, onTitleClick)
             else -> UpdatesList(viewModel, onTitleClick)
@@ -209,17 +226,25 @@ private fun ScheduleList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> U
                             border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         ) {
                             Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                AsyncImage(
-                                    model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
-                                        .data(posterPreviewOf(e.anime.id, e.anime.image))
+                                val ctx = androidx.compose.ui.platform.LocalContext.current
+                                var posterUrl by remember(e.anime.id) { mutableStateOf(posterPreviewOf(e.anime.id, e.anime.image)) }
+                                val posterReq = remember(ctx, posterUrl, e.anime.id) {
+                                    coil.request.ImageRequest.Builder(ctx)
+                                        .data(posterUrl)
                                         .memoryCacheKey("poster_prev_${e.anime.id}")
-                                        .build(),
+                                        .build()
+                                }
+                                AsyncImage(
+                                    model = posterReq,
                                     contentDescription = null,
                                     modifier = Modifier
                                         .size(width = 38.dp, height = 54.dp)
-                                        
                                         .clip(RoundedCornerShape(6.dp)),
                                     contentScale = ContentScale.Crop,
+                                    onError = {
+                                        val fallback = Api.GATEWAY + "poster/${e.anime.id}"
+                                        if (posterUrl != fallback) posterUrl = fallback
+                                    },
                                 )
                                 Column(Modifier.padding(start = 12.dp).weight(1f)) {
                                     Text(

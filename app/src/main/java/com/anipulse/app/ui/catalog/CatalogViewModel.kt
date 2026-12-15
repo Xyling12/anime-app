@@ -73,14 +73,21 @@ class CatalogViewModel @Inject constructor(
         _state.update { it.copy(isLoading = true, error = null) }
         viewModelScope.launch {
             runCatching {
-                val genreParam = s.selectedGenres.takeIf { it.isNotEmpty() }?.joinToString(",")
+                val genresById = s.allGenres.associateBy { it.id }
+                val (v2Ids, v1Ids) = s.selectedGenres.partition { id ->
+                    val kind = genresById[id]?.kind
+                    kind == "theme" || kind == "demographic" || id >= 100L
+                }
+                val genreV1Param = v1Ids.takeIf { it.isNotEmpty() }?.joinToString(",")
+                val genreV2Param = v2Ids.takeIf { it.isNotEmpty() }?.joinToString(",")
                 if (s.searchQuery.isBlank()) {
                     repo.catalog(
                         page = s.page,
                         order = s.order,
                         status = s.status,
                         kind = s.kind,
-                        genre = genreParam,
+                        genre = genreV1Param,
+                        genreV2 = genreV2Param,
                     )
                 } else {
                     repo.search(
@@ -89,7 +96,8 @@ class CatalogViewModel @Inject constructor(
                         order = s.order,
                         status = s.status,
                         kind = s.kind,
-                        genre = genreParam,
+                        genre = genreV1Param,
+                        genreV2 = genreV2Param,
                     )
                 }
             }.onSuccess { list ->
@@ -195,6 +203,26 @@ class CatalogViewModel @Inject constructor(
         if (_state.value.selectedGenres.isEmpty()) return
         generation++
         _state.update { it.copy(selectedGenres = emptySet(), items = emptyList(), page = 1, endReached = false, isLoading = false) }
+        loadNextPage()
+    }
+
+    fun resetFilters() {
+        searchJob?.cancel()
+        generation++
+        _state.update {
+            it.copy(
+                order = "popularity",
+                status = null,
+                kind = null,
+                searchQuery = "",
+                selectedGenres = emptySet(),
+                items = emptyList(),
+                page = 1,
+                endReached = false,
+                isLoading = false,
+                error = null,
+            )
+        }
         loadNextPage()
     }
 

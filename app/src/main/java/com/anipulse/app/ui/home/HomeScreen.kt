@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
@@ -104,12 +105,15 @@ fun HomeScreen(
                         ) {
                             items(uniqueContinue, key = { it.animeId }) { item ->
                                 val aired = ongoingAiredMap[item.animeId] ?: 0
-                                val hasNewEpisode = aired > item.episode ||
-                                    (aired >= item.episode && item.episode > 1 && item.positionMs < 5_000L)
+                                val waitingNext = aired > 0 && item.episode > aired
+                                val hasNewEpisode = !waitingNext && (aired > item.episode ||
+                                    (aired >= item.episode && item.episode > 1 && item.positionMs < 5_000L))
                                 val resumeEpisode = if (item.watched && aired > item.episode) item.episode + 1 else item.episode
                                 val minutes = item.positionMs / 60_000
                                 val seconds = item.positionMs / 1_000 % 60
                                 val position = if (item.positionMs >= 1_000) " · %d:%02d".format(minutes, seconds) else ""
+                                val episodeLabel = if (waitingNext) "Ждём ${item.episode} серию" else "Серия ${item.episode}$position"
+                                val posterId = item.posterId.takeIf { it > 0L } ?: item.animeId
                                 val shape = RoundedCornerShape(14.dp)
                                 Surface(
                                     modifier = Modifier
@@ -131,7 +135,7 @@ fun HomeScreen(
                                             horizontalArrangement = Arrangement.spacedBy(11.dp),
                                         ) {
                                             AsyncImage(
-                                                Api.GATEWAY + "poster/${item.posterId}",
+                                                Api.GATEWAY + "poster/$posterId",
                                                 null,
                                                 Modifier
                                                     .width(48.dp)
@@ -153,9 +157,9 @@ fun HomeScreen(
                                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                 ) {
                                                     Text(
-                                                        "Серия ${item.episode}$position",
+                                                        episodeLabel,
                                                         style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        color = if (waitingNext) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis,
                                                         modifier = Modifier.weight(1f, fill = false),
@@ -335,11 +339,16 @@ private fun HomeFeaturedCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            val artwork = posterOf(anime.id, anime.image)
+            var artworkUrl by remember(anime.id) { mutableStateOf(posterOf(anime.id, anime.image)) }
             AsyncImage(
-                model = artwork, contentDescription = null,
+                model = artworkUrl,
+                contentDescription = null,
                 modifier = Modifier.size(48.dp, 66.dp).clip(RoundedCornerShape(6.dp)),
                 contentScale = ContentScale.Crop,
+                onError = {
+                    val fallback = Api.GATEWAY + "poster/${anime.id}"
+                    if (artworkUrl != fallback) artworkUrl = fallback
+                },
             )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text("Выбор AniPulse", style = MaterialTheme.typography.labelSmall,
@@ -370,7 +379,7 @@ private fun HomeSummaries(
     onRankings: (Boolean) -> Unit,
 ) {
     val schedule: @Composable (Modifier) -> Unit = { modifier ->
-        HomeSummary("Расписание", "МСК ›", modifier, onOpen = { onSchedule(false) }) {
+        HomeSummary("Расписание", "МСК", modifier, onOpen = { onSchedule(false) }) {
             val today = java.time.LocalDate.now(java.time.ZoneId.of("Europe/Moscow"))
             if (state.upcoming.isEmpty()) {
                 Text(
@@ -395,7 +404,7 @@ private fun HomeSummaries(
         }
     }
     val updates: @Composable (Modifier) -> Unit = { modifier ->
-        HomeSummary("Новые серии", "Все ›", modifier, onOpen = { onSchedule(true) }) {
+        HomeSummary("Новые серии", "Все", modifier, onOpen = { onSchedule(true) }) {
             if (state.updates.isEmpty()) {
                 Text(
                     "Свежие релизы загружаются",
@@ -419,7 +428,7 @@ private fun HomeSummaries(
         val ringFill = MaterialTheme.colorScheme.primary
         val dotsDone = if (award.unlocked) 5 else ((pct * 5).toInt()).coerceIn(0, 5)
 
-        HomeSummary("Достижения", "Все ›", modifier, onOpen = { onRankings(true) }) {
+        HomeSummary("Достижения", "Все", modifier, onOpen = { onRankings(true) }) {
             val shape = RoundedCornerShape(10.dp)
             Row(
                 modifier = Modifier
@@ -486,7 +495,7 @@ private fun HomeSummaries(
         }
     }
     val leaders: @Composable (Modifier) -> Unit = { modifier ->
-        HomeSummary("Топ лидеров", "За неделю ›", modifier, onOpen = { onRankings(false) }) {
+        HomeSummary("Топ лидеров", "За неделю", modifier, onOpen = { onRankings(false) }) {
             if (state.leaders.isEmpty()) {
                 Text(
                     "Рейтинг недели обновляется",
@@ -579,6 +588,12 @@ private fun HomeSummary(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.labelMedium,
                     )
+                    Icon(
+                        Icons.Outlined.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(15.dp),
+                    )
                 }
             }
             Spacer(Modifier.height(4.dp))
@@ -655,18 +670,29 @@ private fun SectionTitle(title: String, onAll: () -> Unit) {
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Text(
-            "Показать все ›",
+        Row(
             modifier = Modifier
                 .tvFocusHighlight(RoundedCornerShape(8.dp), scaleFocused = 1.05f)
                 .clip(RoundedCornerShape(8.dp))
                 .clickable(onClick = onAll)
                 .padding(horizontal = 8.dp, vertical = 4.dp),
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-        )
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                "Показать все",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+            Icon(
+                Icons.Outlined.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
+        }
     }
 }
 

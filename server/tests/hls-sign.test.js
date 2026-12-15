@@ -44,10 +44,16 @@ test('relay path verification rejects forged hosts, directory traversal, tampere
   assert.equal(verifySignedRelayPath(p.replace('/abc/', '/other/'), TEST_KEY, now + 10).ok, false);
   // Чужой хост
   assert.equal(verifySignedRelayPath(p.replace('wasp.cloud2.solodcdn.com', 'evil.example.com'), TEST_KEY, now + 10).ok, false);
-  // Path traversal
+  // Path traversal (raw and percent-encoded)
   assert.equal(verifySignedRelayPath(p + '/../../etc/passwd.ts', TEST_KEY, now + 10).ok, false);
+  const encodedEscape = p.replace('720.mp4:hls:manifest.m3u8', '%2e%2e%2fsecret.m3u8');
+  assert.equal(verifySignedRelayPath(encodedEscape, TEST_KEY, now + 10).ok, false);
   // Запрещённое расширение
   assert.equal(verifySignedRelayPath(p.replace('.m3u8', '.html'), TEST_KEY, now + 10).ok, false);
+  // Неподписанные query-параметры отбрасываются
+  const withQuery = verifySignedRelayPath(p + '?evil=1', TEST_KEY, now + 10);
+  assert.equal(withQuery.ok, true);
+  assert.equal(withQuery.upstreamUrl, manifest);
 });
 
 test('rewriteKodikForEdge and rewriteAnilibriaForEdge transform only allowed CDN hosts', () => {

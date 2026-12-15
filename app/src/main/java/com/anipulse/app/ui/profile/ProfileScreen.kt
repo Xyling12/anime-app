@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.rounded.Star
@@ -98,6 +99,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import com.anipulse.app.ui.common.AVATAR_PRESETS
 import com.anipulse.app.ui.common.Avatar
+import com.anipulse.app.ui.common.topSafePadding
 import kotlinx.coroutines.launch
 
 @Composable
@@ -229,16 +231,29 @@ private fun ProfileRedesign(
                     AVATAR_PRESETS.indices.chunked(4).forEach { row ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             row.forEach { id ->
-                                Box(Modifier.clickable { viewModel.setAvatar(id); avatarDialog = false }) { Avatar(id, 54.dp) }
+                                Box(
+                                    Modifier
+                                        .clip(CircleShape)
+                                        .tvFocusHighlight(CircleShape)
+                                        .clickable { viewModel.setAvatar(id); avatarDialog = false },
+                                ) { Avatar(id, 54.dp) }
                             }
                         }
                     }
-                    if (state.nick != null) TextButton(onClick = {
-                        photoPicker.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    }) { Text("Выбрать своё изображение") }
+                    if (state.nick != null) TextButton(
+                        onClick = {
+                            photoPicker.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                    ) { Text("Выбрать своё изображение") }
                 }
             },
-            confirmButton = { TextButton(onClick = { avatarDialog = false }) { Text("Закрыть") } },
+            confirmButton = {
+                TextButton(
+                    onClick = { avatarDialog = false },
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                ) { Text("Закрыть") }
+            },
         )
     }
     cropBitmap?.let { bitmap ->
@@ -254,7 +269,13 @@ private fun ProfileRedesign(
                 shape = RoundedCornerShape(22.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             ) {
-                Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
                     Avatar(
                         state.avatarId,
                         72.dp,
@@ -269,25 +290,31 @@ private fun ProfileRedesign(
                     Spacer(Modifier.height(22.dp))
                     OutlinedButton(
                         onClick = { viewModel.logout(); profileDialog = null },
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).tvFocusHighlight(RoundedCornerShape(12.dp)),
                         colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                         shape = RoundedCornerShape(12.dp),
                     ) { Text("Выйти из аккаунта") }
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = { viewModel.logoutAllDevices(); profileDialog = null },
-                        modifier = Modifier.fillMaxWidth().height(46.dp),
+                        modifier = Modifier.fillMaxWidth().height(46.dp).tvFocusHighlight(RoundedCornerShape(12.dp)),
                         shape = RoundedCornerShape(12.dp),
                     ) { Text("Выйти на всех устройствах") }
-                    TextButton(onClick = {
-                        profileDialog = null
-                        deletePassword = ""
-                        viewModel.clearAuthError()
-                        deleteAccountConfirm = true
-                    }) {
+                    TextButton(
+                        onClick = {
+                            profileDialog = null
+                            deletePassword = ""
+                            viewModel.clearAuthError()
+                            deleteAccountConfirm = true
+                        },
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                    ) {
                         Text("Удалить аккаунт и данные", color = MaterialTheme.colorScheme.error)
                     }
-                    TextButton(onClick = { profileDialog = null }) { Text("Отмена") }
+                    TextButton(
+                        onClick = { profileDialog = null },
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                    ) { Text("Отмена") }
                 }
             }
         }
@@ -342,6 +369,7 @@ private fun ProfileRedesign(
                             deletePassword = ""
                         }
                     },
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
                 ) {
                     Text(if (state.authBusy) "Удаление…" else "Удалить навсегда", color = MaterialTheme.colorScheme.error)
                 }
@@ -354,6 +382,7 @@ private fun ProfileRedesign(
                         deletePassword = ""
                         viewModel.clearAuthError()
                     },
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
                 ) { Text("Отмена") }
             },
         )
@@ -399,6 +428,7 @@ private fun ProfileRedesign(
                             unlinkPassword = ""
                         }
                     },
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
                 ) {
                     Text(if (state.authBusy) "Отвязка…" else "Отвязать", color = MaterialTheme.colorScheme.error)
                 }
@@ -411,6 +441,7 @@ private fun ProfileRedesign(
                         unlinkPassword = ""
                         viewModel.clearAuthError()
                     },
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
                 ) { Text("Отмена") }
             },
         )
@@ -428,10 +459,21 @@ private fun ProfileRedesign(
             },
             confirmButton = {
                 if (dialog == "account" && state.nick != null) {
-                    TextButton(onClick = { viewModel.logout(); profileDialog = null }) { Text("Выйти", color = MaterialTheme.colorScheme.error) }
-                } else TextButton(onClick = { profileDialog = null }) { Text("Понятно") }
+                    TextButton(
+                        onClick = { viewModel.logout(); profileDialog = null },
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                    ) { Text("Выйти", color = MaterialTheme.colorScheme.error) }
+                } else TextButton(
+                    onClick = { profileDialog = null },
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                ) { Text("Понятно") }
             },
-            dismissButton = { if (dialog == "account") TextButton(onClick = { profileDialog = null }) { Text("Отмена") } },
+            dismissButton = {
+                if (dialog == "account") TextButton(
+                    onClick = { profileDialog = null },
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                ) { Text("Отмена") }
+            },
         )
     }
     val hoursValue = if (state.nick != null && state.rankedWatchHours != null) {
@@ -491,7 +533,16 @@ private fun ProfileRedesign(
                     com.anipulse.app.ui.common.SupporterBadge(state.supporter, compact = true)
                 }
                 if (state.nick != null) {
+                    val isSocialEmail = state.email.orEmpty().endsWith("@social.anipulse", ignoreCase = true)
                     Text(state.email.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (state.emailVerified && !isSocialEmail && !state.email.isNullOrBlank()) {
+                        Text(
+                            "Почта подтверждена",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF10B981),
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
                 } else {
                     Text("Просмотр и «Моё» работают без входа", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -838,8 +889,8 @@ private fun ProfileRedesign(
                     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedTextField(
                             value = bioDraft,
-                            onValueChange = { bioDraft = it.take(160) },
-                            label = { Text("О себе (до 160 символов)") },
+                            onValueChange = { bioDraft = it.take(200) },
+                            label = { Text("О себе (до 200 символов)") },
                             maxLines = 3,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -882,24 +933,24 @@ private fun ProfileRedesign(
                 })
             }
             ReferenceRow(Icons.Outlined.Security, "Конфиденциальность", onClick = {
-                openUrl(context, "https://anipulsetv.ru/privacy")
+                openUrl(context, "${com.anipulse.app.data.Api.activeOrigin()}/privacy")
             })
             ReferenceRow(Icons.Outlined.Security, "Согласие на обработку персональных данных", onClick = {
-                openUrl(context, "https://anipulsetv.ru/personal-data-consent")
+                openUrl(context, "${com.anipulse.app.data.Api.activeOrigin()}/personal-data-consent")
             })
             ReferenceRow(Icons.Outlined.Info, "Пользовательское соглашение", onClick = {
-                openUrl(context, "https://anipulsetv.ru/terms")
+                openUrl(context, "${com.anipulse.app.data.Api.activeOrigin()}/terms")
             })
             ReferenceRow(Icons.Outlined.Info, "Правила рекомендаций", onClick = {
-                openUrl(context, "https://anipulsetv.ru/recommendations-rules")
+                openUrl(context, "${com.anipulse.app.data.Api.activeOrigin()}/recommendations-rules")
             })
             ReferenceRow(Icons.Outlined.Security, "Правила сообщества", onClick = {
-                openUrl(context, "https://anipulsetv.ru/community-rules")
+                openUrl(context, "${com.anipulse.app.data.Api.activeOrigin()}/community-rules")
             })
             ReferenceRow(Icons.AutoMirrored.Outlined.HelpOutline, "Справка и поддержка", onClick = { profileDialog = "help" })
             ReferenceRow(Icons.Outlined.BugReport, "Сообщить о баге", onClick = { bugReportOpen = true })
             ReferenceRow(Icons.Outlined.Security, "Правообладателям", onClick = {
-                openUrl(context, "https://anipulsetv.ru/rightholders")
+                openUrl(context, "${com.anipulse.app.data.Api.activeOrigin()}/rightholders")
             })
         }
         ReferenceGroup {
@@ -948,7 +999,10 @@ private fun AvatarCropDialog(
             shape = RoundedCornerShape(22.dp),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
-            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()).padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text("Область аватара", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text("Перемещайте фото и масштабируйте двумя пальцами", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Box(
@@ -976,7 +1030,11 @@ private fun AvatarCropDialog(
                     Box(Modifier.size(250.dp).clip(CircleShape).border(3.dp, Color.White, CircleShape))
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TextButton(onClick = onDismiss, enabled = !saving, modifier = Modifier.weight(1f)) { Text("Отмена") }
+                    TextButton(
+                        onClick = onDismiss,
+                        enabled = !saving,
+                        modifier = Modifier.weight(1f).tvFocusHighlight(RoundedCornerShape(10.dp)),
+                    ) { Text("Отмена") }
                     Button(
                         enabled = !saving,
                         onClick = {
@@ -1009,7 +1067,7 @@ private fun AvatarCropDialog(
                                 }
                             }
                         },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).tvFocusHighlight(RoundedCornerShape(10.dp)),
                     ) { Text(if (saving) "Сохранение…" else "Сохранить") }
                 }
             }
@@ -1042,9 +1100,21 @@ private fun decodeSampledBitmap(
 }.getOrNull()
 
 @Composable private fun ReferenceStat(modifier: Modifier, value: String, label: String) {
-    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1)
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+    Column(modifier.padding(horizontal = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            value,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        )
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -1122,7 +1192,10 @@ private fun BugReportDialog(
         onDismissRequest = onDismiss,
         title = { Text("Сообщить о баге") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 if (sent) {
                     Text("Спасибо! Отчёт отправлен.", style = MaterialTheme.typography.bodyMedium)
                 } else {
@@ -1153,12 +1226,24 @@ private fun BugReportDialog(
         },
         confirmButton = {
             if (!sent) {
-                TextButton(enabled = !busy, onClick = { onSend(text, contact) }) { Text("Отправить") }
+                TextButton(
+                    enabled = !busy,
+                    onClick = { onSend(text, contact) },
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                ) { Text("Отправить") }
             } else {
-                TextButton(onClick = onDismiss) { Text("Готово") }
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                ) { Text("Готово") }
             }
         },
-        dismissButton = { if (!sent) TextButton(onClick = onDismiss) { Text("Отмена") } },
+        dismissButton = {
+            if (!sent) TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+            ) { Text("Отмена") }
+        },
     )
 }
 
@@ -1184,7 +1269,7 @@ private fun openOAuth(
         else -> ""
     }
     val uri = android.net.Uri.parse(
-        com.anipulse.app.data.Api.GATEWAY + "auth/$provider" + if (state.isNotEmpty()) "?state=" + android.net.Uri.encode(state) else ""
+        "${com.anipulse.app.data.Api.activeOrigin()}/alapi/auth/$provider" + if (state.isNotEmpty()) "?state=" + android.net.Uri.encode(state) else ""
     )
     runCatching {
         onStart()
@@ -1333,7 +1418,11 @@ private fun AdminAnalyticsCard(
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
-                TextButton(onClick = onRefresh, enabled = !loading) { Text("Обновить") }
+                TextButton(
+                    onClick = onRefresh,
+                    enabled = !loading,
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                ) { Text("Обновить") }
             }
             if (loading && value == null) {
                 Box(Modifier.fillMaxWidth().height(52.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Color(0xFFFF4D8D)) }
@@ -1538,19 +1627,22 @@ private fun AuthDialog(
             Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background.copy(alpha = 0.95f))
+                .topSafePadding()
                 .imePadding(),
         ) {
-            Text(
-                "‹",
+            IconButton(
+                onClick = onDismiss,
                 modifier = Modifier
-                    .padding(start = 20.dp, top = if (isTv) 18.dp else 54.dp)
-                    .tvFocusHighlight(CircleShape, scaleFocused = 1.05f)
-                    .clip(CircleShape)
-                    .clickable(onClick = onDismiss)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
+                    .align(Alignment.TopStart)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .tvFocusHighlight(CircleShape, scaleFocused = 1.05f),
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Назад",
+                    tint = MaterialTheme.colorScheme.onBackground,
+                )
+            }
         Surface(
             modifier = Modifier
                 .align(Alignment.Center)
@@ -1570,10 +1662,11 @@ private fun AuthDialog(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 if (!isTv) {
-                    Box(Modifier.size(68.dp).clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-                        Text("A", style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Black)
-                        Text("⌁", modifier = Modifier.align(Alignment.BottomCenter), color = Color(0xFFFF4D8D), fontWeight = FontWeight.Bold)
-                    }
+                    Image(
+                        painter = painterResource(com.anipulse.app.R.drawable.anipulse_ap),
+                        contentDescription = "AniPulse",
+                        modifier = Modifier.size(64.dp).clip(RoundedCornerShape(18.dp)),
+                    )
                 }
                 Text(
                     if (isRegister) "Создать аккаунт" else if (isForgot) "Восстановление пароля" else "Вход",
@@ -1690,7 +1783,7 @@ private fun AuthDialog(
                             modifier = Modifier.weight(1f).padding(start = 8.dp),
                         )
                         if (!isTv) {
-                            TextButton(onClick = { openUrl(context, "https://anipulsetv.ru/terms") }) {
+                            TextButton(onClick = { openUrl(context, "${com.anipulse.app.data.Api.activeOrigin()}/terms") }) {
                                 Text("Текст", style = MaterialTheme.typography.labelSmall)
                             }
                         }
@@ -1715,7 +1808,7 @@ private fun AuthDialog(
                             modifier = Modifier.weight(1f).padding(start = 8.dp),
                         )
                         if (!isTv) {
-                            TextButton(onClick = { openUrl(context, "https://anipulsetv.ru/personal-data-consent") }) {
+                            TextButton(onClick = { openUrl(context, "${com.anipulse.app.data.Api.activeOrigin()}/personal-data-consent") }) {
                                 Text("Текст", style = MaterialTheme.typography.labelSmall)
                             }
                         }
@@ -1754,7 +1847,7 @@ private fun AuthDialog(
                                 color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.weight(1f).padding(start = 8.dp),
                             )
-                            TextButton(onClick = { openUrl(context, "https://anipulsetv.ru/terms") }) {
+                            TextButton(onClick = { openUrl(context, "${com.anipulse.app.data.Api.activeOrigin()}/terms") }) {
                                 Text("Текст", style = MaterialTheme.typography.labelSmall)
                             }
                         }
@@ -1774,7 +1867,7 @@ private fun AuthDialog(
                                 color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.weight(1f).padding(start = 8.dp),
                             )
-                            TextButton(onClick = { openUrl(context, "https://anipulsetv.ru/personal-data-consent") }) {
+                            TextButton(onClick = { openUrl(context, "${com.anipulse.app.data.Api.activeOrigin()}/personal-data-consent") }) {
                                 Text("Текст", style = MaterialTheme.typography.labelSmall)
                             }
                         }
@@ -2062,11 +2155,23 @@ fun LeaderboardDialog(
                                         )
                                     }
                                 }
+                                if (state.totalParticipants > 0) {
+                                    item {
+                                        Text(
+                                            "Всего активных зрителей: ${state.totalParticipants}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(top = 8.dp),
+                                        )
+                                    }
+                                }
                             }
                             item { LeaderboardRankScale() }
                         }
                     }
-                    if (isWide) Column(Modifier.width(220.dp)) { LeaderboardPersonal(state, period) { showAchievements = true } }
+                    if (isWide) Column(Modifier.width(220.dp).verticalScroll(rememberScrollState())) {
+                        LeaderboardPersonal(state, period) { showAchievements = true }
+                    }
                 }
             }
         }
@@ -2078,8 +2183,8 @@ private fun RankingColumns(rank: String, name: String, episodes: String, hours: 
     entry: com.anipulse.app.data.LeaderboardEntry? = null, isMe: Boolean = false) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = if (entry == null) 5.dp else 9.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(rank, Modifier.width(34.dp), style = MaterialTheme.typography.labelSmall,
-            fontWeight = if (entry != null) FontWeight.Bold else FontWeight.Normal)
+        Text(rank, Modifier.width(42.dp), style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (entry != null) FontWeight.Bold else FontWeight.Normal, maxLines = 1)
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (entry != null) {
                 val frame = entry.supporter?.takeIf { it.active }?.frame?.takeIf { it.isNotBlank() && it != "none" }
@@ -2116,7 +2221,7 @@ private fun RankingColumns(rank: String, name: String, episodes: String, hours: 
             }
         }
         listOf(episodes, hours, completed).forEach {
-            Text(it, Modifier.width(48.dp), textAlign = TextAlign.End, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+            Text(it, Modifier.width(42.dp), textAlign = TextAlign.End, maxLines = 1, style = MaterialTheme.typography.labelSmall)
         }
     }
 }
