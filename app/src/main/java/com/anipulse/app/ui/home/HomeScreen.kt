@@ -378,9 +378,16 @@ private fun HomeSummaries(
     onSchedule: (Boolean) -> Unit,
     onRankings: (Boolean) -> Unit,
 ) {
+    val appCtx = androidx.compose.ui.platform.LocalContext.current
+    val tzId by remember(appCtx) {
+        com.anipulse.app.data.ScheduleTimezonePrefs.load(appCtx)
+        com.anipulse.app.data.ScheduleTimezonePrefs.selectedId
+    }.collectAsState()
+    val activeZone = remember(tzId) { com.anipulse.app.data.ScheduleTimezonePrefs.resolveZone(tzId) }
+    val tzBadge = remember(tzId) { com.anipulse.app.data.ScheduleTimezonePrefs.shortLabel(tzId) }
     val schedule: @Composable (Modifier) -> Unit = { modifier ->
-        HomeSummary("Расписание", "МСК", modifier, onOpen = { onSchedule(false) }) {
-            val today = java.time.LocalDate.now(java.time.ZoneId.of("Europe/Moscow"))
+        HomeSummary("Расписание", tzBadge, modifier, onOpen = { onSchedule(false) }) {
+            val today = java.time.LocalDate.now(activeZone)
             if (state.upcoming.isEmpty()) {
                 Text(
                     "График серий обновляется",
@@ -390,8 +397,9 @@ private fun HomeSummaries(
                 )
             } else {
                 for ((entry, time) in state.upcoming) {
-                    val label = if (time.toLocalDate() == today) homeTime.format(time)
-                    else "${homeDate.format(time)} ${homeTime.format(time)}"
+                    val zoned = time.withZoneSameInstant(activeZone)
+                    val label = if (zoned.toLocalDate() == today) homeTime.format(zoned)
+                    else "${homeDate.format(zoned)} ${homeTime.format(zoned)}"
                     SummaryLine(
                         entry.anime.russian?.ifBlank { null } ?: entry.anime.name,
                         "Серия ${entry.nextEpisode}",

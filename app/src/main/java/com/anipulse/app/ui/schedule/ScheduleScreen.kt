@@ -74,6 +74,15 @@ fun ScheduleScreen(
     }
 
     val adaptive = com.anipulse.app.ui.common.rememberAdaptiveLayout()
+    var showTimezoneDialog by remember { mutableStateOf(false) }
+    val tzShort = remember(state.timezoneId) {
+        com.anipulse.app.data.ScheduleTimezonePrefs.shortLabel(state.timezoneId)
+    }
+    val tzChipLabel = if (state.timezoneId == com.anipulse.app.data.ScheduleTimezonePrefs.AUTO_ID) {
+        "Пояс: Авто ($tzShort) ▾"
+    } else {
+        "Пояс: $tzShort ▾"
+    }
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
     Column(Modifier.fillMaxHeight().widthIn(max = adaptive.readableMaxWidth).fillMaxWidth().padding(top = 12.dp)) {
@@ -100,10 +109,10 @@ fun ScheduleScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    "Время указано по МСК",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                com.anipulse.app.ui.common.PillChip(
+                    selected = state.timezoneId != com.anipulse.app.data.ScheduleTimezonePrefs.AUTO_ID,
+                    onClick = { showTimezoneDialog = true },
+                    label = tzChipLabel,
                 )
                 com.anipulse.app.ui.common.PillChip(
                     selected = state.onlyMine,
@@ -130,6 +139,16 @@ fun ScheduleScreen(
             }
             state.tab == 0 -> ScheduleList(viewModel, onTitleClick)
             else -> UpdatesList(viewModel, onTitleClick)
+        }
+        if (showTimezoneDialog) {
+            TimezonePickerDialog(
+                selectedId = state.timezoneId,
+                onSelect = { id ->
+                    viewModel.setTimezone(id)
+                    showTimezoneDialog = false
+                },
+                onDismiss = { showTimezoneDialog = false },
+            )
         }
     }
     }
@@ -212,7 +231,7 @@ private fun ScheduleList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> U
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = viewModel.timeOf(e) ?: "--:--",
+                            text = viewModel.timeOf(e, state.timezoneId) ?: "--:--",
                             style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary,
@@ -353,7 +372,7 @@ private fun UpdatesList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> Un
                                         )
                                     }
                                 }
-                                viewModel.freshLabel(u)?.let { label ->
+                                viewModel.freshLabel(u, state.timezoneId)?.let { label ->
                                     Surface(
                                         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
                                         shape = RoundedCornerShape(6.dp)
@@ -375,4 +394,82 @@ private fun UpdatesList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> Un
             item { Spacer(Modifier.height(24.dp)) }
         }
     }
+}
+
+@Composable
+private fun TimezonePickerDialog(
+    selectedId: String,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val autoShort = remember {
+        com.anipulse.app.data.ScheduleTimezonePrefs.shortLabel(com.anipulse.app.data.ScheduleTimezonePrefs.AUTO_ID)
+    }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Часовой пояс расписания") },
+        text = {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().height(340.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(vertical = 4.dp),
+            ) {
+                items(com.anipulse.app.data.ScheduleTimezonePrefs.PRESETS, key = { it.id }) { option ->
+                    val isSelected = option.id == selectedId
+                    val title = if (option.id == com.anipulse.app.data.ScheduleTimezonePrefs.AUTO_ID) {
+                        "Авто (устройство · $autoShort)"
+                    } else {
+                        option.label
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvFocusHighlight(
+                                shape = RoundedCornerShape(10.dp),
+                                scaleFocused = 1f,
+                                borderColor = if (isSelected) Color.White else MaterialTheme.colorScheme.primary,
+                            )
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSelect(option.id) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else com.anipulse.app.ui.theme.AniPulseTokens.CardSurface,
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 11.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (isSelected) {
+                                Text(
+                                    text = "✓",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(start = 8.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp), scaleFocused = 1f),
+            ) { Text("Закрыть") }
+        },
+    )
 }

@@ -1,11 +1,14 @@
 package com.anipulse.app.ui.schedule
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.anipulse.app.data.AnimeRepository
 import com.anipulse.app.data.AnilibriaUpdate
+import com.anipulse.app.data.ScheduleTimezonePrefs
 import com.anipulse.app.data.shikimori.ShikiCalendarEntry
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -31,11 +34,11 @@ data class ScheduleState(
     val updates: List<AnilibriaUpdate> = emptyList(),
     val myAnimeIds: Set<Long> = emptySet(),
     val onlyMine: Boolean = false,
+    val timezoneId: String = ScheduleTimezonePrefs.AUTO_ID,
     val isLoading: Boolean = true,
     val error: String? = null,
 )
 
-private val MSK: ZoneId = ZoneId.of("Europe/Moscow")
 private val MONTHS = listOf(
     "января", "февраля", "марта", "апреля", "мая", "июня",
     "июля", "августа", "сентября", "октября", "ноября", "декабря",
@@ -46,15 +49,19 @@ private val WEEKDAYS = listOf(
 
 @HiltViewModel
 class ScheduleViewModel @Inject constructor(
+    @ApplicationContext private val appContext: Context,
     private val repo: AnimeRepository,
     private val favoriteDao: com.anipulse.app.data.db.FavoriteDao,
     private val settings: com.anipulse.app.data.SettingsStore,
 ) : ViewModel() {
 
-    private val _state = MutableStateFlow(ScheduleState())
+    private val _state = MutableStateFlow(
+        ScheduleState(timezoneId = ScheduleTimezonePrefs.load(appContext)),
+    )
     val state: StateFlow<ScheduleState> = _state.asStateFlow()
 
     private var cachedFavIds: Set<Long> = emptySet()
+    private var rawCalendar: List<ShikiCalendarEntry> = emptyList()
 
     init {
         load()
@@ -64,7 +71,17 @@ class ScheduleViewModel @Inject constructor(
                 refreshMyAnimeIds()
             }
         }
+        viewModelScope.launch {
+            ScheduleTimezonePrefs.selectedId.collect { tzId ->
+                if (_state.value.timezoneId != tzId) {
+                    applyTimezone(tzId)
+                }
+            }
+        }
     }
+
+    private fun activeZone(tzId: String = _state.value.timezoneId): ZoneId =
+        ScheduleTimezonePrefs.resolveZone(tzId)
 
     /** Перечитывает подписки колокольчика при возврате на экран Эфир. */
     fun refreshMyAnimeIds() {
@@ -82,6 +99,28 @@ class ScheduleViewModel @Inject constructor(
 
     fun selectDay(date: LocalDate) = _state.update { it.copy(selectedDayDate = date) }
 
+    fun setTimezone(tzId: String) {
+        ScheduleTimezonePrefs.set(appContext, tzId)
+        applyTimezone(ScheduleTimezonePrefs.selectedId.value)
+    }
+
+    private fun applyTimezone(tzId: String) {
+        val zone = activeZone(tzId)
+        val groupedDays = if (rawCalendar.isNotEmpty()) groupByDay(rawCalendar, zone) else _state.value.days
+        val todayDate = LocalDate.now(zone)
+        val currentSelected = _state.value.selectedDayDate
+        val nextSelected = groupedDays.firstOrNull { it.date == currentSelected }?.date
+            ?: groupedDays.firstOrNull { it.date == todayDate }?.date
+            ?: groupedDays.firstOrNull()?.date
+        _state.update {
+            it.copy(
+                timezoneId = tzId,
+                days = groupedDays,
+                selectedDayDate = nextSelected,
+            )
+        }
+    }
+
     fun load() {
         _state.update { it.copy(isLoading = true, error = null) }
         viewModelScope.launch {
@@ -93,19 +132,21 @@ class ScheduleViewModel @Inject constructor(
                 _state.update { it.copy(isLoading = false, error = "Не удалось загрузить расписание") }
                 return@launch
             }
-            val groupedDays = groupByDay(cal)
-            val todayDate = LocalDate.now(MSK)
+            rawCalendar = cal
+            val zone = activeZone()
+            val groupedDays = groupByDay(cal, zone)
+            val todayDate = LocalDate.now(zone)
             val initialDate = groupedDays.firstOrNull { it.date == todayDate }?.date ?: groupedDays.firstOrNull()?.date
             _state.update { it.copy(days = groupedDays, selectedDayDate = it.selectedDayDate ?: initialDate, updates = upd, isLoading = false) }
         }
     }
 
-    private fun groupByDay(entries: List<ShikiCalendarEntry>): List<DaySection> {
-        val today = LocalDate.now(MSK)
+    private fun groupByDay(entries: List<ShikiCalendarEntry>, zone: ZoneId): List<DaySection> {
+        val today = LocalDate.now(zone)
         return entries
             .mapNotNull { e ->
                 val at = e.nextEpisodeAt ?: return@mapNotNull null
-                val dt = runCatching { OffsetDateTime.parse(at).atZoneSameInstant(MSK) }.getOrNull()
+                val dt = runCatching { OffsetDateTime.parse(at).atZoneSameInstant(zone) }.getOrNull()
                     ?: return@mapNotNull null
                 Triple(dt.toLocalDate(), dt, e)
             }
@@ -122,18 +163,19 @@ class ScheduleViewModel @Inject constructor(
             }
     }
 
-    /** «HH:mm\nмск» для карточки расписания. */
-    fun timeOf(entry: ShikiCalendarEntry): String? =
+    /** «HH:mm» для карточки расписания в выбранном часовом поясе. */
+    fun timeOf(entry: ShikiCalendarEntry, tzId: String = _state.value.timezoneId): String? =
         entry.nextEpisodeAt
-            ?.let { runCatching { OffsetDateTime.parse(it).atZoneSameInstant(MSK) }.getOrNull() }
+            ?.let { runCatching { OffsetDateTime.parse(it).atZoneSameInstant(activeZone(tzId)) }.getOrNull() }
             ?.let { "%d:%02d".format(it.hour, it.minute) }
 
-    /** «сегодня/вчера, HH:mm» для ленты обновлений. */
-    fun freshLabel(update: AnilibriaUpdate): String? {
+    /** «сегодня/вчера, HH:mm» для ленты обновлений в выбранном часовом поясе. */
+    fun freshLabel(update: AnilibriaUpdate, tzId: String = _state.value.timezoneId): String? {
+        val zone = activeZone(tzId)
         val dt = update.freshAt
-            ?.let { runCatching { OffsetDateTime.parse(it).atZoneSameInstant(MSK) }.getOrNull() }
+            ?.let { runCatching { OffsetDateTime.parse(it).atZoneSameInstant(zone) }.getOrNull() }
             ?: return null
-        val today = LocalDate.now(MSK)
+        val today = LocalDate.now(zone)
         val day = when (dt.toLocalDate()) {
             today -> "сегодня"
             today.minusDays(1) -> "вчера"
