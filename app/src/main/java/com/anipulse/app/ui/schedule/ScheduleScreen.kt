@@ -85,7 +85,10 @@ fun ScheduleScreen(
             shape = RoundedCornerShape(12.dp),
             border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
-            Row(Modifier.padding(3.dp)) {
+            Row(
+                modifier = Modifier.padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 ScheduleSegment("Расписание", state.tab == 0, Modifier.weight(1f)) { viewModel.setTab(0) }
                 ScheduleSegment("Обновления", state.tab == 1, Modifier.weight(1f)) { viewModel.setTab(1) }
             }
@@ -139,7 +142,7 @@ private fun ScheduleList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> U
     Column(Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             state.days.take(7).forEach { day ->
                 val dayOfWeekStr = when (day.date.dayOfWeek.value) {
@@ -152,6 +155,7 @@ private fun ScheduleList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> U
                         .height(58.dp)
                         .tvFocusHighlight(
                             shape = RoundedCornerShape(12.dp),
+                            scaleFocused = 1.02f,
                             borderColor = if (isSelected) Color.White else MaterialTheme.colorScheme.primary,
                         )
                         .clickable { viewModel.selectDay(day.date) },
@@ -272,12 +276,17 @@ private fun ScheduleList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> U
 
 @Composable
 private fun ScheduleSegment(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    // Внутри обрезаемой по форме Surface сегменты не увеличиваем (scaleFocused = 1f),
+    // иначе на Android TV обводка фокуса обрезается по краям контейнера и наползает на соседнюю вкладку.
     Box(
         modifier = modifier
             .height(44.dp)
             .tvFocusHighlight(
                 shape = RoundedCornerShape(10.dp),
+                scaleFocused = 1f,
+                borderWidth = 2.dp,
                 borderColor = if (selected) Color.White else Color(0xFFFF4D8D),
+                focusedBackground = if (selected) Color.Transparent else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
             )
             .clip(RoundedCornerShape(10.dp))
             .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)

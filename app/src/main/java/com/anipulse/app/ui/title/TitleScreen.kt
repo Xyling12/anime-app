@@ -845,8 +845,8 @@ fun TitleScreen(
                         }
                         LazyRow(
                             modifier = contentWidth,
-                            contentPadding = PaddingValues(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             itemsIndexed(uniqueRelated, key = { _, n -> n.anime!!.id }) { idx, node ->
                                 val a = node.anime ?: return@itemsIndexed
@@ -854,7 +854,7 @@ fun TitleScreen(
                                 Surface(
                                     modifier = Modifier
                                         .width(120.dp)
-                                        .tvFocusHighlight(RoundedCornerShape(14.dp))
+                                        .tvFocusHighlight(RoundedCornerShape(14.dp), scaleFocused = 1.02f)
                                         .clip(RoundedCornerShape(14.dp))
                                         .clickable(enabled = !isCurrent) { onOpenTitle(a.id) },
                                     shape = RoundedCornerShape(14.dp),
@@ -893,6 +893,7 @@ fun TitleScreen(
                                         // Порядковый номер (по году выхода)
                                         Box(
                                             Modifier
+                                                .align(Alignment.TopStart)
                                                 .padding(4.dp)
                                                 .background(Color(0xCC000000), RoundedCornerShape(8.dp))
                                                 .padding(horizontal = 6.dp, vertical = 2.dp),
@@ -903,12 +904,31 @@ fun TitleScreen(
                                                 style = MaterialTheme.typography.labelSmall,
                                             )
                                         }
+                                        // Метка «Этот тайтл» внутри постера, чтобы высота всех карточек
+                                        // в LazyRow оставалась строго одинаковой без скачков экрана при D-pad листании.
+                                        if (isCurrent) {
+                                            Box(
+                                                Modifier
+                                                    .align(Alignment.BottomStart)
+                                                    .padding(4.dp)
+                                                    .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                            ) {
+                                                Text(
+                                                    "Этот тайтл",
+                                                    color = MaterialTheme.colorScheme.onPrimary,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            }
+                                        }
                                     }
                                     Spacer(Modifier.height(6.dp))
                                     Text(
                                         a.russian?.ifBlank { null } ?: a.name,
                                         color = MaterialTheme.colorScheme.onSurface,
                                         style = MaterialTheme.typography.labelMedium,
+                                        minLines = 2,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -919,17 +939,10 @@ fun TitleScreen(
                                         ).joinToString(" · "),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         style = MaterialTheme.typography.labelSmall,
+                                        minLines = 1,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    if (isCurrent) {
-                                        Text(
-                                            "Этот тайтл",
-                                            color = MaterialTheme.colorScheme.primary,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                    }
                                 }
                                 }
                             }
