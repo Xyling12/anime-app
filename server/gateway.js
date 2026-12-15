@@ -40,6 +40,25 @@ const {
 const DATA_DIR = process.env.ANIPULSE_DATA_DIR || '/opt/anipulse';
 const dataPath = (name) => pathModule.join(DATA_DIR, name);
 
+function sanitizeShikimoriPayload(value) {
+  // Shikimori иногда возвращает `"english":[null]` / `"japanese":[null]` / `"synonyms":[null]`
+  // (например, у части спешлов/спин-оффов Киберпанка), что роняет строгий List<String> в Android.
+  if (!value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    for (const item of value) sanitizeShikimoriPayload(item);
+    return value;
+  }
+  for (const key of ['english', 'japanese', 'synonyms']) {
+    if (Array.isArray(value[key])) {
+      value[key] = value[key].filter((x) => typeof x === 'string' && x.length > 0);
+    }
+  }
+  if (value.anime && typeof value.anime === 'object') {
+    sanitizeShikimoriPayload(value.anime);
+  }
+  return value;
+}
+
 const UPSTREAMS = {
   shikimori: 'https://shikimori.io',
   anilibria: 'https://anilibria.top',
@@ -4864,6 +4883,9 @@ async function route(req, res) {
         let parsed;
         try { parsed = JSON.parse(r.body.toString('utf8')); } catch (_) {
           return { ok: false, status: 502, error: 'invalid upstream JSON' };
+        }
+        if (alias === 'shikimori') {
+          sanitizeShikimoriPayload(parsed);
         }
         body = Buffer.from(JSON.stringify(parsed));
         ctype = 'application/json; charset=utf-8';
