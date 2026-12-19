@@ -787,15 +787,25 @@ async function handleAnilibriaUpdates(res) {
     }
     if (!updatesInflight) {
       updatesInflight = (async () => {
+        const calTarget = UPSTREAMS.shikimori + '/api/calendar?censored=false';
+        const cachedCal = jsonCache.get(calTarget) || jsonCache.getStale(calTarget);
         const [alRes, calRes] = await Promise.allSettled([
-          fetchFollow(UPSTREAMS.anilibria + '/api/v1/anime/releases/latest?limit=30'),
-          fetchJsonUpstream(UPSTREAMS.shikimori + '/api/calendar?censored=false', { maxBytes: 1024 * 1024 }, 1),
+          fetchFollow(UPSTREAMS.anilibria + '/api/v1/anime/releases/latest?limit=30', { deadlineAt: Date.now() + 7000 }),
+          cachedCal && cachedCal.exp > Date.now()
+            ? Promise.resolve({ status: 200, body: cachedCal.body })
+            : fetchJsonUpstream(calTarget, { maxBytes: 1024 * 1024, deadlineAt: Date.now() + 5000 }, 0),
         ]);
         const alList = alRes.status === 'fulfilled'
           ? (() => { try { return JSON.parse(alRes.value.body.toString()); } catch (_) { return []; } })()
           : [];
-        const calList = calRes.status === 'fulfilled' && calRes.value.status >= 200 && calRes.value.status < 300
-          ? (() => { try { return JSON.parse(calRes.value.body.toString()); } catch (_) { return []; } })()
+        let calBody = null;
+        if (calRes.status === 'fulfilled' && calRes.value.status >= 200 && calRes.value.status < 300) {
+          calBody = calRes.value.body;
+        } else if (cachedCal && cachedCal.body) {
+          calBody = cachedCal.body;
+        }
+        const calList = calBody
+          ? (() => { try { return JSON.parse(calBody.toString()); } catch (_) { return []; } })()
           : [];
         if ((!Array.isArray(alList) || !alList.length) && (!Array.isArray(calList) || !calList.length)) {
           throw new Error('both anilibria and shikimori calendar failed');
