@@ -7,6 +7,7 @@ const {
   strictSeasonNamesMatch,
   pickAnilibriaRelease,
   summarizeAnilibriaRelease,
+  mergeRecentUpdates,
 } = require('../anilibria-match');
 
 test('buildAnilibriaSearchQueries keeps originals and adds base titles without subtitle/year', () => {
@@ -117,4 +118,72 @@ test('summarizeAnilibriaRelease rejects null/negative/short skips and fractional
   assert.equal(summary.episodes[1].ordinal, 2);
   assert.equal(summary.episodes[1].opening, undefined);
   assert.equal(summary.episodes[1].ending, undefined);
+});
+
+test('mergeRecentUpdates combines AniLibria and Shikimori calendar, deduplicates, enriches shikimoriId, and blocks denylist', () => {
+  const nowMs = Date.parse('2026-12-19T16:35:00Z');
+  const anilibria = [
+    {
+      id: 9001,
+      name: { main: 'Ледяная стена 2', english: 'Ice Wall 2' },
+      latest_episode: { ordinal: 12 },
+      episodes_total: 12,
+      fresh_at: '2026-12-19T14:00:00Z',
+      poster: { src: '/storage/ice.jpg' },
+    },
+    {
+      id: 9002,
+      shikimori: { id: 22319 },
+      name: { main: 'Токийский гуль' },
+      latest_episode: { ordinal: 12 },
+      fresh_at: '2026-12-19T15:00:00Z',
+    },
+  ];
+  const calendar = [
+    {
+      next_episode: 13,
+      next_episode_at: '2026-12-26T12:00:00Z',
+      anime: { id: 60001, russian: 'Ледяная стена 2', name: 'Ice Wall 2', episodes: 12, episodes_aired: 12 },
+    },
+    {
+      next_episode: 13,
+      next_episode_at: '2026-12-26T14:00:00Z',
+      anime: { id: 61967, russian: 'Чёрный клевер 2', name: 'Black Clover 2', episodes: 24, episodes_aired: 12 },
+    },
+    {
+      next_episode: 12,
+      next_episode_at: '2026-12-19T16:00:00Z',
+      anime: { id: 63801, russian: 'Ранма 1/2 (2024) 3', name: 'Ranma 1/2 3', episodes: 12, episodes_aired: 11 },
+    },
+    {
+      next_episode: 5,
+      next_episode_at: '2026-12-19T16:10:00Z',
+      anime: { id: 22319, russian: 'Токийский гуль', name: 'Tokyo Ghoul', episodes: 12, episodes_aired: 5 },
+    },
+    {
+      next_episode: 1,
+      next_episode_at: '2026-12-14T09:00:00Z',
+      anime: { id: 70001, russian: 'Старый спешл', name: 'Old Special', episodes: 1, episodes_aired: 1 },
+    },
+  ];
+  const merged = mergeRecentUpdates(anilibria, calendar, {
+    nowMs,
+    windowHours: 72,
+    limit: 20,
+    blockedIds: new Set([22319]),
+  });
+
+  assert.equal(merged.length, 3);
+  assert.equal(merged[0].shikimoriId, 63801);
+  assert.equal(merged[0].episode, 12);
+  assert.equal(merged[0].poster, '/alapi/poster/63801');
+  const ice = merged.find((x) => x.shikimoriId === 60001);
+  assert.ok(ice);
+  assert.equal(ice.source, 'anilibria');
+  assert.equal(ice.poster, '/alapi/anilibria/storage/ice.jpg');
+  const clover = merged.find((x) => x.shikimoriId === 61967);
+  assert.ok(clover);
+  assert.equal(clover.episode, 12);
+  assert.equal(clover.source, 'shikimori');
+  assert.equal(merged.find((x) => x.shikimoriId === 22319), undefined);
 });

@@ -11,6 +11,7 @@ const {
   buildAnilibriaSearchQueries,
   pickAnilibriaRelease,
   summarizeAnilibriaRelease,
+  mergeRecentUpdates,
 } = require('./anilibria-match');
 const {
   normalizeSupporterFrame,
@@ -775,7 +776,7 @@ function handleApkDownload(req, res) {
 }
 
 
-// /alapi/anilibria-updates -> свежие серии AniLibria: [{title,titleEn,episode,freshAt,poster}]
+// /alapi/anilibria-updates -> объединённая лента свежих серий (AniLibria + все онгоинги из календаря Shikimori)
 let updatesCache = { exp: 0, body: null };
 let updatesInflight = null;
 async function handleAnilibriaUpdates(res) {
@@ -786,18 +787,25 @@ async function handleAnilibriaUpdates(res) {
     }
     if (!updatesInflight) {
       updatesInflight = (async () => {
-        const r = await fetchFollow(UPSTREAMS.anilibria + '/api/v1/anime/releases/latest?limit=30');
-        const list = JSON.parse(r.body.toString());
-        const out = (Array.isArray(list) ? list : []).map(x => {
-          const posterSrc = (x.poster && ((x.poster.optimized && x.poster.optimized.src) || x.poster.src)) || '';
-          return {
-            title: (x.name && x.name.main) || '',
-            titleEn: (x.name && x.name.english) || null,
-            episode: (x.latest_episode && x.latest_episode.ordinal) || null,
-            episodesTotal: x.episodes_total || null,
-            freshAt: x.fresh_at || x.updated_at || null,
-            poster: posterSrc ? '/alapi/anilibria' + posterSrc : null,
-          };
+        const [alRes, calRes] = await Promise.allSettled([
+          fetchFollow(UPSTREAMS.anilibria + '/api/v1/anime/releases/latest?limit=30'),
+          fetchJsonUpstream(UPSTREAMS.shikimori + '/api/calendar?censored=false', { maxBytes: 1024 * 1024 }, 1),
+        ]);
+        const alList = alRes.status === 'fulfilled'
+          ? (() => { try { return JSON.parse(alRes.value.body.toString()); } catch (_) { return []; } })()
+          : [];
+        const calList = calRes.status === 'fulfilled' && calRes.value.status >= 200 && calRes.value.status < 300
+          ? (() => { try { return JSON.parse(calRes.value.body.toString()); } catch (_) { return []; } })()
+          : [];
+        if ((!Array.isArray(alList) || !alList.length) && (!Array.isArray(calList) || !calList.length)) {
+          throw new Error('both anilibria and shikimori calendar failed');
+        }
+        const out = mergeRecentUpdates(alList, calList, {
+          nowMs: Date.now(),
+          windowHours: 72,
+          limit: 60,
+          releaseToShikimori: anilibriaCatalogIndex.byReleaseId,
+          blockedIds: BLOCKED_ANIME_IDS,
         });
         const body = JSON.stringify(out);
         updatesCache = { exp: Date.now() + 10 * 60 * 1000, body };
@@ -822,11 +830,12 @@ async function handleAnilibriaUpdates(res) {
 const anilibriaFindCache = new ByteLruCache({ maxBytes: 8 * 1024 * 1024, maxEntries: 600 });
 const anilibriaFindInflight = new Map();
 
-// Лёгкий фоновый индекс каталога AniLiberty: shikimoriId / malId -> releaseId (~1900 релизов, <200 КБ RAM).
+// Лёгкий фоновый индекс каталога AniLiberty: shikimoriId / malId <-> releaseId (~1900 релизов, <250 КБ RAM).
 // Убирает промахи текстового поиска, когда названия в Shikimori и AniLiberty различаются.
 const ANILIBRIA_INDEX_TTL_MS = 6 * 60 * 60 * 1000;
 const anilibriaCatalogIndex = {
-  byId: new Map(), // shikimoriId или malId -> releaseId
+  byId: new Map(),        // shikimoriId или malId -> releaseId
+  byReleaseId: new Map(), // releaseId -> shikimoriId или malId
   updatedAt: 0,
   refreshPromise: null,
 };
@@ -838,6 +847,7 @@ function scheduleAnilibriaIndexRefresh() {
   }
   const job = (async () => {
     const nextMap = new Map();
+    const nextReverse = new Map();
     const maxPages = 80;
     let page = 1;
     let totalPages = 1;
@@ -857,6 +867,8 @@ function scheduleAnilibriaIndexRefresh() {
         const malId = Number(item?.mal?.id || 0);
         if (shikiId > 0 && !nextMap.has(shikiId)) nextMap.set(shikiId, relId);
         if (malId > 0 && !nextMap.has(malId)) nextMap.set(malId, relId);
+        const canonicalId = shikiId > 0 ? shikiId : malId;
+        if (canonicalId > 0 && !nextReverse.has(relId)) nextReverse.set(relId, canonicalId);
       }
       const pagTotal = Number(payload?.meta?.pagination?.total_pages || 1);
       if (Number.isFinite(pagTotal) && pagTotal > 0) totalPages = pagTotal;
@@ -865,6 +877,7 @@ function scheduleAnilibriaIndexRefresh() {
     }
     if (nextMap.size > 0) {
       anilibriaCatalogIndex.byId = nextMap;
+      anilibriaCatalogIndex.byReleaseId = nextReverse;
       anilibriaCatalogIndex.updatedAt = Date.now();
     }
   })()

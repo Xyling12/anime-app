@@ -155,10 +155,142 @@ function summarizeAnilibriaRelease(full) {
   };
 }
 
+/**
+ * Объединяет свежие озвучки AniLibria и недавно вышедшие серии из календаря Shikimori
+ * (все онгоинги сезона, включая тайтлы без AniLibria: Studio Band, AniDUB, Dream Cast, субтитры).
+ * Полностью обратно совместимо со старыми версиями APK (`title`, `titleEn`, `episode`, `episodesTotal`, `freshAt`, `poster`).
+ */
+function mergeRecentUpdates(anilibriaItems, calendarEntries, options = {}) {
+  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  const windowHours = Number.isFinite(options.windowHours) ? options.windowHours : 72;
+  const limit = Number.isFinite(options.limit) ? options.limit : 60;
+  const cutoffMs = nowMs - windowHours * 3600 * 1000;
+  const releaseToShikimori = options.releaseToShikimori instanceof Map ? options.releaseToShikimori : null;
+  const blockedIds = options.blockedIds instanceof Set ? options.blockedIds : null;
+
+  const merged = [];
+  const byShikiId = new Map();
+
+  for (const x of Array.isArray(anilibriaItems) ? anilibriaItems : []) {
+    if (!x || typeof x !== 'object') continue;
+    const relId = Number(x.id || 0);
+    const directId = Number((x.shikimori && x.shikimori.id) || (x.mal && x.mal.id) || 0);
+    const mappedId = relId > 0 && releaseToShikimori ? Number(releaseToShikimori.get(relId) || 0) : 0;
+    const shikiId = directId > 0 ? directId : (mappedId > 0 ? mappedId : null);
+    if (shikiId && blockedIds && blockedIds.has(shikiId)) continue;
+
+    const title = String((x.name && x.name.main) || '').trim();
+    if (!title) continue;
+    const titleEn = (x.name && x.name.english) ? String(x.name.english).trim() : null;
+    const posterSrc = (x.poster && ((x.poster.optimized && x.poster.optimized.src) || x.poster.src)) || '';
+    const epRaw = x.latest_episode && x.latest_episode.ordinal;
+    const episode = Number.isFinite(Number(epRaw)) && Number(epRaw) > 0 ? Math.floor(Number(epRaw)) : null;
+
+    const item = {
+      title,
+      titleEn,
+      episode,
+      episodesTotal: Number(x.episodes_total || 0) || null,
+      freshAt: x.fresh_at || x.updated_at || null,
+      poster: posterSrc ? '/alapi/anilibria' + posterSrc : (shikiId ? `/alapi/poster/${shikiId}` : null),
+      shikimoriId: shikiId,
+      source: 'anilibria',
+    };
+    const idx = merged.length;
+    merged.push(item);
+    if (shikiId && !byShikiId.has(shikiId)) byShikiId.set(shikiId, idx);
+  }
+
+  const weekMs = 7 * 24 * 3600 * 1000;
+  for (const entry of Array.isArray(calendarEntries) ? calendarEntries : []) {
+    if (!entry || typeof entry !== 'object') continue;
+    const anime = entry.anime;
+    if (!anime || typeof anime !== 'object') continue;
+    const shikiId = Number(anime.id || 0);
+    if (!shikiId || (blockedIds && blockedIds.has(shikiId))) continue;
+    const nextAtMs = entry.next_episode_at ? Date.parse(entry.next_episode_at) : NaN;
+    if (!Number.isFinite(nextAtMs)) continue;
+
+    const nextEp = Number(entry.next_episode || 0);
+    const episodesAired = Number(anime.episodes_aired || 0);
+    let airedEp = 0;
+    let airedAtMs = NaN;
+
+    if (nextAtMs <= nowMs && nextAtMs >= cutoffMs && nextEp > 0) {
+      airedEp = nextEp;
+      airedAtMs = nextAtMs;
+    } else if (nextEp > 1 && episodesAired >= nextEp - 1) {
+      const prevMs = nextAtMs - weekMs;
+      if (prevMs <= nowMs && prevMs >= cutoffMs) {
+        airedEp = nextEp - 1;
+        airedAtMs = prevMs;
+      }
+    }
+    if (!airedEp || !Number.isFinite(airedAtMs)) continue;
+
+    const title = String(anime.russian || '').trim() || String(anime.name || '').trim();
+    if (!title) continue;
+    const titleEn = String(anime.name || '').trim() || null;
+
+    let matchIdx = byShikiId.has(shikiId) ? byShikiId.get(shikiId) : -1;
+    if (matchIdx < 0) {
+      matchIdx = merged.findIndex((existing) =>
+        (existing.shikimoriId && existing.shikimoriId === shikiId) ||
+        strictSeasonNamesMatch(existing.title, title) ||
+        (existing.titleEn && titleEn && strictSeasonNamesMatch(existing.titleEn, titleEn)),
+      );
+    }
+
+    if (matchIdx >= 0) {
+      const existing = merged[matchIdx];
+      if (!existing.shikimoriId) {
+        existing.shikimoriId = shikiId;
+        byShikiId.set(shikiId, matchIdx);
+      }
+      // Если в календаре уже вышла более свежая серия, чем озвучила AniLibria — обновляем запись.
+      if (airedEp > Number(existing.episode || 0)) {
+        merged[matchIdx] = {
+          title,
+          titleEn,
+          episode: airedEp,
+          episodesTotal: Number(anime.episodes || 0) || existing.episodesTotal || null,
+          freshAt: new Date(airedAtMs).toISOString(),
+          poster: `/alapi/poster/${shikiId}`,
+          shikimoriId: shikiId,
+          source: 'shikimori',
+        };
+      }
+      continue;
+    }
+
+    const idx = merged.length;
+    merged.push({
+      title,
+      titleEn,
+      episode: airedEp,
+      episodesTotal: Number(anime.episodes || 0) || null,
+      freshAt: new Date(airedAtMs).toISOString(),
+      poster: `/alapi/poster/${shikiId}`,
+      shikimoriId: shikiId,
+      source: 'shikimori',
+    });
+    byShikiId.set(shikiId, idx);
+  }
+
+  merged.sort((a, b) => {
+    const ta = a.freshAt ? Date.parse(a.freshAt) : 0;
+    const tb = b.freshAt ? Date.parse(b.freshAt) : 0;
+    return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
+  });
+
+  return merged.slice(0, Math.max(1, limit));
+}
+
 module.exports = {
   normalizeTitle,
   buildAnilibriaSearchQueries,
   strictSeasonNamesMatch,
   pickAnilibriaRelease,
   summarizeAnilibriaRelease,
+  mergeRecentUpdates,
 };
