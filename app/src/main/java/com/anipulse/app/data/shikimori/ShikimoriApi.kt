@@ -38,5 +38,5 @@ interface ShikimoriApi {
     suspend fun related(@Path("id") id: Long): List<ShikiRelatedNode>
 
     @GET("api/calendar")
-    suspend fun calendar(@Query("censored") censored: Boolean = true): List<ShikiCalendarEntry>
+    suspend fun calendar(@Query("censored") censored: Boolean = false): List<ShikiCalendarEntry>
 }

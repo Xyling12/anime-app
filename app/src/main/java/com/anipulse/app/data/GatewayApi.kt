@@ -13,6 +13,8 @@ data class AnilibriaUpdate(
     @SerialName("episodesTotal") val episodesTotal: Int? = null,
     @SerialName("freshAt") val freshAt: String? = null,
     val poster: String? = null,
+    @SerialName("shikimoriId") val shikimoriId: Long? = null,
+    val source: String? = null,
 )
 
 @Serializable

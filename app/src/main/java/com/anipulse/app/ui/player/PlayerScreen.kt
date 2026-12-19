@@ -1053,19 +1053,47 @@ private fun NativePlayer(
         }
     }
 
+    // Защита от двойного срабатывания Play/Pause на Android TV:
+    // 1) при нажатии OK со скрытой панелью KeyDown ставит паузу и открывает OSD с фокусом на кнопке Play/Pause —
+    //    парный KeyUp обязан поглощаться здесь, иначе IconButton.clickable тут же снимает паузу обратно;
+    // 2) антидребезг 200 мс гасит повторные импульсы Bluetooth-пультов и key-repeat.
+    var suppressNextPlayPauseKeyUp by remember { mutableStateOf(false) }
+    var lastPlayPauseToggleMs by remember { mutableLongStateOf(0L) }
+    val togglePlayPause: () -> Unit = {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastPlayPauseToggleMs >= 200L) {
+            lastPlayPauseToggleMs = now
+            if (exo.isPlaying) exo.pause() else exo.play()
+            isPlaying = exo.isPlaying
+        }
+        controlsVisible = true
+    }
+
     Box(
         Modifier
             .fillMaxSize()
             .focusRequester(playerFocusRequester)
             .focusable()
             .onPreviewKeyEvent { ev ->
-                if (overlayActive || ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (overlayActive) return@onPreviewKeyEvent false
+                if (ev.type == KeyEventType.KeyUp) {
+                    if (
+                        suppressNextPlayPauseKeyUp &&
+                        (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.Spacebar || ev.key == Key.MediaPlayPause)
+                    ) {
+                        suppressNextPlayPauseKeyUp = false
+                        return@onPreviewKeyEvent true
+                    }
+                    return@onPreviewKeyEvent false
+                }
+                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 if (controlsVisible) controlsInteractionTick++
                 when (ev.key) {
                     Key.MediaPlayPause -> {
-                        if (exo.isPlaying) exo.pause() else exo.play()
-                        isPlaying = exo.isPlaying
-                        controlsVisible = true
+                        if (ev.nativeKeyEvent.repeatCount == 0) {
+                            suppressNextPlayPauseKeyUp = true
+                            togglePlayPause()
+                        }
                         true
                     }
                     Key.MediaPlay -> {
@@ -1146,9 +1174,10 @@ private fun NativePlayer(
                     }
                     Key.DirectionCenter, Key.Enter, Key.Spacebar -> {
                         if ((!controlsVisible || seekBarFocused) && !anyMenuOpen) {
-                            if (exo.isPlaying) exo.pause() else exo.play()
-                            isPlaying = exo.isPlaying
-                            controlsVisible = true
+                            if (ev.nativeKeyEvent.repeatCount == 0) {
+                                suppressNextPlayPauseKeyUp = true
+                                togglePlayPause()
+                            }
                             true
                         } else false
                     }
@@ -1514,11 +1543,7 @@ private fun NativePlayer(
                         )
                     }
                     IconButton(
-                        onClick = {
-                            if (exo.isPlaying) exo.pause() else exo.play()
-                            isPlaying = exo.isPlaying
-                            controlsVisible = true
-                        },
+                        onClick = { togglePlayPause() },
                         modifier = Modifier
                             .size(68.dp)
                             .focusRequester(playButtonFocusRequester)

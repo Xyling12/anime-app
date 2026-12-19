@@ -193,7 +193,7 @@ private fun ScheduleList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> U
         val selectedDay = state.days.find { it.date == state.selectedDayDate }
         if (selectedDay != null) {
             val entries = if (state.onlyMine) {
-                selectedDay.entries.filter { it.anime.id in state.myAnimeIds }
+                selectedDay.entries.filter { it.entry.anime.id in state.myAnimeIds }
             } else {
                 selectedDay.entries
             }
@@ -223,7 +223,8 @@ private fun ScheduleList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> U
                         }
                     }
                 }
-                items(entries.distinctBy { "${it.anime.id}-${it.nextEpisode}" }, key = { "e-${selectedDay.date}-${it.anime.id}-${it.nextEpisode}" }) { e ->
+                items(entries.distinctBy { "${it.entry.anime.id}-${it.episode}" }, key = { "e-${selectedDay.date}-${it.entry.anime.id}-${it.episode}" }) { item ->
+                    val e = item.entry
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -231,10 +232,10 @@ private fun ScheduleList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> U
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = viewModel.timeOf(e, state.timezoneId) ?: "--:--",
+                            text = item.timeLabel,
                             style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = if (item.aired) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
                             modifier = Modifier.width(60.dp),
                             textAlign = TextAlign.Center
                         )
@@ -278,8 +279,30 @@ private fun ScheduleList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> U
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Spacer(Modifier.height(3.dp))
-                                    Text("Серия ${e.nextEpisode}", style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            "Серия ${item.episode}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        if (item.aired) {
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                                shape = RoundedCornerShape(5.dp),
+                                            ) {
+                                                Text(
+                                                    "Вышла",
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

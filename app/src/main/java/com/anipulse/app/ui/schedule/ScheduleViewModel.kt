@@ -18,13 +18,22 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import javax.inject.Inject
+
+/** Строка расписания внутри дня (учитывает уже вышедшие сегодня серии). */
+data class ScheduleItem(
+    val entry: ShikiCalendarEntry,
+    val episode: Int,
+    val timeLabel: String,
+    val aired: Boolean,
+)
 
 /** Секция расписания: один день с релизами. */
 data class DaySection(
     val date: LocalDate,
     val label: String, // «Сегодня, 8 июля» / «Завтра, …» / «Четверг, …»
-    val entries: List<ShikiCalendarEntry>,
+    val entries: List<ScheduleItem>,
 )
 
 data class ScheduleState(
@@ -142,25 +151,61 @@ class ScheduleViewModel @Inject constructor(
     }
 
     private fun groupByDay(entries: List<ShikiCalendarEntry>, zone: ZoneId): List<DaySection> {
-        val today = LocalDate.now(zone)
-        return entries
-            .mapNotNull { e ->
-                val at = e.nextEpisodeAt ?: return@mapNotNull null
-                val dt = runCatching { OffsetDateTime.parse(at).atZoneSameInstant(zone) }.getOrNull()
-                    ?: return@mapNotNull null
-                Triple(dt.toLocalDate(), dt, e)
+        val now = ZonedDateTime.now(zone)
+        val today = now.toLocalDate()
+        val endDate = today.plusDays(6)
+        val byDate = linkedMapOf<LocalDate, MutableList<Pair<ZonedDateTime, ScheduleItem>>>()
+        for (i in 0L..6L) {
+            byDate[today.plusDays(i)] = mutableListOf()
+        }
+
+        for (e in entries) {
+            val at = e.nextEpisodeAt ?: continue
+            val dt = runCatching { OffsetDateTime.parse(at).atZoneSameInstant(zone) }.getOrNull() ?: continue
+            val nextDate = dt.toLocalDate()
+            if (!nextDate.isBefore(today) && !nextDate.isAfter(endDate)) {
+                byDate[nextDate]?.add(
+                    dt to ScheduleItem(
+                        entry = e,
+                        episode = e.nextEpisode,
+                        timeLabel = "%d:%02d".format(dt.hour, dt.minute),
+                        aired = !dt.isAfter(now),
+                    ),
+                )
             }
-            .filter { (date, _, _) -> !date.isBefore(today) }
-            .sortedBy { it.second }
-            .groupBy({ it.first }, { it.third })
-            .map { (date, list) ->
-                val label = when (date) {
-                    today -> "Сегодня"
-                    today.plusDays(1) -> "Завтра"
-                    else -> WEEKDAYS[date.dayOfWeek.value - 1]
+            // Shikimori переносит уже вышедшую сегодня серию сразу на +7 дней.
+            // Возвращаем её в «Сегодня» с пометкой «Вышла», чтобы день не пустел к вечеру.
+            val prevDt = dt.minusDays(7)
+            val prevEp = e.nextEpisode - 1
+            val airedCount = e.anime.episodesAired ?: 0
+            if (prevEp >= 1 && airedCount >= prevEp && prevDt.toLocalDate() == today) {
+                val list = byDate[today]
+                val alreadyInToday = list?.any { it.second.entry.anime.id == e.anime.id } == true
+                if (!alreadyInToday) {
+                    list?.add(
+                        prevDt to ScheduleItem(
+                            entry = e,
+                            episode = prevEp,
+                            timeLabel = "%d:%02d".format(prevDt.hour, prevDt.minute),
+                            aired = true,
+                        ),
+                    )
                 }
-                DaySection(date, "$label, ${date.dayOfMonth} ${MONTHS[date.monthValue - 1]}", list)
             }
+        }
+
+        return byDate.map { (date, rawList) ->
+            val sorted = rawList
+                .sortedBy { it.first }
+                .distinctBy { "${it.second.entry.anime.id}-${it.second.episode}" }
+                .map { it.second }
+            val label = when (date) {
+                today -> "Сегодня"
+                today.plusDays(1) -> "Завтра"
+                else -> WEEKDAYS[date.dayOfWeek.value - 1]
+            }
+            DaySection(date, "$label, ${date.dayOfMonth} ${MONTHS[date.monthValue - 1]}", sorted)
+        }
     }
 
     /** «HH:mm» для карточки расписания в выбранном часовом поясе. */
@@ -184,8 +229,13 @@ class ScheduleViewModel @Inject constructor(
         return "$day, %d:%02d".format(dt.hour, dt.minute)
     }
 
-    /** Тайтл AniLibria → id Shikimori (поиском по имени), затем открыть страницу. */
+    /** Тайтл из «Обновлений» → мгновенное открытие по shikimoriId, фолбэк — поиск по имени. */
     fun openUpdate(update: AnilibriaUpdate, onFound: (Long) -> Unit) {
+        val directId = update.shikimoriId
+        if (directId != null && directId > 0L) {
+            onFound(directId)
+            return
+        }
         viewModelScope.launch {
             val query = update.titleEn ?: update.title
             val id = runCatching { repo.search(query).firstOrNull()?.id }.getOrNull()
