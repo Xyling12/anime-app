@@ -720,7 +720,7 @@ private fun SupportPaymentQr(amount: Int, userId: Long) {
         val target = remember(amount, userId) { buildTvSupportQrUrl(amount, userId) }
         QrCodeImage(content = target, size = 188.dp)
         Text(
-            text = "Отсканируйте телефоном · $amount ₽ через ЮMoney",
+            text = "Отсканируйте телефоном · $amount ₽ через ЮMoney.\nПри ошибке 403 откройте в Chrome/Safari без VPN.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,

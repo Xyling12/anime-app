@@ -1927,7 +1927,7 @@ private fun AuthDialog(
                     }
                 } else if (!isForgot && isTv) {
                     Text(
-                        "На ТВ используйте вход или регистрацию по логину и паролю. Документы: anipulsetv.ru/terms",
+                        "На ТВ используйте вход или регистрацию по почте и паролю (Яндекс/VK доступны на сайте и телефоне). Документы: anipulsetv.ru/terms",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
