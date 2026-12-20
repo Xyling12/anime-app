@@ -5034,6 +5034,27 @@ async function handleTgUnlink(req, res) {
   return jsonRes(res, 200, { ok: true, supporter: out });
 }
 
+async function handleTgTestPush(req, res) {
+  const user = authUser(req);
+  if (!user) return jsonRes(res, 401, { error: 'Не авторизован' });
+  if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
+  if (isBanned(user)) return jsonRes(res, 403, { error: banMessage(user) });
+  if (tooMany(userActionHits, 'tg-test:' + user.id, 3, 5 * 60 * 1000)) {
+    return jsonRes(res, 429, { error: 'Подождите пару минут перед повторной проверкой' });
+  }
+  const u = loadUsersReadOnly()._byId.get(user.id);
+  if (!u || !(Number(u.telegramId) > 0)) {
+    return jsonRes(res, 400, { error: 'Сначала привяжите Telegram' });
+  }
+  const info = supporterPublicInfo(u);
+  const filterNote = info.tgDubFilter ? `Фильтр озвучки: ${info.tgDubFilter}.` : 'Фильтр озвучки: любая.';
+  notifyUserTelegramDm(
+    u,
+    `Проверка связи AniPulse!\nАккаунт: ${u.nick}\nУведомления о новых сериях из списка «Смотрю» ${info.plusActive && info.tgPushEnabled ? 'включены' : 'выключены'}. ${filterNote}`,
+  );
+  return jsonRes(res, 200, { ok: true });
+}
+
 async function handleInternalTg(req, res) {
   if (!isTrustedEdgeProxy(req)) {
     return jsonRes(res, 403, { error: 'forbidden' });
@@ -5792,6 +5813,7 @@ async function route(req, res) {
   if (req.url.startsWith('/alapi/banner-img')) return handleBannerImg(req, res);
   if (req.url.startsWith('/alapi/auth/tg-link-code')) return handleTgLinkCode(req, res);
   if (req.url.startsWith('/alapi/auth/tg-unlink')) return handleTgUnlink(req, res);
+  if (req.url.startsWith('/alapi/auth/tg-test')) return handleTgTestPush(req, res);
   if (req.url.startsWith('/alapi/donate/yoomoney-webhook')) return handleYooMoneyWebhook(req, res);
   if (req.url.startsWith('/alapi/donate/pay')) return handleDonatePay(req, res);
   if (req.url.startsWith('/alapi/donate/config')) return handleDonateConfig(req, res);

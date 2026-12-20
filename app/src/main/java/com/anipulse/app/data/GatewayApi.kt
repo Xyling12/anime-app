@@ -649,6 +649,11 @@ interface GatewayApi {
         @retrofit2.http.Header("Authorization") bearer: String,
     ): SupporterUpdateResponse
 
+    @retrofit2.http.POST("auth/tg-test")
+    suspend fun sendTgTestPush(
+        @retrofit2.http.Header("Authorization") bearer: String,
+    ): MomentDeleteResponse
+
     @GET("sync")
     suspend fun syncState(
         @retrofit2.http.Header("Authorization") bearer: String,

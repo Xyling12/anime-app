@@ -894,6 +894,23 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
+    fun sendTelegramTestPush() {
+        val token = settings.authToken ?: return
+        _state.update { it.copy(tgLinkBusy = true, tgLinkMessage = null) }
+        viewModelScope.launch {
+            runCatching { gateway.sendTgTestPush("Bearer $token") }.onSuccess { res ->
+                _state.update {
+                    it.copy(
+                        tgLinkBusy = false,
+                        tgLinkMessage = if (res.ok) "Тестовое сообщение отправлено в ЛС от @anipulsetv_bot" else "Не удалось отправить проверку",
+                    )
+                }
+            }.onFailure {
+                _state.update { it.copy(tgLinkBusy = false, tgLinkMessage = "Ошибка сети или слишком частая проверка") }
+            }
+        }
+    }
+
     fun importFromShikimori(nickname: String, includeHold: Boolean) {
         val token = settings.authToken ?: return
         val clean = nickname.trim()

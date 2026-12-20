@@ -279,6 +279,7 @@ fun BannerPresetSection(
 }
 
 /** Привязка Telegram: 1-клик на телефоне / QR-код на Android TV, тег в @anipulsetv и пуши серий. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TelegramLinkProfileCard(
     supporter: SupporterInfoDto?,
@@ -287,6 +288,7 @@ fun TelegramLinkProfileCard(
     message: String?,
     onRequestLink: () -> Unit,
     onUnlink: () -> Unit,
+    onTestPush: () -> Unit,
     onSavePush: (enabled: Boolean, dubFilter: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -347,6 +349,12 @@ fun TelegramLinkProfileCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
+            Text(
+                text = "• Пуши серий: добавьте онгоинг в «Смотрю» — бот пришлёт кнопку новой серии в ЛС.\n• Тег в @anipulsetv: выдаётся участникам автоматически + команда /card показывает визитку профиля.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
             if (!linked) {
                 if (!deepLink.isNullOrBlank() && isTv) {
                     Column(
@@ -390,25 +398,64 @@ fun TelegramLinkProfileCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Пуши новых серий «Смотрю»", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Text(
+                        text = "Пуши «Смотрю» · озвучка: ${dubFilter.ifBlank { "любая" }}",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
                     Switch(checked = pushEnabled, onCheckedChange = { pushEnabled = it })
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf("" to "Любая", "AniLibria" to "AniLibria", "Студийная Банда" to "Банда", "Anidub" to "Anidub", "Dream Cast" to "Dream Cast").forEach { (value, label) ->
+                        val selected = dubFilter.trim().equals(value, ignoreCase = true)
+                        Surface(
+                            modifier = Modifier
+                                .tvFocusHighlight(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { dubFilter = value },
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Text(
+                                text = label,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
                 }
                 if (!isTv) {
                     OutlinedTextField(
                         value = dubFilter,
                         onValueChange = { if (it.length <= 60) dubFilter = it },
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Озвучка (напр. AniLibria, пусто — любая)") },
+                        label = { Text("Или введите озвучку (пусто — любая)") },
                         singleLine = true,
                     )
                 }
-                Button(
-                    onClick = { onSavePush(pushEnabled, dubFilter.trim()) },
-                    enabled = !busy,
-                    modifier = Modifier.fillMaxWidth().tvFocusHighlight(RoundedCornerShape(10.dp)),
-                    shape = RoundedCornerShape(10.dp),
-                ) {
-                    Text("Сохранить настройки пушей", fontWeight = FontWeight.Bold)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { onSavePush(pushEnabled, dubFilter.trim()) },
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f).tvFocusHighlight(RoundedCornerShape(10.dp)),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text("Сохранить", fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = onTestPush,
+                        enabled = !busy,
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp)),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text("Проверить пуш")
+                    }
                 }
             }
             if (!message.isNullOrBlank()) {

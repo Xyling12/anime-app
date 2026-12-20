@@ -747,6 +747,7 @@ private fun ProfileRedesign(
                 message = state.tgLinkMessage,
                 onRequestLink = { viewModel.requestTelegramLink(openImmediately = !isTv) },
                 onUnlink = viewModel::unlinkTelegram,
+                onTestPush = viewModel::sendTelegramTestPush,
                 onSavePush = { en, dub ->
                     viewModel.updateSupporterSettings(tgPushEnabled = en, tgDubFilter = dub)
                 },
