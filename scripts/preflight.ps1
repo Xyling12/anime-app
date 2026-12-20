@@ -19,6 +19,7 @@
 #>
 param(
   [switch]$RunTests,
+  [switch]$RunSecurity,
   [switch]$StopDaemons,
   [string]$RootDir = (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
 )
@@ -120,13 +121,14 @@ $skillPaths = @(
   (Join-Path $WebRepo ".agents\skills\anipulse-parity\SKILL.md"),
   (Join-Path $AppRepo ".agents\skills\anipulse-qa-devices\SKILL.md"),
   (Join-Path $AppRepo ".agents\skills\anipulse-release-deploy\SKILL.md"),
+  (Join-Path $AppRepo ".agents\skills\anipulse-security\SKILL.md"),
   (Join-Path $TgRepo  ".agents\skills\anipulse-tg-ops\SKILL.md")
 )
 $missingSkills = @($skillPaths | Where-Object { -not (Test-Path $_) })
 if ($missingSkills.Count -gt 0) {
   Write-Fail "Отсутствуют скиллы: $($missingSkills -join ', ')"
 } else {
-  Write-Ok "Все 4 профильных скилла экосистемы на месте"
+  Write-Ok "Все 5 профильных скиллов экосистемы на месте"
 }
 
 Write-Host "`n=== 4. Синхронизация версий релиза ===" -ForegroundColor Cyan
@@ -157,6 +159,14 @@ if (
 } else {
   Write-Fail ("Рассинхрон версий: build.gradle.kts={0}({1}), server/app-version.json={2}({3}), deploy/app-version.json={4}({5}), app-meta.ts={6}" -f `
     $gradleName, $gradleCode, $srvVer.versionName, $srvVer.versionCode, $depVer.versionName, $depVer.versionCode, $webVerName)
+}
+
+if ($RunSecurity) {
+  $secScript = Join-Path $PSScriptRoot "security-check.ps1"
+  & powershell -ExecutionPolicy Bypass -File $secScript -RootDir $RootDir
+  if ($LASTEXITCODE -ne 0) {
+    Write-Fail "Охранная проверка безопасности (security-check.ps1) обнаружила ошибки"
+  }
 }
 
 if ($RunTests) {

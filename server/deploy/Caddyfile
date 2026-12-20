@@ -112,7 +112,7 @@ anipulsetv.ru {
 	encode zstd gzip
 	header {
 		X-Frame-Options "DENY"
-		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://mc.yandex.ru https://yastatic.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' https: wss://mc.yandex.ru; frame-src 'self' blob: https://mc.yandex.ru https://mc.yandex.com https://kodik.info https://*.kodik.info https://kodikplayer.com; worker-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self' https://yoomoney.ru"
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://mc.yandex.ru https://yastatic.net; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' https: wss://mc.yandex.ru wss://mc.yandex.com; frame-src 'self' blob: https://mc.yandex.ru https://mc.yandex.com https://kodik.info https://*.kodik.info https://kodikplayer.com; worker-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self' https://yoomoney.ru"
 	}
 
 	handle /tiktokjHys8PEDoh6NOFbovJa2QvC3LNTdom6S.txt {
@@ -136,7 +136,12 @@ anipulsetv.ru {
 		respond "tiktok-developers-site-verification=av15qmg0fG622b5e4bAOnPOtBTNwEb8P" 200
 	}
 	handle /tiktok-callback {
-		header Content-Type "text/html; charset=utf-8"
+		header {
+			Content-Type "text/html; charset=utf-8"
+			Cache-Control "no-store"
+			Referrer-Policy "no-referrer"
+			X-Robots-Tag "noindex, nofollow"
+		}
 		respond "<!doctype html><meta charset=utf-8><body style='background:#08080d;color:#f4f2f9;font-family:sans-serif;padding:40px'><h2>AniPulse TikTok OAuth</h2><p>Скопируй полную ссылку из адресной строки браузера и вставь в скрипт авторизации.</p></body>" 200
 	}
 	log
@@ -155,7 +160,12 @@ anipulsetv.ru {
 		redir https://anipulsetv.ru/?utm_source=tiktok&utm_medium=video&utm_campaign=profile 302
 	}
 	handle /vk-callback {
-		header Content-Type "text/html; charset=utf-8"
+		header {
+			Content-Type "text/html; charset=utf-8"
+			Cache-Control "no-store"
+			Referrer-Policy "no-referrer"
+			X-Robots-Tag "noindex, nofollow"
+		}
 		respond "<!doctype html><meta charset=utf-8><body style='background:#08080d;color:#f4f2f9;font-family:sans-serif;padding:40px'><h2>AniPulse VK ID OAuth</h2><p>Скопируй полную ссылку из адресной строки браузера и передай в скрипт авторизации.</p></body>" 200
 	}
 	handle /go/vk-app {
@@ -173,13 +183,22 @@ anipulsetv.ru {
 	handle /license/* {
 		header X-Robots-Tag "noindex, nofollow"
 		header Content-Security-Policy "default-src 'none'; sandbox"
-		reverse_proxy 127.0.0.1:8080
+		reverse_proxy 127.0.0.1:8080 {
+			header_up -X-Anipulse-Edge-Secret
+			header_up -X-Anipulse-Client-IP
+		}
 	}
 	handle /alapi/* {
+		request_body {
+			max_size 3MB
+		}
 		reverse_proxy 127.0.0.1:8090
 	}
 	handle {
-		reverse_proxy 127.0.0.1:8091
+		reverse_proxy 127.0.0.1:8091 {
+			header_up -X-Anipulse-Edge-Secret
+			header_up -X-Anipulse-Client-IP
+		}
 	}
 }
 

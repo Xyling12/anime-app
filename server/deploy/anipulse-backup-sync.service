@@ -1,0 +1,27 @@
+[Unit]
+Description=AniPulse Off-Site Encrypted Backup Sync (Moscow -> NL)
+After=network-online.target anipulse-backup.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/local/sbin/anipulse-backup-sync
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=anipulse-backup-sync
+TimeoutStartSec=120
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+UMask=0077
+MemoryMax=128M
+ReadOnlyPaths=/opt/anipulse/backups /etc/anipulse/backup-sync.key /etc/anipulse/backup-sync.known_hosts

@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily off-site sync of AniPulse encrypted backups to NL VPS
+
+[Timer]
+OnCalendar=*-*-* 03:55:00 UTC
+RandomizedDelaySec=120
+Persistent=true
+
+[Install]
+WantedBy=timers.target

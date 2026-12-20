@@ -20,6 +20,9 @@ const EXCLUDED_FILES = new Set([
   "oauth-state.json",
   "revoked-tokens.json",
   "tg-notify.json",
+  "edge-proxy-secret",
+  "yoomoney-secret",
+  "yoomoney-receiver",
 ]);
 
 function ensureDir(dir) {

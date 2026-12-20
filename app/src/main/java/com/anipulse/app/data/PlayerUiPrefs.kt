@@ -131,4 +131,20 @@ object PlayerUiPrefs {
         val freshSet = freshIds.toSet()
         return unlocked.filter { it.id in freshSet }
     }
+
+    /**
+     * Очищает привязанные к сессии/аккаунту следы (просмотренные серии для плашки поддержки,
+     * отметки показанных достижений `seen_achievements_*`), не трогая глобальные настройки плеера.
+     */
+    fun clearAccountScopedData(context: Context) {
+        val sp = prefs(context)
+        val editor = sp.edit()
+        editor.remove(KEY_WATCHED_EP_KEYS)
+        editor.remove(KEY_END_DONATE_DISMISSED_UNTIL)
+        editor.remove(KEY_MILESTONE_DISMISSED_UNTIL)
+        sp.all.keys
+            .filter { it.startsWith("seen_achievements_") }
+            .forEach { editor.remove(it) }
+        editor.apply()
+    }
 }

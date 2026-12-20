@@ -264,6 +264,7 @@ private fun ProfileRedesign(
     }
     if (profileDialog == "account") {
         Dialog(onDismissRequest = { profileDialog = null }) {
+            SecureDialogWindow()
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape(22.dp),
@@ -1283,7 +1284,13 @@ private fun openOAuth(
 private fun SecureDialogWindow() {
     val view = LocalView.current
     SideEffect {
-        (view.parent as? DialogWindowProvider)?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        view.filterTouchesWhenObscured = true
+        val dialogWindow = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
+        dialogWindow.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialogWindow.decorView.filterTouchesWhenObscured = true
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            runCatching { dialogWindow.setHideOverlayWindows(true) }
+        }
     }
 }
 

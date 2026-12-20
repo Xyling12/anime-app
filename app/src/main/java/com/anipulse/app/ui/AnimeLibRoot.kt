@@ -169,12 +169,26 @@ fun AnimeLibRoot(
                     androidx.compose.material3.Button(
                         onClick = {
                             val opened = runCatching {
-                                val updateUri = android.net.Uri.parse(u.url)
-                                require(
-                                    u.url == "https://anipulsetv.ru/alapi/apk" &&
-                                        updateUri.scheme == "https" &&
+                                val effectiveUrl = if (
+                                    com.anipulse.app.data.Api.useFallback &&
+                                    u.url == "https://anipulsetv.ru/alapi/apk"
+                                ) {
+                                    "https://${com.anipulse.app.data.Api.FALLBACK_HOST}:${com.anipulse.app.data.Api.FALLBACK_PORT}/alapi/apk"
+                                } else {
+                                    u.url
+                                }
+                                val updateUri = android.net.Uri.parse(effectiveUrl)
+                                val isAllowedPrimary =
+                                    effectiveUrl == "https://anipulsetv.ru/alapi/apk" &&
                                         updateUri.host == "anipulsetv.ru" &&
-                                        updateUri.port == -1 &&
+                                        updateUri.port == -1
+                                val isAllowedFallback =
+                                    effectiveUrl == "https://${com.anipulse.app.data.Api.FALLBACK_HOST}:${com.anipulse.app.data.Api.FALLBACK_PORT}/alapi/apk" &&
+                                        updateUri.host == com.anipulse.app.data.Api.FALLBACK_HOST &&
+                                        updateUri.port == com.anipulse.app.data.Api.FALLBACK_PORT
+                                require(
+                                    (isAllowedPrimary || isAllowedFallback) &&
+                                        updateUri.scheme == "https" &&
                                         updateUri.userInfo == null &&
                                         updateUri.path == "/alapi/apk" &&
                                         updateUri.query == null &&

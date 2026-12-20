@@ -17,7 +17,7 @@
 | Проверка подписи APK | `data/AppIntegrity.kt`, вызовы в `AnimeLibApp` и `MainActivity` | перепакованная сборка с бэкдором запустится как своя |
 | `network_security_config` | `res/xml/`, ссылка в манифесте | трафик станет читаемым через подставной CA (Burp, mitmproxy) |
 | `allowBackup=false`, `dataExtractionRules` | `AndroidManifest.xml` | данные уедут в облачный бэкап и на новое устройство |
-| Вырезание `Log.v/d/i` в release | `proguard-rules.pro` | отладочные записи попадут в `logcat` на устройствах пользователей |
+| Вырезание `Log.v/d/i/w/e` в release | `proguard-rules.pro` | отладочные и диагностические записи попадут в `logcat` на устройствах пользователей |
 | `abiFilters` только ARM в release | `app/build.gradle.kts` | APK вырастет с 12.6 МБ до 24 МБ за счёт x86-библиотек SQLCipher |
 
 Проверка подписи стоит в двух местах намеренно, это не дублирование: `AnimeLibApp`

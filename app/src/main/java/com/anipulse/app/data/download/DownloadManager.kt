@@ -378,15 +378,31 @@ class DownloadManager @Inject constructor(
 
     private suspend fun copyWithProgress(body: ResponseBody, out: OutputStream, onProgress: suspend (Int) -> Unit) {
         val total = body.contentLength()
+        if (total > MAX_DIRECT_FILE_BYTES) {
+            throw HlsPlaylist.UnsupportedPlaylistException("Файл серии слишком большой")
+        }
+        if (availableBytes() < LOW_SPACE_BYTES) {
+            throw IOException("Не хватает места на устройстве")
+        }
         var copied = 0L
+        var nextSpaceCheckAt = SPACE_CHECK_INTERVAL_BYTES
         body.byteStream().use { input ->
             val buffer = ByteArray(64 * 1024)
             while (true) {
                 coroutineContext.ensureActive()
                 val read = input.read(buffer)
                 if (read == -1) break
-                out.write(buffer, 0, read)
                 copied += read
+                if (copied > MAX_DIRECT_FILE_BYTES) {
+                    throw HlsPlaylist.UnsupportedPlaylistException("Файл серии слишком большой")
+                }
+                if (copied >= nextSpaceCheckAt) {
+                    nextSpaceCheckAt = copied + SPACE_CHECK_INTERVAL_BYTES
+                    if (availableBytes() < LOW_SPACE_BYTES) {
+                        throw IOException("Не хватает места на устройстве")
+                    }
+                }
+                out.write(buffer, 0, read)
                 if (total > 0) onProgress((copied * 100 / total).toInt())
             }
         }
@@ -482,6 +498,8 @@ class DownloadManager @Inject constructor(
         const val MAX_PLAYLIST_BYTES = 2 * 1024 * 1024
         const val MAX_SEGMENTS = 2_000
         const val MAX_SEGMENT_BYTES = 25 * 1024 * 1024
+        const val MAX_DIRECT_FILE_BYTES = 2L * 1024 * 1024 * 1024
+        const val SPACE_CHECK_INTERVAL_BYTES = 16L * 1024 * 1024
 
         fun workName(animeId: Long, episode: Int): String = "download_${animeId}_ep${episode}"
     }

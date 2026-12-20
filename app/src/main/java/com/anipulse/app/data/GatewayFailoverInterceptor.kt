@@ -12,6 +12,7 @@ import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
 
 /**
  * Автоматический быстрый failover шлюза: если основной домен anipulsetv.ru не резолвится,
@@ -87,14 +88,20 @@ class GatewayFailoverInterceptor(
         if (error is UnknownHostException ||
             error is ConnectException ||
             error is NoRouteToHostException ||
-            error is SSLException
+            error is SSLHandshakeException
         ) {
             return true
         }
+        if (error is SSLException) {
+            // Ошибка TLS после завершения handshake может означать обрыв уже отправленного POST.
+            return isIdempotentRequest(request)
+        }
         val msg = error.message.orEmpty()
         // Отказ HTTP-прокси на этапе CONNECT (502/503/504/403) происходит до отправки
-        // HTTP-запроса и тела, поэтому переключение на зеркало безопасно даже для POST.
-        if (msg.contains("CONNECT", ignoreCase = true)) {
+        // HTTP-запроса и тела; избегаем слишком широкого совпадения с «Connection reset».
+        if (msg.contains("for CONNECT:", ignoreCase = true) ||
+            msg.contains("authenticate with proxy", ignoreCase = true)
+        ) {
             return true
         }
         if (error is SocketTimeoutException) {

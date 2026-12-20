@@ -242,4 +242,77 @@ class GatewayFailoverInterceptorTest {
         assertEquals(200, resp.code)
         assertEquals(listOf(Api.PRIMARY_HOST, Api.FALLBACK_HOST), seenHosts)
     }
+
+    @Test
+    fun `does not retry non-idempotent POST on Connection reset or post-handshake SSLException`() {
+        val seenHostsReset = mutableListOf<String>()
+        val clientReset = OkHttpClient.Builder()
+            .addInterceptor(GatewayFailoverInterceptor())
+            .addInterceptor { chain ->
+                val req = chain.request()
+                seenHostsReset += req.url.host
+                throw java.net.SocketException("Connection reset by peer")
+            }
+            .build()
+
+        try {
+            clientReset.newCall(
+                Request.Builder()
+                    .url("https://${Api.PRIMARY_HOST}/alapi/comments")
+                    .post("{}".toRequestBody())
+                    .build(),
+            ).execute()
+            fail("Expected SocketException")
+        } catch (_: java.net.SocketException) {
+            assertEquals(listOf(Api.PRIMARY_HOST), seenHostsReset)
+        }
+
+        val seenHostsSsl = mutableListOf<String>()
+        val clientSsl = OkHttpClient.Builder()
+            .addInterceptor(GatewayFailoverInterceptor())
+            .addInterceptor { chain ->
+                val req = chain.request()
+                seenHostsSsl += req.url.host
+                throw javax.net.ssl.SSLException("Read error: ssl=0x0: I/O error during system call, Connection reset by peer")
+            }
+            .build()
+
+        try {
+            clientSsl.newCall(
+                Request.Builder()
+                    .url("https://${Api.PRIMARY_HOST}/alapi/comments")
+                    .post("{}".toRequestBody())
+                    .build(),
+            ).execute()
+            fail("Expected SSLException")
+        } catch (_: javax.net.ssl.SSLException) {
+            assertEquals(listOf(Api.PRIMARY_HOST), seenHostsSsl)
+        }
+    }
+
+    @Test
+    fun `fails over POST on SSLHandshakeException`() {
+        val seenHosts = mutableListOf<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(GatewayFailoverInterceptor())
+            .addInterceptor { chain ->
+                val req = chain.request()
+                seenHosts += req.url.host
+                if (req.url.host == Api.PRIMARY_HOST) {
+                    throw javax.net.ssl.SSLHandshakeException("Handshake failed")
+                }
+                okResponse(req)
+            }
+            .build()
+
+        val resp = client.newCall(
+            Request.Builder()
+                .url("https://${Api.PRIMARY_HOST}/alapi/comments")
+                .post("{}".toRequestBody())
+                .build(),
+        ).execute()
+
+        assertEquals(200, resp.code)
+        assertEquals(listOf(Api.PRIMARY_HOST, Api.FALLBACK_HOST), seenHosts)
+    }
 }

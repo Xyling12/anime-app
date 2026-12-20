@@ -93,38 +93,72 @@ function sendTelegramMessage({ botToken, chatId }, text) {
   });
 }
 
+const TG_NOTIFY_WINDOW_MS = 60_000;
+const TG_NOTIFY_MAX_PER_MIN = 20;
+const tgNotifyHits = [];
+const MAX_STREAMS_PER_IP = 8;
+const MAX_TOTAL_STREAMS = 60;
+const SEGMENT_DEADLINE_MS = 45_000;
+const MAX_PLAYLIST_BYTES = 2 * 1024 * 1024;
+const MAX_SEGMENT_BYTES = 32 * 1024 * 1024;
+let activeTotalStreams = 0;
+const activeStreamsByIp = new Map();
+
+function relayClientIp(req) {
+  const xff = String(req.headers['x-forwarded-for'] || '').split(',').map((s) => s.trim()).filter(Boolean);
+  return xff[xff.length - 1] || req.socket?.remoteAddress || 'unknown';
+}
+
+function tgNotifyRateLimited() {
+  const now = Date.now();
+  while (tgNotifyHits.length && now - tgNotifyHits[0] >= TG_NOTIFY_WINDOW_MS) tgNotifyHits.shift();
+  if (tgNotifyHits.length >= TG_NOTIFY_MAX_PER_MIN) return true;
+  tgNotifyHits.push(now);
+  return false;
+}
+
+const TG_JSON_HEADERS = {
+  'Content-Type': 'application/json',
+  'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
+};
+
 async function handleTgNotify(req, res) {
   if (req.method !== 'POST') {
-    res.writeHead(405, { 'Content-Type': 'application/json' });
+    res.writeHead(405, TG_JSON_HEADERS);
     return res.end(JSON.stringify({ ok: false, error: 'method' }));
   }
+  if (tgNotifyRateLimited()) {
+    res.writeHead(429, TG_JSON_HEADERS);
+    return res.end(JSON.stringify({ ok: false, error: 'rate_limit' }));
+  }
   if (!isAuthorizedEdgeRequest(req)) {
-    res.writeHead(403, { 'Content-Type': 'application/json' });
+    res.writeHead(403, TG_JSON_HEADERS);
     return res.end(JSON.stringify({ ok: false, error: 'forbidden' }));
   }
   const cfg = loadTgNotifyConfig();
   if (!cfg) {
-    res.writeHead(503, { 'Content-Type': 'application/json' });
+    res.writeHead(503, TG_JSON_HEADERS);
     return res.end(JSON.stringify({ ok: false, error: 'not_configured' }));
   }
   let body;
   try {
     body = await readJsonBody(req);
   } catch (_) {
-    res.writeHead(400, { 'Content-Type': 'application/json' });
+    res.writeHead(400, TG_JSON_HEADERS);
     return res.end(JSON.stringify({ ok: false, error: 'bad_json' }));
   }
   const text = String(body && body.text || '').trim();
   if (!text) {
-    res.writeHead(400, { 'Content-Type': 'application/json' });
+    res.writeHead(400, TG_JSON_HEADERS);
     return res.end(JSON.stringify({ ok: false, error: 'empty_text' }));
   }
   try {
     const out = await sendTelegramMessage(cfg, text);
-    res.writeHead(out.ok ? 200 : 502, { 'Content-Type': 'application/json' });
+    res.writeHead(out.ok ? 200 : 502, TG_JSON_HEADERS);
     return res.end(JSON.stringify({ ok: out.ok, status: out.status, description: out.description }));
   } catch (err) {
-    res.writeHead(502, { 'Content-Type': 'application/json' });
+    res.writeHead(502, TG_JSON_HEADERS);
     return res.end(JSON.stringify({ ok: false, error: err && err.code ? err.code : 'tg_failed' }));
   }
 }
@@ -183,12 +217,33 @@ function handleRequest(req, res) {
     return res.end('forbidden');
   }
 
+  const ip = relayClientIp(req);
+  const ipStreams = activeStreamsByIp.get(ip) || 0;
+  if (activeTotalStreams >= MAX_TOTAL_STREAMS || ipStreams >= MAX_STREAMS_PER_IP) {
+    res.writeHead(503, { ...corsHeaders(), 'Retry-After': '2' });
+    return res.end('relay busy');
+  }
+  activeTotalStreams += 1;
+  activeStreamsByIp.set(ip, ipStreams + 1);
+  let released = false;
+  let deadlineTimer = null;
+  const releaseSlot = () => {
+    if (released) return;
+    released = true;
+    if (deadlineTimer) { clearTimeout(deadlineTimer); deadlineTimer = null; }
+    activeTotalStreams = Math.max(0, activeTotalStreams - 1);
+    const cur = (activeStreamsByIp.get(ip) || 1) - 1;
+    if (cur <= 0) activeStreamsByIp.delete(ip);
+    else activeStreamsByIp.set(ip, cur);
+  };
+
   const target = new URL(check.upstreamUrl);
   const headers = {
     'User-Agent': UA,
     Accept: '*/*',
   };
   if (req.headers.range) headers.Range = String(req.headers.range);
+  const maxBytes = check.isPlaylist ? MAX_PLAYLIST_BYTES : MAX_SEGMENT_BYTES;
 
   const upstreamReq = https.request({
     protocol: target.protocol,
@@ -200,6 +255,17 @@ function handleRequest(req, res) {
     lookup: safeLookup,
     agent,
   }, (upstreamRes) => {
+    const declaredLen = Number(upstreamRes.headers['content-length'] || 0);
+    if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+      upstreamRes.resume();
+      upstreamReq.destroy(new Error('segment too large'));
+      releaseSlot();
+      if (!res.headersSent) {
+        res.writeHead(502, corsHeaders());
+        res.end('segment too large');
+      }
+      return;
+    }
     const outHeaders = { ...corsHeaders() };
     outHeaders['content-type'] = safeMediaContentType(upstreamRes.headers['content-type']);
     for (const h of ['content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified']) {
@@ -211,27 +277,60 @@ function handleRequest(req, res) {
     res.writeHead(upstreamRes.statusCode || 502, outHeaders);
     if (req.method === 'HEAD') {
       upstreamRes.resume();
+      releaseSlot();
       return res.end();
     }
+    let sentBytes = 0;
+    upstreamRes.on('data', (chunk) => {
+      sentBytes += chunk.length;
+      if (sentBytes > maxBytes) {
+        upstreamReq.destroy(new Error('segment too large'));
+        if (!res.destroyed) res.destroy();
+        releaseSlot();
+      }
+    });
     upstreamRes.on('error', () => {
       if (!res.destroyed) res.destroy();
+      releaseSlot();
     });
+    upstreamRes.on('end', releaseSlot);
     upstreamRes.pipe(res);
   });
+
+  deadlineTimer = setTimeout(() => {
+    upstreamReq.destroy(new Error('segment deadline exceeded'));
+    if (!res.headersSent) {
+      res.writeHead(504, corsHeaders());
+      res.end('upstream deadline');
+    } else if (!res.destroyed) {
+      res.destroy();
+    }
+    releaseSlot();
+  }, SEGMENT_DEADLINE_MS);
+  if (typeof deadlineTimer.unref === 'function') deadlineTimer.unref();
 
   upstreamReq.setTimeout(20000, () => {
     upstreamReq.destroy(new Error('upstream timeout'));
   });
   upstreamReq.on('error', () => {
+    releaseSlot();
     if (!res.headersSent) {
       res.writeHead(502, corsHeaders());
       res.end('upstream error');
-    } else {
+    } else if (!res.destroyed) {
       res.destroy();
     }
   });
-  req.on('close', () => {
+  res.on('finish', releaseSlot);
+  res.on('close', () => {
+    releaseSlot();
     if (!res.writableEnded) upstreamReq.destroy();
+  });
+  req.on('close', () => {
+    if (!res.writableEnded) {
+      releaseSlot();
+      upstreamReq.destroy();
+    }
   });
   upstreamReq.end();
 }

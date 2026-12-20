@@ -26,13 +26,24 @@ https://anipulsetv.duckdns.org:8443 {
 		}
 	}
 	handle /internal/tg-notify {
+		import /etc/caddy/anipulse-tg-notify-acl.caddy
 		reverse_proxy 127.0.0.1:8095
 	}
-	handle {
+	handle /alapi/* {
 		reverse_proxy https://anipulsetv.ru {
 			header_up Host anipulsetv.ru
 			header_up X-Anipulse-Client-IP {remote_host}
 			import /etc/caddy/anipulse-edge-secret.caddy
+			transport http {
+				tls_server_name anipulsetv.ru
+			}
+		}
+	}
+	handle {
+		reverse_proxy https://anipulsetv.ru {
+			header_up Host anipulsetv.ru
+			header_up -X-Anipulse-Edge-Secret
+			header_up -X-Anipulse-Client-IP
 			transport http {
 				tls_server_name anipulsetv.ru
 			}

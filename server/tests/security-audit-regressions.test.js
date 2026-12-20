@@ -445,3 +445,126 @@ test('backup.js excludes secrets and symlinks and supports AES-256-GCM encryptio
     fs.rmSync(bOut, { recursive: true, force: true });
   }
 });
+
+test('H-01: concurrent registrations never collide on user.id or drop records', async () => {
+  const [r1, r2] = await Promise.all([
+    reqJson('/alapi/auth/register', {
+      method: 'POST',
+      body: { nick: 'RaceUserOne', email: 'race1@example.test', password: PASS, acceptTerms: true, privacyConsent: true },
+    }),
+    reqJson('/alapi/auth/register', {
+      method: 'POST',
+      body: { nick: 'RaceUserTwo', email: 'race2@example.test', password: PASS, acceptTerms: true, privacyConsent: true },
+    }),
+  ]);
+  assert.equal(r1.status, 200);
+  assert.equal(r2.status, 200);
+  const users = readUsers().users;
+  const u1 = users.find(u => u.nick === 'RaceUserOne');
+  const u2 = users.find(u => u.nick === 'RaceUserTwo');
+  assert.ok(u1 && u2, 'both concurrently registered users must be persisted');
+  assert.notEqual(u1.id, u2.id, 'user IDs must be strictly unique');
+});
+
+test('M-01: reserved and malformed nicks are rejected on registration', async () => {
+  for (const badNick of ['AniPulse', 'admin', 'Bad<script>', 'Two  Spaces', 'Zero\u200BWidth', '__proto__']) {
+    const r = await reqJson('/alapi/auth/register', {
+      method: 'POST',
+      body: { nick: badNick, email: `bad-${Math.random().toString(36).slice(2)}@example.test`, password: PASS, acceptTerms: true, privacyConsent: true },
+    });
+    assert.equal(r.status, 400, `nick ${JSON.stringify(badNick)} must be rejected`);
+  }
+});
+
+test('H-02: OAuth bind cookie is required for Android init and for Web /auth/exchange', async () => {
+  const initAndroid = await reqJson('/alapi/auth/yandex?state=consent.2026-07-22');
+  assert.equal(initAndroid.status, 302);
+  const setCookie = initAndroid.headers.getSetCookie ? initAndroid.headers.getSetCookie().join('; ') : (initAndroid.headers.get('set-cookie') || '');
+  assert.match(setCookie, /oauth_bind=/);
+  const nonce = new URL(initAndroid.headers.get('location')).searchParams.get('state');
+  const cbNoCookie = await reqJson(`/alapi/auth/yandex/callback?code=fake&state=${encodeURIComponent(nonce)}`);
+  assert.equal(cbNoCookie.status, 400);
+
+  // Проверяем привязку oauth_bind на POST /alapi/auth/exchange для веб-кода
+  const rawCode = crypto.randomBytes(32).toString('base64url');
+  const bindSecret = crypto.randomBytes(24).toString('base64url');
+  const bindHash = crypto.createHash('sha256').update(bindSecret).digest('hex');
+  const codeHash = crypto.createHash('sha256').update(rawCode).digest('hex');
+  const statePath = path.join(data, 'oauth-state.json');
+  const stateObj = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, 'utf8')) : { pkce: {}, yandex: {}, codes: {} };
+  stateObj.codes[codeHash] = { type: 'login', userId: 2, bindHash, exp: Date.now() + 60_000 };
+  fs.writeFileSync(statePath, JSON.stringify(stateObj));
+
+  const badEx = await reqJson('/alapi/auth/exchange', { method: 'POST', body: { code: rawCode } });
+  assert.equal(badEx.status, 400);
+
+  const rawCode2 = crypto.randomBytes(32).toString('base64url');
+  const codeHash2 = crypto.createHash('sha256').update(rawCode2).digest('hex');
+  const stateObj2 = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+  stateObj2.codes[codeHash2] = { type: 'login', userId: 2, bindHash, exp: Date.now() + 60_000 };
+  fs.writeFileSync(statePath, JSON.stringify(stateObj2));
+
+  const okEx = await reqJson('/alapi/auth/exchange', {
+    method: 'POST',
+    headers: { cookie: `oauth_bind=${bindSecret}` },
+    body: { code: rawCode2 },
+  });
+  assert.equal(okEx.status, 200);
+  assert.equal(okEx.json.nick, 'Verified');
+});
+
+test('M-02: IPv6 addresses within same /64 share auth rate-limit bucket', async () => {
+  for (let i = 1; i <= 5; i++) {
+    const r = await reqJson('/alapi/auth/login', {
+      method: 'POST',
+      ip: `2001:db8:abcd:1234::${i}`,
+      body: { login: 'nobody-ipv6@example.test', password: 'wrong-' + i },
+    });
+    assert.equal(r.status, 401);
+  }
+  const blocked = await reqJson('/alapi/auth/login', {
+    method: 'POST',
+    ip: '2001:db8:abcd:1234::9999',
+    body: { login: 'nobody-ipv6@example.test', password: 'wrong-6' },
+  });
+  assert.equal(blocked.status, 429);
+});
+
+test('M-10 & L-06: /alapi/donate/pay prefers authenticated userId over forged uid and blocks direct Shikimori blocked poster paths', async () => {
+  const login = await reqJson('/alapi/auth/login', {
+    method: 'POST',
+    body: { login: 'Verified', password: PASS },
+  });
+  assert.equal(login.status, 200);
+  const payRes = await reqJson('/alapi/donate/pay?sum=250&uid=99999', {
+    headers: { authorization: `Bearer ${login.json.token}` },
+  });
+  assert.equal(payRes.status, 200);
+  assert.match(payRes.text, /value="ap_2"/);
+  assert.equal(payRes.text.includes('value="ap_99999"'), false);
+
+  const blockedPoster = await reqJson('/alapi/shikimori/uploads/poster/animes/1535/main.webp');
+  assert.equal(blockedPoster.status, 404);
+});
+
+test('L-05: analytics-store and bug-report-store ignore Object.prototype keys like toString and constructor', async () => {
+  const analyticsStore = require('../analytics-store');
+  const bugReportStore = require('../bug-report-store');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'anipulse-proto-'));
+  try {
+    const aFile = path.join(tmpDir, 'analytics.json');
+    analyticsStore.recordHeartbeat(aFile, { installId: 'deadbeef-1111-2222-3333-444455556666', platform: 'web', version: 'toString', source: 'constructor', event: 'heartbeat' });
+    const sum = analyticsStore.summary(aFile);
+    assert.equal(sum.versions.toString, 1);
+    assert.equal(Object.hasOwn(sum.sources, 'constructor'), false);
+
+    const bFile = path.join(tmpDir, 'bugs.jsonl');
+    bugReportStore.recordBugReport(bFile, bugReportStore.buildBugReportRecord({ text: 'test bug', appVersion: 'toString' }));
+    bugReportStore.recordBugReport(bFile, bugReportStore.buildBugReportRecord({ text: 'test bug 2', appVersion: 'constructor' }));
+    const bSum = bugReportStore.summarizeBugReports(bFile);
+    assert.equal(bSum.byVersion.toString, 1);
+    assert.equal(Object.hasOwn(bSum.byVersion, 'constructor'), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

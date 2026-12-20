@@ -43,6 +43,12 @@ class CrashReporterTest {
         assertTrue(redacted.contains("code=[REDACTED]"))
         assertTrue(redacted.contains("token=[REDACTED]"))
         assertTrue(redacted.contains("episode=1"))
+
+        val linkRaw = "OAuth url=https://anipulsetv.ru/alapi/auth/vk?state=link.secretCode999&keep=1 and state=consent.2026-07-22"
+        val linkRedacted = CrashReporter.redactSensitive(linkRaw)
+        assertFalse(linkRedacted.contains("secretCode999"))
+        assertTrue(linkRedacted.contains("state=[REDACTED]"))
+        assertTrue(linkRedacted.contains("state=consent.2026-07-22"))
     }
 
     @Test

@@ -83,14 +83,20 @@ function fetchRedirect(targetUrl, proxyUrl, timeoutMs = 8000) {
     });
     cleanup = () => connectReq.destroy();
     connectReq.on('connect', (res, socket) => {
+      if (done) {
+        socket.destroy();
+        return;
+      }
       if (res.statusCode !== 200) {
         socket.destroy();
         return finish(reject, new Error(`proxy CONNECT ${res.statusCode}`));
       }
       const secure = tls.connect({ socket, servername: target.hostname });
+      socket.on('error', (e) => finish(reject, e));
+      secure.on('error', (e) => finish(reject, e));
       request(() => secure);
       const destroyRequest = cleanup;
-      cleanup = () => { destroyRequest(); secure.destroy(); };
+      cleanup = () => { destroyRequest(); secure.destroy(); socket.destroy(); };
     });
     connectReq.on('error', (e) => finish(reject, e));
     connectReq.end();

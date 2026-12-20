@@ -110,6 +110,9 @@ compare_host "$HOST" /etc/systemd/system/anipulse-gateway.service server/deploy/
 compare_host "$HOST" /etc/systemd/system/anipulse-gateway.service.d/security.conf server/deploy/anipulse-gateway.security.conf "Sandboxing шлюза (security.conf)"
 compare_host "$HOST" /etc/systemd/system/anipulse-backup.service server/deploy/anipulse-backup.service    "Юнит ежедневного бэкапа (anipulse-backup.service)"
 compare_host "$HOST" /etc/systemd/system/anipulse-backup.timer   server/deploy/anipulse-backup.timer      "Таймер ежедневного бэкапа (anipulse-backup.timer)"
+compare_host "$HOST" /usr/local/sbin/anipulse-backup-sync        server/deploy/anipulse-backup-sync.sh    "Синхронизация бэкапа на NL (anipulse-backup-sync.sh)"
+compare_host "$HOST" /etc/systemd/system/anipulse-backup-sync.service server/deploy/anipulse-backup-sync.service "Юнит off-site бэкапа (anipulse-backup-sync.service)"
+compare_host "$HOST" /etc/systemd/system/anipulse-backup-sync.timer   server/deploy/anipulse-backup-sync.timer   "Таймер off-site бэкапа (anipulse-backup-sync.timer)"
 compare_host "$HOST" /etc/caddy/Caddyfile               server/deploy/Caddyfile                           "Конфиг Caddy (Caddyfile)" skip-header
 
 if [ -n "$NL_HOST" ]; then
@@ -123,6 +126,7 @@ if [ -n "$NL_HOST" ]; then
   compare_host "$NL_HOST" /opt/anipulse-relay/hls-sign.js         server/hls-sign.js                         "Проверка HMAC-подписи (hls-sign.js)"
   compare_host "$NL_HOST" /opt/anipulse-relay/proxy-security.js   server/proxy-security.js                   "SSRF-защита ретранслятора (proxy-security.js)"
   compare_host "$NL_HOST" /etc/systemd/system/anipulse-hls-relay.service server/deploy/anipulse-hls-relay.service "Юнит ретранслятора (anipulse-hls-relay.service)"
+  compare_host "$NL_HOST" /usr/local/sbin/anipulse-backup-recv    server/deploy/anipulse-backup-recv.sh      "Приёмник off-site бэкапов (anipulse-backup-recv.sh)"
   compare_host "$NL_HOST" /etc/caddy/Caddyfile                    server/deploy/nl-edge.Caddyfile            "Конфиг NL Caddy (nl-edge.Caddyfile)" skip-header
 fi
 

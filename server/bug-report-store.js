@@ -97,13 +97,15 @@ function loadBugReports(filePath, { sinceDays = 30, nowMs = Date.now() } = {}) {
 
 function summarizeBugReports(filePath, { sinceDays = 30, maxCrashes = 15, maxUsers = 25, nowMs = Date.now() } = {}) {
   const items = loadBugReports(filePath, { sinceDays, nowMs });
-  const byVersion = {};
+  const byVersionMap = new Map();
   const crashGroups = new Map();
   const userReports = [];
 
   for (const it of items) {
     const v = it.appVersion || 'unknown';
-    byVersion[v] = (byVersion[v] || 0) + 1;
+    if (v !== '__proto__' && v !== 'constructor' && v !== 'prototype') {
+      byVersionMap.set(v, (byVersionMap.get(v) || 0) + 1);
+    }
 
     if (it.kind === 'crash') {
       const key = it.fingerprint || 'crash:unknown';
@@ -160,7 +162,7 @@ function summarizeBugReports(filePath, { sinceDays = 30, maxCrashes = 15, maxUse
     total: items.length,
     crashes: items.filter(i => i.kind === 'crash').length,
     userReportsCount: userReports.length,
-    byVersion,
+    byVersion: Object.fromEntries(byVersionMap),
     topCrashes,
     recentUserReports,
   };

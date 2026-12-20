@@ -153,3 +153,12 @@ HOST=anipulsetv.ru ./server/deploy/check-deploy-drift.sh
 # Оба сервера (Москва + Нидерланды):
 HOST=anipulsetv.ru NL_HOST=<NL_HOST> ./server/deploy/check-deploy-drift.sh
 ```
+
+---
+
+## 6. Шифрованные резервные копии и off-site репликация (Москва -> NL)
+
+- Ежедневный локальный бэкап (`anipulse-backup.timer`, `03:40 UTC`) шифрует архив `AES-256-GCM` ключом `/etc/anipulse/backup.key` (`0440 root:anipulse`) в `/opt/anipulse/backups/anipulse-backup-*.json.gz.enc` (`0600`), исключая все секреты (`auth-secret`, `edge-proxy-secret`, `oauth.json`, `smtp.json`, `yoomoney-*`, `kodik-*`).
+- Ежедневная off-site репликация (`anipulse-backup-sync.timer`, `03:55 UTC`) вызывает `/usr/local/sbin/anipulse-backup-sync` (`anipulse-backup-sync.sh`) и передаёт последний `*.json.gz.enc` на NL VPS по выделенному ключу `/etc/anipulse/backup-sync.key` (`0600 root:root`) и закреплённому `/etc/anipulse/backup-sync.known_hosts`.
+- На NL VPS ключ привязан к `forced-command` `/usr/local/sbin/anipulse-backup-recv` (`anipulse-backup-recv.sh`, `no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty`), который проверяет строгое имя `anipulse-backup-YYYY-MM-DD_HH-MM.json.gz.enc`, ограничивает объём 64 МБ и сохраняет последние 14 копий в `/opt/anipulse/backups-moscow/` (`0700`/`0600`).
+- Ключ расшифровки `/etc/anipulse/backup.key` **никогда** не копируется на NL VPS.

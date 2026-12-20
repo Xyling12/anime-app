@@ -204,7 +204,9 @@ function recordHeartbeat(file, body, userId = null, now = Date.now()) {
   install.online = event !== 'stop';
   store.installs[installId] = install;
   const day = ensureDay(store, dayKey(now));
-  day.active[installId] = platform;
+  if (Object.prototype.hasOwnProperty.call(day.active, installId) || Object.keys(day.active).length < MAX_INSTALLS) {
+    day.active[installId] = platform;
+  }
   day.sessionMs += delta;
   if (firstOpen) day.firstOpens += 1;
   if (!entry.lastPruneAt || now - entry.lastPruneAt >= PRUNE_INTERVAL_MS || Object.keys(store.installs).length > MAX_INSTALLS) {
@@ -269,16 +271,23 @@ function period(store, days, now) {
 function summary(file, now = Date.now()) {
   const store = getEntry(file).store;
   const online = Object.values(store.installs).filter(item => item.online && now - Number(item.lastSeen) <= 5 * 60000);
-  const versions = {};
-  const sources = {};
-  const deviceTypes = {};
+  const versionsMap = new Map();
+  const sourcesMap = new Map();
+  const deviceTypesMap = new Map();
+  const bump = (map, key) => {
+    if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') return;
+    map.set(key, (map.get(key) || 0) + 1);
+  };
   for (const item of Object.values(store.installs)) {
     if (now - Number(item.lastSeen) <= 30 * DAY_MS) {
-      versions[item.version || 'unknown'] = (versions[item.version || 'unknown'] || 0) + 1;
-      if (item.source) sources[item.source] = (sources[item.source] || 0) + 1;
-      if (item.deviceType) deviceTypes[item.deviceType] = (deviceTypes[item.deviceType] || 0) + 1;
+      bump(versionsMap, item.version || 'unknown');
+      if (item.source) bump(sourcesMap, item.source);
+      if (item.deviceType) bump(deviceTypesMap, item.deviceType);
     }
   }
+  const versions = Object.fromEntries(versionsMap);
+  const sources = Object.fromEntries(sourcesMap);
+  const deviceTypes = Object.fromEntries(deviceTypesMap);
   return {
     generatedAt: now,
     online: online.length,

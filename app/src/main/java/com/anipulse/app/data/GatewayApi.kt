@@ -262,7 +262,12 @@ data class AvatarUploadResponse(val ok: Boolean = false, val avatar: Int = 0, va
 
 /** Манифест обновления приложения (OTA без стора). */
 @Serializable
-data class AppVersion(val versionCode: Int = 0, val versionName: String = "", val url: String = "")
+data class AppVersion(
+    val versionCode: Int = 0,
+    val versionName: String = "",
+    val url: String = "",
+    val sha256: String? = null,
+)
 
 /** Диалог ЛС в списке чатов. */
 @Serializable

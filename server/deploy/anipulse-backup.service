@@ -8,10 +8,22 @@ User=anipulse
 Group=anipulse
 Environment=ANIPULSE_DATA_DIR=/opt/anipulse
 Environment=ANIPULSE_BACKUP_DIR=/opt/anipulse/backups
+Environment=ANIPULSE_BACKUP_KEY_FILE=/etc/anipulse/backup.key
 ExecStart=/usr/bin/node /opt/anipulse/backup.js
+MemoryMax=256M
 NoNewPrivileges=true
 PrivateTmp=true
 PrivateDevices=true
 ProtectSystem=full
 ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
 UMask=0077
+ReadOnlyPaths=/opt/anipulse/backup.js -/etc/anipulse/backup.key

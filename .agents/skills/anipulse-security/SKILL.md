@@ -1,0 +1,86 @@
+---
+name: anipulse-security
+description: >-
+  Use this skill whenever auditing, hardening, reviewing, or modifying security-sensitive
+  code, authentication/OAuth/session flows, cookies/CSRF/CSP headers, SSRF/proxy/HLS
+  relays, YooMoney webhooks, systemd units, Caddyfiles, backups, CI workflows, dependencies,
+  or protected Android encryption/integrity files across Web (anipulse-web), Android /
+  Android TV & API Gateway (anime-app), and AnimuPuls_TG.
+---
+
+# AniPulse Ecosystem Security & Hardening Runbook
+
+Unified defensive security rules, architectural invariants, and verification gates across all 3 repositories (`e:\project\project\anipulse-web`, `e:\project\project\anime-app`, `e:\project\project\AnimuPuls_TG`) and both production VPS nodes (Moscow `anipulsetv.ru` and Netherlands `anipulsetv.duckdns.org:8443`).
+
+## 1. Operational Security (OpSec) & Secret Hygiene
+
+1. **Zero Secret / IP Exposure**:
+   - Never read, print, paste into chat, log, or commit any password, keystore credential, private key, OAuth secret, bot token, VK/YouTube/TikTok token, Gemini API key, YooMoney secret, `X-Anipulse-Edge-Secret`, `.dpapi` file, `.env` value, or raw infrastructure IPv4/IPv6 address.
+   - Local Windows secrets live outside git in `C:\Users\user\.secrets\` (`keystore.properties`, `*.dpapi`); Linux secrets live in `/opt/anipulse/` (Moscow, `0600`) and `/etc/anipulse/` + `/etc/caddy/anipulse-edge-secret.caddy` (NL, `0600`).
+2. **Audit Report Confidentiality**:
+   - Never commit detailed unpatched vulnerability reports or exploit scenarios into tracked git files.
+   - Store local working audit blueprints in `SECURITY_AUDIT_YYYY-MM-DD.md` (gitignored in all 3 repos and blocked by `.githooks/pre-commit`) or in Antigravity conversation artifacts.
+3. **Android Security-Protected Files (STOP & ASK OWNER FIRST)**:
+   - Never modify any of these 9 files in `e:\project\project\anime-app` without explicit owner approval:
+     - `app/src/main/java/com/anipulse/app/data/SettingsStore.kt`
+     - `app/src/main/java/com/anipulse/app/data/db/AppDatabase.kt`
+     - `app/src/main/java/com/anipulse/app/data/db/DatabaseKey.kt`
+     - `app/src/main/java/com/anipulse/app/data/AppIntegrity.kt`
+     - `app/src/main/java/com/anipulse/app/AnimeLibApp.kt`
+     - `app/src/main/java/com/anipulse/app/MainActivity.kt`
+     - `app/src/main/res/xml/network_security_config.xml`
+     - `app/src/main/AndroidManifest.xml`
+     - `app/proguard-rules.pro` and `app/build.gradle.kts`
+
+## 2. Core Security Invariants by Layer
+
+### A. Authentication, Sessions, OAuth & Client Storage (`gateway.js`, `anipulse-web`, `anime-app`)
+1. **Password Hashing & Concurrency**:
+   - Hash passwords exclusively with `scrypt2` (`N=32768, r=8, p=1`, 16-byte random salt, `crypto.timingSafeEqual`, `DUMMY_SCRYPT_HASH` on unknown logins).
+   - Cap concurrent `scrypt` operations with an in-process semaphore so Node's 4-thread `libuv` pool is never starved for `dns.lookup` (`createSafeLookup`).
+   - **Zero-`await` Mutation Rule for `users.json`**: Never hold a `loadUsers()` snapshot across an `await` (`hashPassword`, `checkPassword`, `fetchFollow`, `sendMail`) and then call `saveUsers(db)`. Serialize `users.json` mutations through an in-process lock or re-load and re-validate synchronously right before `saveUsers(db)`.
+2. **Cookies, CSRF & OAuth Binding**:
+   - Web sessions use `__Host-anipulse_session` (`HttpOnly; Secure; SameSite=Lax; Path=/`) + `X-AniPulse-Client: web` and strict `Origin` allowlist checks on all state-changing cookie-authenticated endpoints.
+   - Every OAuth flow (Web and Android, login and `link.<code>`) must bind initiation to completion via `__Host-oauth_bind` (verified through `/callback` and `POST /alapi/auth/exchange`) plus client-side state/confirmation (`pendingOAuthAtMs` + `FLAG_SECURE` dialog on Android; `sessionStorage` nonce on Web).
+   - Bind local browser/app watch-history & favorites storage (`localStorage` / `PlayerUiPrefs`) to `ownerUserId` so switching accounts or logging out never merges User A's local history into User B's `/alapi/sync`.
+3. **Nicknames, Input & Prototype Safety**:
+   - Enforce strict character allowlists on `nick`, block control/bidi/zero-width characters, reserve system/brand identifiers (`anipulse`, `admin`, `moderator`, `system`, `support`, `__proto__`, `constructor`, `prototype`), and never delete `type === 'system'` notifications during user account deletion.
+   - Use `Object.create(null)` (or `Map`) for any dictionary keyed by user-supplied strings (`version`, `source`, `nick`, `animeId`).
+
+### B. Edge Trust, SSRF, HLS Relay & Media Pipelines (`proxy-security.js`, `hls-sign.js`, `hls-relay.js`, `AnimuPuls_TG`)
+1. **Shared Edge Secret Isolation (`X-Anipulse-Edge-Secret`)**:
+   - On NL Caddy (`nl-edge.Caddyfile`), attach `anipulse-edge-secret.caddy` **only** on `/alapi/*` (never on catch-all routes).
+   - On Moscow Caddy (`Caddyfile`), strip `-X-Anipulse-Edge-Secret` and `-X-Anipulse-Client-IP` before proxying to any non-gateway upstream (`127.0.0.1:8091` Next.js web, `127.0.0.1:8080`, etc.).
+   - Restrict `/internal/tg-notify` on NL VPS to Moscow VPS origin IP + timing-safe secret check + rate limit.
+2. **SSRF & Upstream Fetchers**:
+   - All Node.js outbound fetches must validate `assertSafeHttpsUrl` + `createSafeLookup` (including pre-validating target DNS before `CONNECT` via `KODIK_PROXY`) and enforce strict `maxBytes`, redirect hop caps, and host allowlists.
+   - All Python (`AnimuPuls_TG`) outbound media/feed fetches must route through `bot/net_security.py` (never weaken private/reserved IP checks), parse XML with `defusedxml.ElementTree` (never `xml.etree.ElementTree`), pass `io.BytesIO(...)` (never raw `str`) into `feedparser.parse()`, and pass `-tls_verify 1` + `-protocol_whitelist https,tls,tcp,crypto` to `ffmpeg` on remote HLS URLs.
+3. **XSS, CSP & Media Proxy Isolation**:
+   - Every JSON-LD `<script type="application/ld+json">` in `anipulse-web` must serialize through `safeJsonLd()`.
+   - Every binary/image/HLS proxy endpoint (`/alapi/shikimori/*`, `/alapi/avatar-img`, `/og/poster/[id]`, `/hls/*`) must validate raster/media MIME allowlists (never pass through `text/html` or `image/svg+xml`) and emit `X-Content-Type-Options: nosniff` + `Content-Security-Policy: default-src 'none'; sandbox`.
+
+### C. Systemd Sandboxing, File Permissions & NL `xray` Safety
+1. **NL VPS Port `:443` Invariant**: `xray` owns `:443` on NL VPS. **NEVER** stop, restart, or modify `xray`, and never move NL Caddy off `https_port 8443`.
+2. **Code Immutability vs Writable Data**:
+   - Production `.js` modules, `node_modules`, `app-version.json`, and `*.apk` must not be writable by runtime service processes: keep them covered by `ReadOnlyPaths=` (and/or `root:root` `0644` ownership).
+   - Data JSON files (`users.json`, `sync.json`, `donations.json`, `notifications.json`, etc.) and secret files must maintain `0600` permissions (`UMask=0077` + explicit `{ mode: 0o600 }`).
+   - On NL VPS, every `AnimuPuls_TG` unit that rotates OAuth tokens (`anipulse-shorts`, `anipulse-moment`, `anipulse-comments`, `anipulse-vk-post`) under `ProtectSystem=strict` must include `/etc/anipulse/secrets` in `ReadWritePaths=` and use atomic `0600` temp-file rename (`os.replace`) with file locking.
+3. **Encrypted Off-Site Backups**:
+   - `backup.js` must exclude all secret files (`EXCLUDED_FILES`), encrypt snapshots with AES-256-GCM (`ANIPULSE_BACKUP_KEY_FILE`), and replicate encrypted `.json.gz.enc` archives off the primary Moscow disk.
+
+## 3. Mandatory Security Pipeline Commands
+
+Run these checks before starting or concluding any security or release wave:
+
+```powershell
+# 1. Local cross-repo security invariant & supply-chain check (< 5 sec)
+powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\security-check.ps1
+
+# 2. Local + read-only production VPS permission & drift verification (no secrets read)
+powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\security-check.ps1 -RemoteStat
+Set-Location e:\project\project\anime-app
+& "C:\Program Files\Git\bin\bash.exe" -c "HOST=anipulsetv.ru NL_HOST=anipulsetv.duckdns.org ./server/deploy/check-deploy-drift.sh"
+
+# 3. Full sequential preflight + security + test suite
+powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\preflight.ps1 -RunSecurity -RunTests
+```

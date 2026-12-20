@@ -100,6 +100,7 @@ class ProfileViewModel @Inject constructor(
     private val settings: SettingsStore,
     private val gateway: GatewayApi,
     private val syncRepository: com.anipulse.app.data.SyncRepository,
+    private val okHttpClient: okhttp3.OkHttpClient,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(
@@ -282,14 +283,18 @@ class ProfileViewModel @Inject constructor(
         settings.episodeNotifyIds = emptySet()
         settings.clearRecentSearches()
         settings.notifyStateJson = null
+        com.anipulse.app.data.PlayerUiPrefs.clearAccountScopedData(context)
         com.anipulse.app.notify.NotifyWorker.syncSchedule(context, false)
         runCatching { context.deleteSharedPreferences("anipulse_notify_state") }
+        runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(context) }
         notifyAuthChanged()
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             if (!oldToken.isNullOrBlank()) {
                 runCatching { gateway.logout("Bearer $oldToken") }
             }
             runCatching { syncRepository.clearLocalData() }
+            runCatching { okHttpClient.cache?.evictAll() }
+            runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(context) }
         }
         _state.update {
             it.clearRankings().copy(

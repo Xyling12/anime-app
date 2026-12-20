@@ -97,7 +97,7 @@ check "приватный ключ в одну строку" 'BEGIN (RSA|OPENSSH
 staged=$(git diff --cached --name-only --diff-filter=ACMR || true)
 forbidden=$(printf '%s\n' "$staged" \
   | grep -Eiv '\.(example|sample|template|dist|tpl)$' \
-  | grep -Ei '(^|/)(\.env(\..*)?|secrets?\.(json|ya?ml|md)|SECRETS\.local\.md|oauth\.json|smtp\.json|legal\.json|auth-secret|id_(rsa|ed25519|ecdsa)|(keystore|gradle|local)\.properties|kodik-token|kodik-proxy|bugreport\.json|users\.json|hs_err_pid.*\.log|replay_pid.*\.log|.*\.(jks|keystore|p12|pfx|pem|key|ppk))$' \
+  | grep -Ei '(^|/)(\.claude/.*|\.env(\..*)?|secrets?\.(json|ya?ml|md)|SECRETS\.local\.md|SECURITY_AUDIT_.*\.md|NETWORK_DATA_FLOW_AUDIT_.*\.md|oauth\.json|smtp\.json|legal\.json|tg-notify\.json|auth-secret|edge-proxy-secret|yoomoney-(secret|receiver)|id_(rsa|ed25519|ecdsa)|(keystore|gradle|local)\.properties|kodik-token|kodik-proxy|bugreport\.json|(bug-reports|admin-audit)\.jsonl|users\.json|hs_err_pid.*\.log|replay_pid.*\.log|.*\.(dpapi|secret|secrets|jks|keystore|p12|pfx|pem|key|ppk|tar\.gz))$' \
   || true)
 [ -n "$forbidden" ] && report "запрещённый файл в индексе" "$forbidden"
 

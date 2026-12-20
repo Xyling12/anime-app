@@ -34,14 +34,14 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           # Полная история обязательна: секрет чаще всего лежит в старом коммите,
           # а не в последнем. При fetch-depth: 1 такой скан бесполезен.
           fetch-depth: 0
 
       - name: Run Gitleaks
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -51,11 +51,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Run Semgrep
         run: |
-          python3 -m pip install --quiet semgrep
+          python3 -m pip install --quiet semgrep==1.190.0
           # Пины наборов правил вместо «auto»: auto тянет меняющийся набор из сети,
           # из-за чего сборка падает от правок на стороне Semgrep, а не от вашего кода.
           semgrep scan \
@@ -64,9 +64,11 @@ jobs:
             --config p/owasp-top-ten \
             --config p/kotlin \
             --config p/android \
+            --config p/javascript \
+            --config p/nodejs \
             --sarif --output semgrep.sarif \
             --severity ERROR \
-            --metrics off || true
+            --metrics off
 
       # Загрузка во вкладку Security на приватном репозитории требует GitHub
       # Advanced Security и отвечает «Code scanning is not enabled». Раньше
@@ -101,7 +103,7 @@ jobs:
         # Не роняем проверку, если Advanced Security не подключён: находки
         # уже показаны шагом выше. Заработает само, если включат code scanning.
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063 # v3
         if: always()
         with:
           sarif_file: semgrep.sarif
@@ -112,10 +114,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           # Node 22, а не 20: pnpm 11 подключает встроенный модуль node:sqlite,
           # которого в Node 20 нет — установка падала с ERR_UNKNOWN_BUILTIN_MODULE.
@@ -145,7 +147,8 @@ jobs:
             elif [ -f "$dir/package-lock.json" ]; then
               (cd "$dir" && npm audit --omit=dev --audit-level=high) || exit 1
             else
-              echo "   лок-файл не найден — аудит невозможен, пропускаю"
+              echo "   ОШИБКА: лок-файл не найден в $dir — аудит невозможен"
+              exit 1
             fi
           done < <(find . -name package.json -not -path '*/node_modules/*' -not -path './.git/*')
           [ "$found" -eq 0 ] && echo "package.json не найден — пропускаю."
@@ -157,7 +160,33 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+
+      - name: Generate Gradle lockfile for Trivy (without modifying app/build.gradle.kts)
+        run: |
+          if [ ! -f gradle.properties ]; then
+            printf '%s\n' \
+              'org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8' \
+              'android.useAndroidX=true' \
+              'android.nonTransitiveRClass=true' \
+              'kotlin.code.style=official' > gradle.properties
+          fi
+          cat <<'EOF' > /tmp/trivy-gradle-lock.init.gradle
+          allprojects {
+            dependencyLocking {
+              lockAllConfigurations()
+            }
+          }
+          EOF
+          chmod +x ./gradlew
+          ./gradlew :app:dependencies --init-script /tmp/trivy-gradle-lock.init.gradle --configuration directReleaseRuntimeClasspath --write-locks --no-daemon
 
       - name: Scan Gradle / Android dependencies for HIGH and CRITICAL CVEs
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
