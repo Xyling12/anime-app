@@ -122,9 +122,16 @@ def _upload_apk_multipart(path: str, jwe: str, apk_path: Path) -> dict:
         return json.loads(resp.read().decode("utf-8"))
 
 
+def list_versions(jwe: str, pkg: str, size: int = 5) -> list[dict]:
+    resp = _api_json("GET", f"/public/v1/application/{pkg}/version?page=0&size={size}", jwe)
+    return list((resp.get("body") or {}).get("content") or [])
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Публикация APK AniPulse в RuStore API")
     ap.add_argument("--check-auth", action="store_true", help="Проверить ключ и получить токен (без публикации)")
+    ap.add_argument("--list", action="store_true", help="Показать последние версии и статусы в RuStore")
+    ap.add_argument("--replace-draft", action="store_true", help="Удалить существующий DRAFT перед созданием нового")
     ap.add_argument("--apk", type=Path, help="Путь к подписанному rustoreRelease APK")
     ap.add_argument("--whats-new", default="", help="Описание изменений для пользователей (до 500 символов)")
     ap.add_argument("--publish-type", choices=["MANUAL", "INSTANTLY", "DELAYED"], default="INSTANTLY")
@@ -136,9 +143,28 @@ def main() -> int:
         print(f"RUSTORE_AUTH_OK package={pkg} ttl={ttl}s")
         return 0
 
+    if args.list:
+        items = [
+            {
+                "versionId": x.get("versionId"),
+                "versionName": x.get("versionName"),
+                "versionCode": x.get("versionCode"),
+                "status": x.get("versionStatus"),
+            }
+            for x in list_versions(jwe, pkg, size=10)
+        ]
+        print(json.dumps(items, ensure_ascii=False, indent=2))
+        return 0
+
     if not args.apk or not args.apk.exists():
-        print("Укажи существующий --apk или используй --check-auth", file=sys.stderr)
+        print("Укажи существующий --apk или используй --check-auth / --list", file=sys.stderr)
         return 2
+
+    if args.replace_draft:
+        for v in list_versions(jwe, pkg, size=10):
+            if v.get("versionStatus") == "DRAFT" and v.get("versionId"):
+                del_resp = _api_json("DELETE", f"/public/v1/application/{pkg}/version/{v['versionId']}", jwe)
+                print(f"Удалён старый черновик version_id={v['versionId']} ({v.get('versionName')}): code={del_resp.get('code')}")
 
     draft_resp = _api_json(
         "POST",

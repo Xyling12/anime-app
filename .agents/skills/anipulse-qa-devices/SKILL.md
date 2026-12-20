@@ -16,6 +16,7 @@ description: >-
      `powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\preflight.ps1`
    - Always stop Gradle daemons immediately after Gradle finishes:
      `Set-Location e:\project\project\anime-app; .\gradlew.bat --stop`
+   - When free virtual commit memory is below `6 GB`, run release tasks sequentially with `--no-daemon --max-workers=1 "-Dorg.gradle.jvmargs=-Xmx1792m -XX:MaxMetaspaceSize=512m" "-Dkotlin.daemon.jvm.options=-Xmx1024m"` to prevent Kotlin/R8 `Connection reset` / `hs_err_pid*.log` crashes.
 2. **Daemon Lifecycle in `run_command`**:
    - Non-daemon `run_command` calls kill spawned child processes when the command exits.
    - Always launch long-lived processes (`npm run dev`, BlueStacks `HD-Player.exe --instance Pie64`, `adb nodaemon server`) with `IsDaemon: true`, and terminate them cleanly via `manage_task` (`kill`) when QA finishes.

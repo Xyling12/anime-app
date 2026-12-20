@@ -48,11 +48,18 @@ Set-Location e:\project\project\anime-app
 .\gradlew.bat --stop
 ```
 
+If free Windows virtual commit memory is tight (`< 6 GB`), run `assembleDirectRelease` and `assembleRustoreRelease` sequentially with capped JVM memory instead of the default daemon:
+
+```powershell
+.\gradlew.bat --no-daemon --max-workers=1 "-Dorg.gradle.jvmargs=-Xmx1792m -XX:MaxMetaspaceSize=512m" "-Dkotlin.daemon.jvm.options=-Xmx1024m" assembleDirectRelease
+.\gradlew.bat --no-daemon --max-workers=1 "-Dorg.gradle.jvmargs=-Xmx1792m -XX:MaxMetaspaceSize=512m" "-Dkotlin.daemon.jvm.options=-Xmx1024m" assembleRustoreRelease
+```
+
 Outputs:
 - Site / OTA / 4PDA / Android TV APK: `app\build\outputs\apk\direct\release\AniPulse-<ver>-direct-release.apk`
 - RuStore & Yandex TV APK (no OTA): `app\build\outputs\apk\rustore\release\AniPulse-<ver>-rustore-release.apk`
-  - Auth dry-run check: `python scripts\rustore_publish.py --check-auth`
-  - Never pass `--submit` without explicit user confirmation.
+  - Auth / status checks: `python scripts\rustore_publish.py --check-auth` and `python scripts\rustore_publish.py --list`
+  - Replace stale draft & upload: pass `--replace-draft` (never pass `--submit` without explicit user confirmation).
 
 ## 3. Production Deployment & Post-Deploy Checks (`server/deploy/DEPLOY.md`)
 
