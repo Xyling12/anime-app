@@ -59,7 +59,10 @@ internal fun EpisodeDownloadsDialog(
     dubName: String,
     state: TitleState,
     nextCount: Int,
+    seasonCount: Int = 0,
+    isPlusActive: Boolean = false,
     onDownloadNext: () -> Unit,
+    onDownloadSeason: () -> Unit = {},
     onDownload: (Int) -> Unit,
     onCancel: (Int) -> Unit,
     onDelete: (Int) -> Unit,
@@ -71,6 +74,8 @@ internal fun EpisodeDownloadsDialog(
     val initialFocus = remember { FocusRequester() }
     var pendingFocus by remember { mutableStateOf(isTv) }
     var deleteEpisode by remember { mutableStateOf<Int?>(null) }
+    var confirmSeasonBatch by remember { mutableStateOf(false) }
+    var plusHint by remember { mutableStateOf<String?>(null) }
     val rowShape = RoundedCornerShape(12.dp)
 
     Dialog(
@@ -109,6 +114,32 @@ internal fun EpisodeDownloadsDialog(
                         val episodesLabel = if (nextCount == 5) "серий" else "серии"
                         Text("Скачать следующие $nextCount $episodesLabel")
                     }
+                }
+                if (seasonCount > nextCount && seasonCount > 1) {
+                    OutlinedButton(
+                        onClick = {
+                            if (isPlusActive) {
+                                if (seasonCount > 6) confirmSeasonBatch = true else onDownloadSeason()
+                            } else {
+                                plusHint = if (com.anipulse.app.BuildConfig.ENABLE_OTA) {
+                                    "Пакетная загрузка всего сезона в 1 клик доступна с AniPulse Plus (от 100 ₽/мес). Поштучная загрузка серий всегда бесплатна."
+                                } else {
+                                    "Пакетная загрузка всего сезона синхронизируется автоматически для аккаунтов со статусом Plus. Поштучная загрузка всегда бесплатна."
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().tvFocusHighlight(RoundedCornerShape(24.dp), scaleFocused = 1f),
+                    ) {
+                        val badge = if (isPlusActive) "" else " · PULSE+"
+                        Text("Скачать весь сезон ($seasonCount сер.)$badge")
+                    }
+                }
+                plusHint?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                 }
                 LazyColumn(
                     state = listState,
@@ -185,6 +216,29 @@ internal fun EpisodeDownloadsDialog(
                 )
             }
         }
+    }
+
+    if (confirmSeasonBatch) {
+        AlertDialog(
+            onDismissRequest = { confirmSeasonBatch = false },
+            title = { Text("Скачать $seasonCount серий?") },
+            text = { Text("Все $seasonCount нескачанных серий будут поставлены в очередь загрузки по порядку.") },
+            dismissButton = {
+                TextButton(
+                    onClick = { confirmSeasonBatch = false },
+                    modifier = Modifier.tvFocusHighlight(CircleShape),
+                ) { Text("Отмена") }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmSeasonBatch = false
+                        onDownloadSeason()
+                    },
+                    modifier = Modifier.tvFocusHighlight(CircleShape),
+                ) { Text("Скачать") }
+            },
+        )
     }
 
     deleteEpisode?.let { episode ->

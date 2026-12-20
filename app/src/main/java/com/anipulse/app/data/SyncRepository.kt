@@ -1,5 +1,6 @@
 package com.anipulse.app.data
 
+import android.content.Context
 import androidx.room.withTransaction
 import com.anipulse.app.data.db.AppDatabase
 import com.anipulse.app.data.db.ContinueHidden
@@ -8,6 +9,7 @@ import com.anipulse.app.data.db.EpisodeProgress
 import com.anipulse.app.data.db.Favorite
 import com.anipulse.app.data.db.FavoriteDao
 import com.anipulse.app.data.db.ProgressDao
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
@@ -15,6 +17,7 @@ import javax.inject.Singleton
 
 @Singleton
 class SyncRepository @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val db: AppDatabase,
     private val gateway: GatewayApi,
     private val settings: SettingsStore,
@@ -24,9 +27,12 @@ class SyncRepository @Inject constructor(
 ) {
     private val mutex = Mutex()
 
+    private fun currentProfileId(): String = PlayerUiPrefs.getActiveProfileId(context)
+
     suspend fun syncAll() = mutex.withLock {
         val bearer = settings.authToken?.let { "Bearer $it" } ?: return@withLock
         val payload = SyncPayload(
+            profileId = currentProfileId(),
             progress = progressDao.allOnce().map(EpisodeProgress::toSynced),
             favorites = favoriteDao.allOnce().map(Favorite::toSynced),
             hiddenContinue = continueHiddenDao.allOnce().associate { it.animeId.toString() to it.hiddenAt },
@@ -36,7 +42,7 @@ class SyncRepository @Inject constructor(
 
     suspend fun pushProgress(value: EpisodeProgress) = mutex.withLock {
         val bearer = settings.authToken?.let { "Bearer $it" } ?: return@withLock
-        apply(gateway.mergeSyncState(bearer, SyncPayload(progress = listOf(value.toSynced()))))
+        apply(gateway.mergeSyncState(bearer, SyncPayload(profileId = currentProfileId(), progress = listOf(value.toSynced()))))
     }
 
     suspend fun deleteProgress(animeId: Long, episode: Int) = mutex.withLock {
@@ -47,13 +53,14 @@ class SyncRepository @Inject constructor(
             updatedAt = System.currentTimeMillis(),
             deleted = true,
         )
-        apply(gateway.mergeSyncState(bearer, SyncPayload(progress = listOf(tombstone))))
+        apply(gateway.mergeSyncState(bearer, SyncPayload(profileId = currentProfileId(), progress = listOf(tombstone))))
     }
 
     suspend fun deleteAllProgress(items: List<EpisodeProgress>) = mutex.withLock {
         val bearer = settings.authToken?.let { "Bearer $it" } ?: return@withLock
         if (items.isEmpty()) return@withLock
         val now = System.currentTimeMillis()
+        val pid = currentProfileId()
         items.chunked(500).forEach { chunk ->
             val tombstones = chunk.map {
                 SyncedProgress(
@@ -63,18 +70,18 @@ class SyncRepository @Inject constructor(
                     deleted = true,
                 )
             }
-            apply(gateway.mergeSyncState(bearer, SyncPayload(progress = tombstones)))
+            apply(gateway.mergeSyncState(bearer, SyncPayload(profileId = pid, progress = tombstones)))
         }
     }
 
     suspend fun pushHiddenContinue(animeId: Long, hiddenAt: Long) = mutex.withLock {
         val bearer = settings.authToken?.let { "Bearer $it" } ?: return@withLock
-        apply(gateway.mergeSyncState(bearer, SyncPayload(hiddenContinue = mapOf(animeId.toString() to hiddenAt))))
+        apply(gateway.mergeSyncState(bearer, SyncPayload(profileId = currentProfileId(), hiddenContinue = mapOf(animeId.toString() to hiddenAt))))
     }
 
     suspend fun pushFavorite(value: Favorite) = mutex.withLock {
         val bearer = settings.authToken?.let { "Bearer $it" } ?: return@withLock
-        apply(gateway.mergeSyncState(bearer, SyncPayload(favorites = listOf(value.toSynced()))))
+        apply(gateway.mergeSyncState(bearer, SyncPayload(profileId = currentProfileId(), favorites = listOf(value.toSynced()))))
     }
 
     suspend fun deleteFavorite(animeId: Long) = mutex.withLock {
@@ -84,12 +91,37 @@ class SyncRepository @Inject constructor(
             updatedAt = System.currentTimeMillis(),
             deleted = true,
         )
-        apply(gateway.mergeSyncState(bearer, SyncPayload(favorites = listOf(tombstone))))
+        apply(gateway.mergeSyncState(bearer, SyncPayload(profileId = currentProfileId(), favorites = listOf(tombstone))))
     }
 
     /** Безопасная очистка локальной БД под тем же mutex, чтобы in-flight syncAll не вернул чужие данные. */
     suspend fun clearLocalData() = mutex.withLock {
         db.clearAllTables()
+    }
+
+    /**
+     * Переключение семейного профиля под тем же mutex:
+     * 1) пушим текущие изменения на старый слот;
+     * 2) очищаем локальные Room-таблицы и меняем activeProfileId;
+     * 3) подтягиваем прогресс и списки целевого профиля с сервера.
+     */
+    suspend fun switchFamilyProfile(targetProfileId: String) = mutex.withLock {
+        val bearer = settings.authToken?.let { "Bearer $it" } ?: return@withLock
+        val prevId = currentProfileId()
+        if (prevId == targetProfileId) return@withLock
+        runCatching {
+            val payload = SyncPayload(
+                profileId = prevId,
+                progress = progressDao.allOnce().map(EpisodeProgress::toSynced),
+                favorites = favoriteDao.allOnce().map(Favorite::toSynced),
+                hiddenContinue = continueHiddenDao.allOnce().associate { it.animeId.toString() to it.hiddenAt },
+            )
+            gateway.mergeSyncState(bearer, payload)
+        }
+        PlayerUiPrefs.setActiveProfileId(context, targetProfileId)
+        db.clearAllTables()
+        val remote = gateway.syncState(bearer, targetProfileId.takeIf { it != "main" })
+        apply(remote)
     }
 
     private suspend fun apply(payload: SyncPayload) {

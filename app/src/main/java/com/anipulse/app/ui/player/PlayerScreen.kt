@@ -587,6 +587,8 @@ private fun NativePlayer(
     var settingsMenu by remember { mutableStateOf(false) }
     var subtitleTracks by remember(exo) { mutableStateOf(exo.currentTracks) }
     var commentsMenu by remember { mutableStateOf(false) }
+    var watchPartyDialog by remember { mutableStateOf(false) }
+    var applyingRoomSync by remember { mutableStateOf(false) }
     var userCardNick by remember { mutableStateOf<String?>(null) }
     var playerReleased by remember { mutableStateOf(false) }
     var a4kViewRef by remember { mutableStateOf<Anime4KSurfaceView?>(null) }
@@ -1486,6 +1488,26 @@ private fun NativePlayer(
                             )
                         }
                     }
+                    TextButton(
+                        onClick = {
+                            watchPartyDialog = true
+                            commentsMenu = false
+                            speedMenu = false
+                            settingsMenu = false
+                            dubMenu = false
+                            qualityMenu = false
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                    ) {
+                        val roomBadge = state.watchRoom
+                        Text(
+                            text = if (roomBadge != null) "● ${roomBadge.code} (${roomBadge.participantCount})" else "Вместе",
+                            color = if (roomBadge != null) MaterialTheme.colorScheme.primary else Color.White,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                    }
                     IconButton(
                         onClick = { commentsMenu = !commentsMenu; speedMenu = false; settingsMenu = false; dubMenu = false; qualityMenu = false },
                         modifier = Modifier.tvFocusHighlight(androidx.compose.foundation.shape.CircleShape),
@@ -2234,7 +2256,42 @@ private fun NativePlayer(
             }
         }
 
-        // Меню выбора озвучки
+        // Синхронизация плеера с комнатой «Смотреть вместе» (для зрителей и хоста)
+    LaunchedEffect(state.watchRoom?.updatedAt, state.watchRoom?.episode, state.watchRoom?.playing) {
+        val room = state.watchRoom ?: return@LaunchedEffect
+        if (viewModel.isWatchRoomHost()) return@LaunchedEffect
+        if (room.animeId == state.animeId && room.episode > 0 && room.episode != state.episode) {
+            applyingRoomSync = true
+            viewModel.setEpisode(room.episode)
+            kotlinx.coroutines.delay(500L)
+            applyingRoomSync = false
+            return@LaunchedEffect
+        }
+        applyingRoomSync = true
+        runCatching {
+            val targetMs = (room.positionSec * 1000.0).toLong().coerceAtLeast(0L)
+            if (kotlin.math.abs(exo.currentPosition - targetMs) > 2500L) {
+                exo.seekTo(targetMs)
+            }
+            if (room.playing && !exo.isPlaying) exo.play()
+            else if (!room.playing && exo.isPlaying) exo.pause()
+        }
+        kotlinx.coroutines.delay(350L)
+        applyingRoomSync = false
+    }
+
+    LaunchedEffect(isPlaying, state.episode, state.watchRoom?.code) {
+        if (state.watchRoom != null && viewModel.isWatchRoomHost() && !applyingRoomSync) {
+            viewModel.syncWatchRoomState(
+                positionSec = exo.currentPosition / 1000.0,
+                playing = isPlaying,
+                episode = state.episode,
+                force = true,
+            )
+        }
+    }
+
+    // Меню выбора озвучки
         if (dubMenu) {
             PlayerSideSheet(
                 isTv = isTv,
@@ -2244,6 +2301,28 @@ private fun NativePlayer(
             ) {
                 DubMenu(state.dubs, state.selectedDub) { viewModel.selectDub(it); dubMenu = false }
             }
+        }
+
+        if (watchPartyDialog) {
+            WatchPartyDialog(
+                room = state.watchRoom,
+                isHost = viewModel.isWatchRoomHost(),
+                isPlus = state.supporter?.plusActive == true,
+                isLoggedIn = state.isLoggedIn,
+                busy = state.watchRoomBusy,
+                error = state.watchRoomError,
+                episode = state.episode,
+                onCreateRoom = {
+                    viewModel.createWatchRoom(
+                        positionSec = exo.currentPosition / 1000.0,
+                        playing = exo.isPlaying,
+                    )
+                },
+                onJoinRoom = viewModel::joinWatchRoom,
+                onSendChat = viewModel::sendWatchRoomChat,
+                onLeaveOrClose = viewModel::leaveOrCloseWatchRoom,
+                onDismiss = { watchPartyDialog = false },
+            )
         }
 
         // Меню выбора качества

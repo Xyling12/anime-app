@@ -762,7 +762,42 @@ private fun ProfileRedesign(
                 moments = state.moments,
                 onDelete = viewModel::deleteMoment,
             )
+            FamilyProfilesProfileCard(
+                profiles = state.familyProfiles.ifEmpty {
+                    listOf(
+                        com.anipulse.app.data.FamilyProfileDto(
+                            id = "main",
+                            name = state.nick.orEmpty().ifBlank { "Основной" },
+                            isDefault = true,
+                        ),
+                    )
+                },
+                activeProfileId = state.activeProfileId,
+                isPlus = state.supporter?.plusActive == true,
+                busy = state.familyProfileBusy,
+                message = state.familyProfileMessage,
+                onSwitch = viewModel::switchFamilyProfile,
+                onCreate = viewModel::createFamilyProfile,
+                onDelete = viewModel::deleteFamilyProfile,
+            )
+            DeepAnalyticsProfileCard(analytics = state.profileAnalytics)
+            CustomListsProfileCard(
+                nick = state.nick,
+                lists = state.customLists,
+                isPlus = state.supporter?.plusActive == true,
+                busy = state.customListBusy,
+                message = state.customListMessage,
+                onCreate = viewModel::createCustomList,
+                onDelete = viewModel::deleteCustomList,
+            )
         }
+        FeatureVotingProfileCard(
+            votes = state.featureVotes,
+            isLoggedIn = state.nick != null,
+            busy = state.featureVoteBusy,
+            message = state.featureVoteMessage,
+            onToggleVote = viewModel::toggleFeatureVote,
+        )
 
         // Блок сообщества Telegram
         Surface(

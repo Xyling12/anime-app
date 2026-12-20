@@ -202,13 +202,17 @@ fun TitleScreen(
     val resumeTarget = remember(state.progress, totalEpisodes) { viewModel.resumeTarget() }
     if (showEpisodeDownloads && totalEpisodes > 0 && state.selectedDub != null) {
         val nextEpisodes = viewModel.nextDownloadEpisodes()
+        val seasonEpisodes = viewModel.seasonDownloadEpisodes()
         EpisodeDownloadsDialog(
             episodeCount = totalEpisodes,
             initialEpisode = resumeTarget.first.coerceIn(1, totalEpisodes),
             dubName = state.selectedDub?.title.orEmpty(),
             state = state,
             nextCount = nextEpisodes.size,
+            seasonCount = seasonEpisodes.size,
+            isPlusActive = state.isPlusActive,
             onDownloadNext = { viewModel.nextDownloadEpisodes().forEach(viewModel::startDownload) },
+            onDownloadSeason = { viewModel.seasonDownloadEpisodes().forEach(viewModel::startDownload) },
             onDownload = viewModel::startDownload,
             onCancel = viewModel::cancelDownload,
             onDelete = viewModel::deleteDownload,

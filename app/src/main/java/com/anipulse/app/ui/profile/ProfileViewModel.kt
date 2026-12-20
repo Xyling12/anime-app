@@ -47,6 +47,18 @@ data class ProfileState(
     val shikiImportBusy: Boolean = false,
     val shikiImportMessage: String? = null,
     val moments: List<com.anipulse.app.data.MomentItemDto> = emptyList(),
+    // Волна 3: семейные профили, аналитика, списки, голосование
+    val familyProfiles: List<com.anipulse.app.data.FamilyProfileDto> = emptyList(),
+    val activeProfileId: String = "main",
+    val familyProfileBusy: Boolean = false,
+    val familyProfileMessage: String? = null,
+    val profileAnalytics: com.anipulse.app.data.ProfileAnalyticsDto? = null,
+    val customLists: List<com.anipulse.app.data.CustomListDto> = emptyList(),
+    val customListBusy: Boolean = false,
+    val customListMessage: String? = null,
+    val featureVotes: com.anipulse.app.data.FeatureVotesResponse? = null,
+    val featureVoteBusy: Boolean = false,
+    val featureVoteMessage: String? = null,
     val nick: String? = null,
     val email: String? = null,
     val linked: List<String> = emptyList(),
@@ -158,6 +170,7 @@ class ProfileViewModel @Inject constructor(
     }
 
     init {
+        refreshWave3Data()
         viewModelScope.launch {
             val token = settings.authToken
             runCatching { syncRepository.syncAll() }
@@ -199,6 +212,7 @@ class ProfileViewModel @Inject constructor(
                     com.anipulse.app.data.PlayerUiPrefs.setAccentTheme(context, serverAccent)
                     loadProfileMeta(token, me.nick)
                     refreshMoments()
+                    refreshWave3Data()
                     if (me.admin) refreshAnalytics()
                 } else {
                     logout() // токен протух
@@ -962,6 +976,183 @@ class ProfileViewModel @Inject constructor(
         _state.update { it.copy(moments = it.moments.filterNot { m -> m.id == id }) }
         viewModelScope.launch {
             runCatching { gateway.deleteMoment("Bearer $token", id) }
+        }
+    }
+
+    // ===== Волна 3: семейные профили, аналитика, списки, голосование =====
+
+    fun refreshWave3Data() {
+        val token = settings.authToken
+        val bearer = token?.let { "Bearer $it" }
+        val activePid = com.anipulse.app.data.PlayerUiPrefs.getActiveProfileId(context)
+        _state.update { it.copy(activeProfileId = activePid) }
+        viewModelScope.launch {
+            runCatching { gateway.featureVotes(bearer) }.onSuccess { v ->
+                _state.update { it.copy(featureVotes = v) }
+            }
+            if (bearer == null) {
+                _state.update { it.copy(familyProfiles = emptyList(), profileAnalytics = null, customLists = emptyList()) }
+                return@launch
+            }
+            runCatching { gateway.familyProfiles(bearer) }.onSuccess { res ->
+                _state.update { it.copy(familyProfiles = res.profiles) }
+            }
+            runCatching { gateway.profileAnalytics(bearer, activePid.takeIf { it != "main" }) }.onSuccess { an ->
+                _state.update { it.copy(profileAnalytics = an) }
+            }
+            runCatching { gateway.customLists(bearer) }.onSuccess { cl ->
+                _state.update { it.copy(customLists = cl.lists) }
+            }
+        }
+    }
+
+    fun switchFamilyProfile(profileId: String) {
+        if (settings.authToken == null) return
+        _state.update { it.copy(familyProfileBusy = true, familyProfileMessage = null) }
+        viewModelScope.launch {
+            runCatching { syncRepository.switchFamilyProfile(profileId) }.onSuccess {
+                refreshLocalStatsNow()
+                val name = _state.value.familyProfiles.firstOrNull { it.id == profileId }?.name ?: "Основной"
+                _state.update {
+                    it.copy(
+                        activeProfileId = profileId,
+                        familyProfileBusy = false,
+                        familyProfileMessage = "Активный профиль: $name",
+                    )
+                }
+                refreshWave3Data()
+            }.onFailure { e ->
+                _state.update { it.copy(familyProfileBusy = false, familyProfileMessage = e.message ?: "Не удалось переключить профиль") }
+            }
+        }
+    }
+
+    fun createFamilyProfile(name: String, avatar: String, color: String) {
+        val token = settings.authToken ?: return
+        _state.update { it.copy(familyProfileBusy = true, familyProfileMessage = null) }
+        viewModelScope.launch {
+            runCatching {
+                gateway.mutateFamilyProfile(
+                    "Bearer $token",
+                    com.anipulse.app.data.FamilyProfileMutationRequest(
+                        action = "create",
+                        name = name,
+                        avatar = avatar,
+                        color = color,
+                    ),
+                )
+            }.onSuccess { res ->
+                _state.update {
+                    it.copy(
+                        familyProfiles = if (res.profiles.isNotEmpty()) res.profiles else it.familyProfiles,
+                        familyProfileBusy = false,
+                        familyProfileMessage = if (res.ok) "Профиль «$name» создан" else (res.error ?: "Не удалось создать профиль"),
+                    )
+                }
+            }.onFailure { e ->
+                _state.update { it.copy(familyProfileBusy = false, familyProfileMessage = e.message ?: "Ошибка сети") }
+            }
+        }
+    }
+
+    fun deleteFamilyProfile(id: String) {
+        val token = settings.authToken ?: return
+        _state.update { it.copy(familyProfileBusy = true, familyProfileMessage = null) }
+        viewModelScope.launch {
+            if (_state.value.activeProfileId == id) {
+                runCatching { syncRepository.switchFamilyProfile("main") }
+                refreshLocalStatsNow()
+            }
+            runCatching {
+                gateway.mutateFamilyProfile(
+                    "Bearer $token",
+                    com.anipulse.app.data.FamilyProfileMutationRequest(action = "delete", id = id),
+                )
+            }.onSuccess { res ->
+                _state.update {
+                    it.copy(
+                        activeProfileId = if (it.activeProfileId == id) "main" else it.activeProfileId,
+                        familyProfiles = if (res.profiles.isNotEmpty()) res.profiles else it.familyProfiles,
+                        familyProfileBusy = false,
+                        familyProfileMessage = if (res.ok) "Профиль удалён" else (res.error ?: "Не удалось удалить"),
+                    )
+                }
+            }.onFailure {
+                _state.update { it.copy(familyProfileBusy = false, familyProfileMessage = "Ошибка сети") }
+            }
+        }
+    }
+
+    fun createCustomList(title: String, description: String, isPublic: Boolean) {
+        val token = settings.authToken ?: return
+        _state.update { it.copy(customListBusy = true, customListMessage = null) }
+        viewModelScope.launch {
+            runCatching {
+                gateway.mutateCustomList(
+                    "Bearer $token",
+                    com.anipulse.app.data.CustomListMutationRequest(
+                        action = "create",
+                        title = title,
+                        description = description,
+                        isPublic = isPublic,
+                    ),
+                )
+            }.onSuccess { res ->
+                _state.update {
+                    it.copy(
+                        customLists = if (res.ok) res.lists else it.customLists,
+                        customListBusy = false,
+                        customListMessage = if (res.ok) "Подборка «$title» создана" else (res.error ?: "Не удалось создать"),
+                    )
+                }
+            }.onFailure {
+                _state.update { it.copy(customListBusy = false, customListMessage = "Ошибка сети") }
+            }
+        }
+    }
+
+    fun deleteCustomList(id: String) {
+        val token = settings.authToken ?: return
+        _state.update { it.copy(customListBusy = true, customListMessage = null) }
+        viewModelScope.launch {
+            runCatching {
+                gateway.mutateCustomList(
+                    "Bearer $token",
+                    com.anipulse.app.data.CustomListMutationRequest(action = "delete", id = id),
+                )
+            }.onSuccess { res ->
+                _state.update {
+                    it.copy(
+                        customLists = if (res.ok) res.lists else it.customLists,
+                        customListBusy = false,
+                        customListMessage = if (res.ok) "Подборка удалена" else res.error,
+                    )
+                }
+            }.onFailure {
+                _state.update { it.copy(customListBusy = false, customListMessage = "Ошибка сети") }
+            }
+        }
+    }
+
+    fun toggleFeatureVote(featureId: String) {
+        val token = settings.authToken ?: return
+        _state.update { it.copy(featureVoteBusy = true, featureVoteMessage = null) }
+        viewModelScope.launch {
+            runCatching {
+                gateway.toggleFeatureVote("Bearer $token", com.anipulse.app.data.FeatureVoteRequest(featureId))
+            }.onSuccess { res ->
+                _state.update {
+                    it.copy(
+                        featureVotes = if (res.ok) res else it.featureVotes,
+                        featureVoteBusy = false,
+                        featureVoteMessage = if (res.ok) null else res.error,
+                    )
+                }
+            }.onFailure { e ->
+                val serverErr = (e as? retrofit2.HttpException)?.response()?.errorBody()?.string()
+                    ?.let { body -> Regex("\"error\":\"([^\"]+)\"").find(body)?.groupValues?.get(1) }
+                _state.update { it.copy(featureVoteBusy = false, featureVoteMessage = serverErr ?: "Не удалось сохранить голос") }
+            }
         }
     }
 }

@@ -105,6 +105,8 @@ compare_host "$HOST" /opt/anipulse/anilibria-match.js   server/anilibria-match.j
 compare_host "$HOST" /opt/anipulse/backup.js            server/backup.js                                  "Резервное копирование (backup.js)"
 compare_host "$HOST" /opt/anipulse/bug-report-store.js  server/bug-report-store.js                        "Хранилище баг-репортов (bug-report-store.js)"
 compare_host "$HOST" /opt/anipulse/donate.js            server/donate.js                                  "Контур меценатов ЮMoney (donate.js)"
+compare_host "$HOST" /opt/anipulse/watch-party.js       server/watch-party.js                             "Комнаты «Смотреть вместе» (watch-party.js)"
+compare_host "$HOST" /opt/anipulse/wave3.js             server/wave3.js                                   "Семейные профили, аналитика, списки, голоса (wave3.js)"
 compare_host "$HOST" /opt/anipulse/hls-sign.js          server/hls-sign.js                                "HMAC-подпись HLS и edge-перезапись (hls-sign.js)"
 compare_host "$HOST" /opt/anipulse/kodik-check.js       server/kodik-check.js                             "Проверка Kodik (kodik-check.js)"
 compare_host "$HOST" /opt/anipulse/kodik-decode.js      server/kodik-decode.js                            "Декодер Kodik (kodik-decode.js)"

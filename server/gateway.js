@@ -45,8 +45,21 @@ const {
   publicProxyPolicy,
   safeProxyHeaders,
 } = require('./proxy-security');
+const { createWatchPartyHub } = require('./watch-party');
+const {
+  listUserProfiles,
+  resolveSyncSlotKey,
+  applyProfileMutation,
+  buildUserAnalytics,
+  publicCustomLists,
+  applyCustomListMutation,
+  buildVotesView,
+  toggleFeatureVote,
+} = require('./wave3');
 const DATA_DIR = process.env.ANIPULSE_DATA_DIR || '/opt/anipulse';
 const dataPath = (name) => pathModule.join(DATA_DIR, name);
+const FEATURE_VOTES_FILE = dataPath('feature-votes.json');
+const watchPartyHub = createWatchPartyHub();
 
 function sanitizeShikimoriPayload(value) {
   // Shikimori иногда возвращает `"english":[null]` / `"japanese":[null]` / `"synonyms":[null]`
@@ -2357,14 +2370,20 @@ function pruneProgressWithArchive(entry, maxKeys, nowMs) {
 async function handleSync(req, res) {
   const user = authUser(req);
   if (!user) return jsonRes(res, 401, { error: 'auth' });
-  const readEntry = (store) => {
+  const parsedUrl = new URL(req.url, 'http://local');
+  const fullUser = loadUsersReadOnly()._byId.get(user.id) || user;
+  const resolveEntry = (store, requestedPid) => {
+    const { profileId, slotKey } = resolveSyncSlotKey(fullUser, requestedPid);
     store.users = store.users || {};
-    const e = store.users[user.id] || { progress: {}, favorites: {}, hiddenContinue: {} };
+    const e = store.users[slotKey] || { progress: {}, favorites: {}, hiddenContinue: {} };
     e.progress = e.progress || {}; e.favorites = e.favorites || {};
     e.hiddenContinue = e.hiddenContinue || {};
-    return e;
+    return { profileId, slotKey, entry: e };
   };
-  if (req.method === 'GET') return jsonRes(res, 200, syncResponse(readEntry(loadJson(SYNC_FILE, { users: {} }))));
+  if (req.method === 'GET') {
+    const { profileId, entry } = resolveEntry(loadJson(SYNC_FILE, { users: {} }), parsedUrl.searchParams.get('profileId'));
+    return jsonRes(res, 200, { ...syncResponse(entry), profileId });
+  }
   if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
   if (tooMany(userActionHits, 'sync:' + user.id, 180, 60 * 60 * 1000)) return jsonRes(res, 429, { error: 'rate limit' });
   const body = await readBody(req, SYNC_MAX_BODY);
@@ -2372,7 +2391,11 @@ async function handleSync(req, res) {
   // Снапшот берём ПОСЛЕ await: взятый до него затирал бы записи параллельных
   // синхронизаций других аккаунтов целиком (lost update по всему файлу).
   const all = loadJson(SYNC_FILE, { users: {} });
-  const entry = readEntry(all);
+  const { profileId, slotKey, entry } = resolveEntry(
+    all,
+    (body && body.profileId) || parsedUrl.searchParams.get('profileId'),
+  );
+  const isMainProfile = profileId === 'main';
   const nowMs = Date.now();
   if (nowMs - (entry.rankingSamplesPrunedAt || 0) >= DAY_MS) {
     for (const progress of Object.values(entry.progress)) {
@@ -2384,7 +2407,7 @@ async function handleSync(req, res) {
   }
   // Сохраняем уже выполненные условия для старых записей до их первого обновления.
   const previousAchievementCount = entry.earnedAchievements?.length || 0;
-  rememberAchievements(entry, calculateUserStats(user.id, entry, { nowMs }));
+  if (isMainProfile) rememberAchievements(entry, calculateUserStats(user.id, entry, { nowMs }));
   for (const raw of Array.isArray(body && body.progress) ? body.progress.slice(0, 5000) : []) {
     const item = sanitizeSyncProgress(raw); if (!item) continue;
     const key = item.animeId + ':' + item.episode, old = entry.progress[key];
@@ -2419,40 +2442,42 @@ async function handleSync(req, res) {
   pruneObjectByTimestamp(entry.favorites, 2000, v => Number(v && v.updatedAt) || 0);
   pruneObjectByTimestamp(entry.hiddenContinue, 2000, v => Number(v) || 0);
   const computed = calculateUserStats(user.id, entry, { nowMs });
-  rememberAchievements(entry, computed);
-  all.users[user.id] = entry;
+  if (isMainProfile) rememberAchievements(entry, computed);
+  all.users[slotKey] = entry;
   saveJson(SYNC_FILE, all);
-  if (entry.earnedAchievements.length > previousAchievementCount) flushSyncStore();
-  // Держим stats в users.json синхронными, но пишем файл только если числа реально изменились.
-  const usersDb = loadUsers();
-  const u = usersDb.users.find(x => x.id === user.id);
-  const nextStats = {
-    watchedEpisodes: computed.episodesWatched,
-    watchMinutes: computed.watchMinutes,
-    startedTitles: computed.startedTitles,
-    favoritesCount: computed.favoritesCount,
-  };
+  if (isMainProfile && entry.earnedAchievements.length > previousAchievementCount) flushSyncStore();
   let statsChanged = false;
-  if (u) {
-    const prev = u.stats || {};
-    statsChanged =
-      prev.watchedEpisodes !== nextStats.watchedEpisodes ||
-      prev.watchMinutes !== nextStats.watchMinutes ||
-      prev.startedTitles !== nextStats.startedTitles ||
-      prev.favoritesCount !== nextStats.favoritesCount;
-    if (statsChanged) {
-      u.stats = nextStats;
-      saveUsers(usersDb);
+  let trialJustGranted = false;
+  if (isMainProfile) {
+    // Держим stats в users.json синхронными, но пишем файл только если числа реально изменились.
+    const usersDb = loadUsers();
+    const u = usersDb.users.find(x => x.id === user.id);
+    const nextStats = {
+      watchedEpisodes: computed.episodesWatched,
+      watchMinutes: computed.watchMinutes,
+      startedTitles: computed.startedTitles,
+      favoritesCount: computed.favoritesCount,
+    };
+    if (u) {
+      const prev = u.stats || {};
+      statsChanged =
+        prev.watchedEpisodes !== nextStats.watchedEpisodes ||
+        prev.watchMinutes !== nextStats.watchMinutes ||
+        prev.startedTitles !== nextStats.startedTitles ||
+        prev.favoritesCount !== nextStats.favoritesCount;
+      if (statsChanged) {
+        u.stats = nextStats;
+        saveUsers(usersDb);
+      }
+    }
+    if (computed.streakDays >= 7) {
+      trialJustGranted = await maybeGrantStreakTrial(user.id, nowMs);
+    }
+    if (statsChanged || trialJustGranted || SYNC_FLUSH_DELAY_MS === 0) {
+      clearLeaderboardCache();
     }
   }
-  let trialJustGranted = false;
-  if (computed.streakDays >= 7) {
-    trialJustGranted = await maybeGrantStreakTrial(user.id, nowMs);
-  }
-  if (statsChanged || trialJustGranted || SYNC_FLUSH_DELAY_MS === 0) {
-    clearLeaderboardCache();
-  }
-  const resp = syncResponse(entry);
+  const resp = { ...syncResponse(entry), profileId };
   if (trialJustGranted) resp.trialJustGranted = true;
   return jsonRes(res, 200, resp);
 }
@@ -5711,6 +5736,299 @@ function handleRightHoldersPage(res) {
   res.end(html);
 }
 
+// ===== Волна 3: «Смотреть вместе», семейные профили, аналитика, списки и голосование =====
+
+async function handleWatchRooms(req, res) {
+  const parsedUrl = new URL(req.url, 'http://local');
+  const sub = parsedUrl.pathname.replace(/^\/alapi\/rooms\/?/, '');
+  const parts = sub ? sub.split('/').filter(Boolean) : [];
+  const ip = clientIp(req);
+
+  // POST /alapi/rooms — создать комнату (только AniPulse Plus)
+  if (parts.length === 0 && req.method === 'POST') {
+    const user = authUser(req);
+    if (!user) return jsonRes(res, 401, { error: 'Войдите в аккаунт, чтобы создать комнату' });
+    if (isBanned(user)) return jsonRes(res, 403, { error: banMessage(user) });
+    if (tooMany(userActionHits, 'room-create:' + user.id, 20, 15 * 60 * 1000)) {
+      return jsonRes(res, 429, { error: 'Слишком частое создание комнат, подождите немного' });
+    }
+    const u = loadUsersReadOnly()._byId.get(user.id) || user;
+    const sup = supporterPublicInfo(u);
+    if (!sup.plusActive) {
+      return jsonRes(res, 403, { error: 'Создавать комнаты можно с AniPulse Plus, а подключаться по коду друга — бесплатно' });
+    }
+    const b = await readBody(req, 4096);
+    if (req._bodyTooLarge) return jsonRes(res, 413, { error: 'payload too large' });
+    const animeId = Number(b && b.animeId);
+    if (!Number.isFinite(animeId) || animeId <= 0 || BLOCKED_ANIME_IDS.has(Math.floor(animeId))) {
+      return jsonRes(res, 400, { error: 'Некорректный тайтл для комнаты' });
+    }
+    const room = watchPartyHub.createRoom({
+      hostUserId: u.id,
+      hostNick: u.nick,
+      hostPlus: sup.plusActive,
+      hostPatron: sup.patronActive,
+      animeId,
+      animeTitle: b && b.animeTitle,
+      episode: b && b.episode,
+      dub: b && b.dub,
+      positionSec: b && b.positionSec,
+      playing: Boolean(b && b.playing),
+    });
+    if (!room) return jsonRes(res, 503, { error: 'Не удалось создать комнату' });
+    return jsonRes(res, 200, {
+      ok: true,
+      room,
+      shareUrl: `https://anipulsetv.ru/watch/${room.animeId}/${room.episode}?room=${room.code}`,
+    });
+  }
+
+  if (parts.length === 0) return jsonRes(res, 405, { error: 'method' });
+  const code = parts[0];
+  const action = parts[1] || '';
+
+  // GET /alapi/rooms/<CODE> — получить состояние комнаты (бесплатно для всех, включая гостей)
+  if (!action && req.method === 'GET') {
+    if (tooMany(proxyIpHits, 'room-get:' + ip, 240, 60_000)) {
+      return jsonRes(res, 429, { error: 'rate limit' });
+    }
+    const snap = watchPartyHub.getRoomSnapshot(code);
+    if (!snap) return jsonRes(res, 404, { error: 'Комната не найдена или уже закрыта' });
+    return jsonRes(res, 200, { ok: true, room: snap });
+  }
+
+  // GET /alapi/rooms/<CODE>/stream — SSE-поток синхронизации (бесплатно для всех)
+  if (action === 'stream' && req.method === 'GET') {
+    const user = authUser(req);
+    const fullUser = user ? (loadUsersReadOnly()._byId.get(user.id) || user) : null;
+    const sup = fullUser ? supporterPublicInfo(fullUser) : null;
+    const guestName = String(parsedUrl.searchParams.get('guest') || '').trim();
+    const attached = watchPartyHub.attachSse(code, req, res, {
+      ip,
+      userId: fullUser ? fullUser.id : null,
+      nick: fullUser ? fullUser.nick : (guestName || 'Гость'),
+      plusActive: Boolean(sup && sup.plusActive),
+      patronActive: Boolean(sup && sup.patronActive),
+    });
+    if (attached.error) return jsonRes(res, attached.status || 404, { error: attached.error });
+    return;
+  }
+
+  // POST /alapi/rooms/<CODE>/sync — обновить таймкод/паузу/серию (только хост)
+  if (action === 'sync' && req.method === 'POST') {
+    const user = authUser(req);
+    if (!user) return jsonRes(res, 401, { error: 'auth' });
+    if (tooMany(userActionHits, 'room-sync:' + user.id, 180, 60_000)) {
+      return jsonRes(res, 429, { error: 'rate limit' });
+    }
+    const b = await readBody(req, 4096);
+    if (req._bodyTooLarge) return jsonRes(res, 413, { error: 'payload too large' });
+    const out = watchPartyHub.syncRoom(code, user.id, b || {});
+    if (out.error) return jsonRes(res, out.status || 400, { error: out.error });
+    return jsonRes(res, 200, out);
+  }
+
+  // POST /alapi/rooms/<CODE>/chat — сообщение в мини-чат комнаты (бесплатно для всех участников)
+  if (action === 'chat' && req.method === 'POST') {
+    const user = authUser(req);
+    const fullUser = user ? (loadUsersReadOnly()._byId.get(user.id) || user) : null;
+    if (fullUser && isBanned(fullUser)) return jsonRes(res, 403, { error: banMessage(fullUser) });
+    const rateKey = fullUser ? `room-chat:u:${fullUser.id}` : `room-chat:ip:${ip}`;
+    if (tooMany(userActionHits, rateKey, 20, 60_000)) {
+      return jsonRes(res, 429, { error: 'Не пишите так часто, подождите пару секунд' });
+    }
+    const b = await readBody(req, 4096);
+    if (req._bodyTooLarge) return jsonRes(res, 413, { error: 'payload too large' });
+    const sup = fullUser ? supporterPublicInfo(fullUser) : null;
+    const out = watchPartyHub.addChatMessage(code, {
+      userId: fullUser ? fullUser.id : null,
+      nick: fullUser ? fullUser.nick : String(b && b.nick || 'Гость'),
+      plusActive: Boolean(sup && sup.plusActive),
+      patronActive: Boolean(sup && sup.patronActive),
+      text: b && b.text,
+    });
+    if (out.error) return jsonRes(res, out.status || 400, { error: out.error });
+    return jsonRes(res, 200, out);
+  }
+
+  // POST /alapi/rooms/<CODE>/close — закрыть комнату (только хост)
+  if (action === 'close' && req.method === 'POST') {
+    const user = authUser(req);
+    if (!user) return jsonRes(res, 401, { error: 'auth' });
+    const out = watchPartyHub.closeRoom(code, user.id);
+    if (out.error) return jsonRes(res, out.status || 400, { error: out.error });
+    return jsonRes(res, 200, out);
+  }
+
+  return jsonRes(res, 405, { error: 'method' });
+}
+
+async function handleFamilyProfiles(req, res) {
+  const user = authUser(req);
+  if (!user) return jsonRes(res, 401, { error: 'auth' });
+  if (req.method === 'GET') {
+    const u = loadUsersReadOnly()._byId.get(user.id) || user;
+    const sup = supporterPublicInfo(u);
+    return jsonRes(res, 200, { ok: true, ...listUserProfiles(u, sup.plusActive) });
+  }
+  if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
+  if (isBanned(user)) return jsonRes(res, 403, { error: banMessage(user) });
+  if (tooMany(userActionHits, 'profiles:' + user.id, 30, 10 * 60 * 1000)) {
+    return jsonRes(res, 429, { error: 'Слишком много запросов' });
+  }
+  const b = await readBody(req, 4096);
+  if (req._bodyTooLarge) return jsonRes(res, 413, { error: 'payload too large' });
+  const result = await withUsersLock(() => {
+    const db = loadUsers();
+    const u = db.users.find(x => x.id === user.id);
+    if (!u) return { status: 404, error: 'user' };
+    const sup = supporterPublicInfo(u);
+    const mut = applyProfileMutation(u, b || {}, sup.plusActive);
+    if (mut.status === 200) saveUsers(db);
+    return mut;
+  });
+  if (result.status === 200 && result.deletedId) {
+    const all = loadJson(SYNC_FILE, { users: {} });
+    const delKey = `${user.id}::${result.deletedId}`;
+    if (all.users && all.users[delKey]) {
+      delete all.users[delKey];
+      saveJson(SYNC_FILE, all);
+      flushSyncStore();
+    }
+  }
+  return jsonRes(res, result.status, result);
+}
+
+async function handleProfileAnalytics(req, res) {
+  const user = authUser(req);
+  if (!user) return jsonRes(res, 401, { error: 'auth' });
+  if (req.method !== 'GET') return jsonRes(res, 405, { error: 'method' });
+  const parsedUrl = new URL(req.url, 'http://local');
+  const fullUser = loadUsersReadOnly()._byId.get(user.id) || user;
+  const sup = supporterPublicInfo(fullUser);
+  const { profileId, slotKey } = resolveSyncSlotKey(fullUser, parsedUrl.searchParams.get('profileId'));
+  const syncDb = loadJson(SYNC_FILE, { users: {} });
+  const entry = (syncDb.users && syncDb.users[slotKey]) || { progress: {}, favorites: {} };
+  const stats = calculateUserStats(user.id, entry, { period: 'all' });
+  const analytics = buildUserAnalytics(fullUser, entry, {
+    plusActive: sup.plusActive,
+    streakDays: stats.streakDays,
+    level: stats.level,
+  });
+  return jsonRes(res, 200, { ok: true, profileId, supporter: sup, ...analytics });
+}
+
+async function handleProfileExport(req, res) {
+  const user = authUser(req);
+  if (!user) return jsonRes(res, 401, { error: 'auth' });
+  if (req.method !== 'GET') return jsonRes(res, 405, { error: 'method' });
+  if (tooMany(userActionHits, 'export:' + user.id, 15, 10 * 60 * 1000)) {
+    return jsonRes(res, 429, { error: 'Слишком много экспортов, подождите пару минут' });
+  }
+  const parsedUrl = new URL(req.url, 'http://local');
+  const fullUser = loadUsersReadOnly()._byId.get(user.id) || user;
+  const { profileId, slotKey } = resolveSyncSlotKey(fullUser, parsedUrl.searchParams.get('profileId'));
+  const syncDb = loadJson(SYNC_FILE, { users: {} });
+  const entry = (syncDb.users && syncDb.users[slotKey]) || { progress: {}, favorites: {}, moments: [] };
+  const favorites = Object.values(entry.favorites || {}).filter(f => f && !f.deleted && f.status !== 'none');
+  const progress = Object.values(entry.progress || {}).filter(p => p && !p.deleted).map(p => ({
+    animeId: p.animeId,
+    episode: p.episode,
+    title: p.title,
+    dubId: p.dubId,
+    watched: Boolean(p.watched),
+    positionMs: p.positionMs,
+    durationMs: p.durationMs,
+    updatedAt: p.updatedAt,
+  }));
+  return jsonRes(res, 200, {
+    ok: true,
+    exportedAt: new Date().toISOString(),
+    nick: fullUser.nick,
+    profileId,
+    favorites,
+    progress,
+    customLists: publicCustomLists(fullUser),
+    moments: Array.isArray(entry.moments) ? entry.moments : [],
+  });
+}
+
+async function handleCustomLists(req, res) {
+  const parsedUrl = new URL(req.url, 'http://local');
+  if (parsedUrl.pathname === '/alapi/lists/public' && req.method === 'GET') {
+    const nick = String(parsedUrl.searchParams.get('nick') || '').trim().toLowerCase();
+    const slug = String(parsedUrl.searchParams.get('slug') || '').trim().toLowerCase();
+    if (!nick) return jsonRes(res, 400, { error: 'Укажите ник' });
+    const target = loadUsersReadOnly()._byNick.get(nick);
+    if (!target || isBanned(target)) return jsonRes(res, 404, { error: 'Пользователь не найден' });
+    const pub = publicCustomLists(target).filter(l => l.isPublic);
+    if (slug) {
+      const found = pub.find(l => l.slug.toLowerCase() === slug || l.id.toLowerCase() === slug);
+      if (!found) return jsonRes(res, 404, { error: 'Подборка не найдена или скрыта' });
+      return jsonRes(res, 200, {
+        ok: true,
+        owner: { nick: target.nick, supporter: supporterCompactInfo(target) },
+        list: found,
+      });
+    }
+    return jsonRes(res, 200, {
+      ok: true,
+      owner: { nick: target.nick, supporter: supporterCompactInfo(target) },
+      lists: pub,
+    });
+  }
+
+  const user = authUser(req);
+  if (!user) return jsonRes(res, 401, { error: 'auth' });
+  if (req.method === 'GET') {
+    const u = loadUsersReadOnly()._byId.get(user.id) || user;
+    const sup = supporterPublicInfo(u);
+    return jsonRes(res, 200, { ok: true, plusActive: sup.plusActive, lists: publicCustomLists(u) });
+  }
+  if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
+  if (isBanned(user)) return jsonRes(res, 403, { error: banMessage(user) });
+  if (tooMany(userActionHits, 'lists:' + user.id, 60, 10 * 60 * 1000)) {
+    return jsonRes(res, 429, { error: 'Слишком много изменений, подождите немного' });
+  }
+  const b = await readBody(req, 16_384);
+  if (req._bodyTooLarge) return jsonRes(res, 413, { error: 'payload too large' });
+  const result = await withUsersLock(() => {
+    const db = loadUsers();
+    const u = db.users.find(x => x.id === user.id);
+    if (!u) return { status: 404, error: 'user' };
+    const sup = supporterPublicInfo(u);
+    const mut = applyCustomListMutation(u, b || {}, sup.plusActive);
+    if (mut.status === 200) saveUsers(db);
+    return mut;
+  });
+  return jsonRes(res, result.status, result);
+}
+
+async function handleFeatureVotes(req, res) {
+  const user = authUser(req);
+  const fullUser = user ? (loadUsersReadOnly()._byId.get(user.id) || user) : null;
+  const sup = fullUser ? supporterPublicInfo(fullUser) : null;
+  if (req.method === 'GET') {
+    const store = loadJson(FEATURE_VOTES_FILE, { byUser: {} });
+    return jsonRes(res, 200, {
+      ok: true,
+      ...buildVotesView(store, fullUser ? fullUser.id : null, Boolean(sup && sup.plusActive)),
+    });
+  }
+  if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
+  if (!fullUser) return jsonRes(res, 401, { error: 'Войдите, чтобы голосовать за новые функции' });
+  if (isBanned(fullUser)) return jsonRes(res, 403, { error: banMessage(fullUser) });
+  if (tooMany(userActionHits, 'votes:' + fullUser.id, 30, 10 * 60 * 1000)) {
+    return jsonRes(res, 429, { error: 'Слишком частые нажатия, подождите немного' });
+  }
+  const b = await readBody(req, 2048);
+  if (req._bodyTooLarge) return jsonRes(res, 413, { error: 'payload too large' });
+  const store = loadJson(FEATURE_VOTES_FILE, { byUser: {} });
+  const out = toggleFeatureVote(store, fullUser.id, b && b.featureId, Boolean(sup && sup.plusActive));
+  if (out.status === 200) saveJson(FEATURE_VOTES_FILE, store);
+  return jsonRes(res, out.status, out);
+}
+
 // Любой не пойманный throw в async-хендлере раньше становился unhandledRejection
 // и валил весь процесс (полный даунтайм до рестарта systemd). Теперь: 500 клиенту,
 // лог в journal, сервер живёт дальше.
@@ -5739,7 +6057,7 @@ async function route(req, res) {
   }
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
   const reqPath = String(req.url || '').split('?', 1)[0];
-  if (/^\/alapi\/(?:auth\/|profile(?:$|\/)|sync(?:$|\/)|stats\/|admin\/|reports(?:$|\/)|blocks(?:$|\/))/.test(reqPath)) {
+  if (/^\/alapi\/(?:auth\/|profile(?:$|\/)|profiles(?:$|\/)|lists(?:$|\/)|votes(?:$|\/)|rooms(?:$|\/)|sync(?:$|\/)|stats\/|admin\/|reports(?:$|\/)|blocks(?:$|\/))/.test(reqPath)) {
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   }
   if (['POST', 'PUT', 'DELETE', 'PATCH'].includes(req.method) && extractAuthToken(req).viaCookie) {
@@ -5822,6 +6140,12 @@ async function route(req, res) {
   if (req.url.startsWith('/alapi/admin/')) return handleAdmin(req, res);
   if (req.url.startsWith('/alapi/blocks') || req.url.startsWith('/alapi/reports')) return handleModeration(req, res);
   if (req.url.startsWith('/alapi/user')) return handleUserCard(req, res);
+  if (req.url.startsWith('/alapi/rooms')) return handleWatchRooms(req, res);
+  if (req.url.startsWith('/alapi/profiles')) return handleFamilyProfiles(req, res);
+  if (req.url.startsWith('/alapi/lists')) return handleCustomLists(req, res);
+  if (req.url.startsWith('/alapi/votes')) return handleFeatureVotes(req, res);
+  if (req.url.startsWith('/alapi/profile/analytics')) return handleProfileAnalytics(req, res);
+  if (req.url.startsWith('/alapi/profile/export')) return handleProfileExport(req, res);
   if (req.url.startsWith('/alapi/profile/supporter')) return handleProfileSupporter(req, res);
   if (req.url.startsWith('/alapi/profile')) return handleProfileUpdate(req, res);
   if (req.url.startsWith('/alapi/friends') || req.url.startsWith('/alapi/dm') || req.url.startsWith('/alapi/chat')) {

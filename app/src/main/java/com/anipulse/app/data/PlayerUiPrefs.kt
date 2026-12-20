@@ -12,6 +12,7 @@ object PlayerUiPrefs {
     private const val KEY_AUTO_SKIP_ENDING = "auto_skip_ending"
     private const val KEY_ACCENT_THEME = "plus_accent_theme"
     private const val KEY_VIDEO_GRADE = "plus_video_grade"
+    private const val KEY_ACTIVE_PROFILE = "active_family_profile"
     private const val KEY_END_DONATE_DISMISSED_UNTIL = "end_donate_dismissed_until"
     private const val KEY_MILESTONE_DISMISSED_UNTIL = "milestone_donate_dismissed_until"
     private const val KEY_WATCHED_EP_KEYS = "milestone_watched_ep_keys"
@@ -22,6 +23,21 @@ object PlayerUiPrefs {
 
     val accentThemeFlow = kotlinx.coroutines.flow.MutableStateFlow("default")
     val previewAccentFlow = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    val activeProfileIdFlow = kotlinx.coroutines.flow.MutableStateFlow("main")
+
+    fun getActiveProfileId(context: Context): String {
+        val raw = prefs(context).getString(KEY_ACTIVE_PROFILE, "main").orEmpty().trim()
+        val safe = if (raw == "main" || Regex("^p_[a-z0-9]{4,16}$").matches(raw)) raw else "main"
+        if (activeProfileIdFlow.value != safe) activeProfileIdFlow.value = safe
+        return safe
+    }
+
+    fun setActiveProfileId(context: Context, profileId: String) {
+        val raw = profileId.trim()
+        val safe = if (raw == "main" || Regex("^p_[a-z0-9]{4,16}$").matches(raw)) raw else "main"
+        prefs(context).edit().putString(KEY_ACTIVE_PROFILE, safe).apply()
+        activeProfileIdFlow.value = safe
+    }
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -173,8 +189,10 @@ object PlayerUiPrefs {
         editor.remove(KEY_MILESTONE_DISMISSED_UNTIL)
         editor.remove(KEY_ACCENT_THEME)
         editor.remove(KEY_VIDEO_GRADE)
+        editor.remove(KEY_ACTIVE_PROFILE)
         accentThemeFlow.value = "default"
         previewAccentFlow.value = null
+        activeProfileIdFlow.value = "main"
         sp.all.keys
             .filter { it.startsWith("seen_achievements_") }
             .forEach { editor.remove(it) }

@@ -55,6 +55,7 @@ data class TitleState(
     val commentSending: Boolean = false,
     val myNick: String? = null,
     val isAdmin: Boolean = false,
+    val isPlusActive: Boolean = false,
     val episodeNotifyEnabled: Boolean = false,
     // Связанные тайтлы (sequel/prequel/side_story/…) — порядок просмотра.
     val related: List<ShikiRelatedNode> = emptyList(),
@@ -145,6 +146,14 @@ class TitleViewModel @Inject constructor(
             }
             runCatching { gateway.comments(animeId.toString(), bearer()) }.onSuccess { list ->
                 _state.update { it.copy(comments = list) }
+            }
+            val b = bearer()
+            if (b != null) {
+                runCatching { gateway.me(b) }.onSuccess { me ->
+                    _state.update { it.copy(isPlusActive = me.supporter?.plusActive == true) }
+                }
+            } else {
+                _state.update { it.copy(isPlusActive = false) }
             }
         }
     }
@@ -457,6 +466,17 @@ class TitleViewModel @Inject constructor(
         return (resumeTarget().first..episodeCount()).asSequence()
             .filter { state.progress[it]?.watched != true && it !in state.downloadedEpisodes && !state.isDownloadActive(it) }
             .take(5)
+            .toList()
+    }
+
+    /** Все ещё не скачанные серии сезона (пакет до 24 серий за 1 клик для AniPulse Plus). */
+    fun seasonDownloadEpisodes(maxBatch: Int = 24): List<Int> {
+        val state = _state.value
+        val total = episodeCount()
+        if (total <= 0) return emptyList()
+        return (1..total).asSequence()
+            .filter { it !in state.downloadedEpisodes && !state.isDownloadActive(it) }
+            .take(maxBatch)
             .toList()
     }
 

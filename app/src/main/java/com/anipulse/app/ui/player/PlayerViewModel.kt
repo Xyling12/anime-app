@@ -52,6 +52,10 @@ data class PlayerUiState(
     val nick: String? = null,
     val supporter: com.anipulse.app.data.SupporterInfoDto? = null,
     val commentSending: Boolean = false,
+    // «Смотреть вместе» (Watch Party)
+    val watchRoom: com.anipulse.app.data.WatchRoomDto? = null,
+    val watchRoomBusy: Boolean = false,
+    val watchRoomError: String? = null,
 )
 
 @HiltViewModel
@@ -77,6 +81,8 @@ class PlayerViewModel @Inject constructor(
     private var loadStreamJob: Job? = null
     private var loadSkipTimesJob: Job? = null
     private var loadCommentsJob: Job? = null
+    private var watchRoomPollJob: Job? = null
+    private var lastRoomSyncMs: Long = 0L
     private var loadGeneration: Long = 0L
     private var skipFetchedKey: String? = null
     private var lastFetchedDurationSec: Int = 0
@@ -614,4 +620,155 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun hasPrev(): Boolean = _state.value.episode > 1
+
+    // ===== «Смотреть вместе» (Watch Party) =====
+
+    fun isWatchRoomHost(): Boolean {
+        val room = _state.value.watchRoom ?: return false
+        val uid = _state.value.userId
+        return uid > 0L && room.hostUserId == uid.toString()
+    }
+
+    fun createWatchRoom(positionSec: Double, playing: Boolean) {
+        val token = settings.authToken ?: run {
+            _state.update { it.copy(watchRoomError = "Войдите в аккаунт, чтобы создать комнату") }
+            return
+        }
+        val s = _state.value
+        _state.update { it.copy(watchRoomBusy = true, watchRoomError = null) }
+        viewModelScope.launch {
+            runCatching {
+                gateway.createWatchRoom(
+                    "Bearer $token",
+                    com.anipulse.app.data.CreateRoomRequest(
+                        animeId = animeId,
+                        animeTitle = s.title,
+                        episode = s.episode,
+                        dub = s.selectedDub?.title.orEmpty(),
+                        positionSec = positionSec.coerceAtLeast(0.0),
+                        playing = playing,
+                    ),
+                )
+            }.onSuccess { res ->
+                if (res.ok && res.room != null) {
+                    _state.update { it.copy(watchRoom = res.room, watchRoomBusy = false, watchRoomError = null) }
+                    startWatchRoomPolling(res.room.code)
+                } else {
+                    _state.update { it.copy(watchRoomBusy = false, watchRoomError = res.error ?: "Не удалось создать комнату") }
+                }
+            }.onFailure { e ->
+                _state.update { it.copy(watchRoomBusy = false, watchRoomError = e.message ?: "Ошибка создания комнаты") }
+            }
+        }
+    }
+
+    fun joinWatchRoom(rawCode: String) {
+        val code = rawCode.trim().uppercase()
+        if (code.length != 6) {
+            _state.update { it.copy(watchRoomError = "Введите 6-значный код комнаты") }
+            return
+        }
+        _state.update { it.copy(watchRoomBusy = true, watchRoomError = null) }
+        viewModelScope.launch {
+            runCatching { gateway.getWatchRoom(code) }.onSuccess { res ->
+                if (res.ok && res.room != null) {
+                    _state.update { it.copy(watchRoom = res.room, watchRoomBusy = false, watchRoomError = null) }
+                    startWatchRoomPolling(res.room.code)
+                } else {
+                    _state.update { it.copy(watchRoomBusy = false, watchRoomError = res.error ?: "Комната не найдена") }
+                }
+            }.onFailure {
+                _state.update { it.copy(watchRoomBusy = false, watchRoomError = "Комната не найдена или закрыта") }
+            }
+        }
+    }
+
+    fun syncWatchRoomState(positionSec: Double, playing: Boolean, episode: Int = _state.value.episode, force: Boolean = false) {
+        val room = _state.value.watchRoom ?: return
+        if (!isWatchRoomHost()) return
+        val token = settings.authToken ?: return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastRoomSyncMs < 500L) return
+        lastRoomSyncMs = now
+        val s = _state.value
+        viewModelScope.launch {
+            runCatching {
+                gateway.syncWatchRoom(
+                    "Bearer $token",
+                    room.code,
+                    com.anipulse.app.data.RoomSyncRequest(
+                        animeId = animeId,
+                        animeTitle = s.title,
+                        episode = episode,
+                        dub = s.selectedDub?.title.orEmpty(),
+                        positionSec = positionSec.coerceAtLeast(0.0),
+                        playing = playing,
+                    ),
+                )
+            }.onSuccess { res ->
+                if (res.ok && res.room != null) {
+                    _state.update { it.copy(watchRoom = res.room) }
+                }
+            }
+        }
+    }
+
+    fun sendWatchRoomChat(text: String) {
+        val room = _state.value.watchRoom ?: return
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val bearer = settings.authToken?.let { "Bearer $it" }
+        val nick = _state.value.nick ?: "Зритель"
+        viewModelScope.launch {
+            runCatching {
+                gateway.sendWatchRoomChat(
+                    bearer,
+                    room.code,
+                    com.anipulse.app.data.RoomChatRequest(text = clean, nick = nick),
+                )
+            }.onSuccess { res ->
+                if (res.ok && res.message != null) {
+                    _state.update { st ->
+                        val cur = st.watchRoom ?: return@update st
+                        if (cur.messages.any { it.id == res.message.id }) st
+                        else st.copy(watchRoom = cur.copy(messages = (cur.messages + res.message).takeLast(60)))
+                    }
+                }
+            }
+        }
+    }
+
+    fun leaveOrCloseWatchRoom() {
+        val room = _state.value.watchRoom
+        val wasHost = isWatchRoomHost()
+        watchRoomPollJob?.cancel()
+        watchRoomPollJob = null
+        _state.update { it.copy(watchRoom = null, watchRoomError = null) }
+        if (room != null && wasHost) {
+            val token = settings.authToken ?: return
+            viewModelScope.launch {
+                runCatching { gateway.closeWatchRoom("Bearer $token", room.code) }
+            }
+        }
+    }
+
+    private fun startWatchRoomPolling(code: String) {
+        watchRoomPollJob?.cancel()
+        watchRoomPollJob = viewModelScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(2500L)
+                val res = runCatching { gateway.getWatchRoom(code) }.getOrNull()
+                if (res == null || !res.ok || res.room == null) {
+                    _state.update { it.copy(watchRoom = null, watchRoomError = "Комната закрыта") }
+                    break
+                }
+                _state.update { it.copy(watchRoom = res.room) }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        watchRoomPollJob?.cancel()
+        super.onCleared()
+    }
 }
