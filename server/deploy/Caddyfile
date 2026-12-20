@@ -198,6 +198,11 @@ anipulsetv.ru {
 		reverse_proxy 127.0.0.1:8091 {
 			header_up -X-Anipulse-Edge-Secret
 			header_up -X-Anipulse-Client-IP
+			# Next.js ISR/SSG отдаёт s-maxage=... (до года) без no-cache — после деплоя
+			# браузер может держать старый HTML со ссылками на удалённые CSS/JS-чанки (404).
+			# Принуждаем браузер перепроверять HTML/RSC по ETag (304/200), не трогая
+			# /_next/static/* (immutable), /sw.js и dynamic SSR (no-store).
+			header_down Cache-Control "(?i).*s-maxage=.*" "no-cache, must-revalidate"
 		}
 	}
 }
