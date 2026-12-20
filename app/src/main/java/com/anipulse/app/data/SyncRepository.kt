@@ -39,6 +39,34 @@ class SyncRepository @Inject constructor(
         apply(gateway.mergeSyncState(bearer, SyncPayload(progress = listOf(value.toSynced()))))
     }
 
+    suspend fun deleteProgress(animeId: Long, episode: Int) = mutex.withLock {
+        val bearer = settings.authToken?.let { "Bearer $it" } ?: return@withLock
+        val tombstone = SyncedProgress(
+            animeId = animeId,
+            episode = episode,
+            updatedAt = System.currentTimeMillis(),
+            deleted = true,
+        )
+        apply(gateway.mergeSyncState(bearer, SyncPayload(progress = listOf(tombstone))))
+    }
+
+    suspend fun deleteAllProgress(items: List<EpisodeProgress>) = mutex.withLock {
+        val bearer = settings.authToken?.let { "Bearer $it" } ?: return@withLock
+        if (items.isEmpty()) return@withLock
+        val now = System.currentTimeMillis()
+        items.chunked(500).forEach { chunk ->
+            val tombstones = chunk.map {
+                SyncedProgress(
+                    animeId = it.animeId,
+                    episode = it.episode,
+                    updatedAt = now,
+                    deleted = true,
+                )
+            }
+            apply(gateway.mergeSyncState(bearer, SyncPayload(progress = tombstones)))
+        }
+    }
+
     suspend fun pushHiddenContinue(animeId: Long, hiddenAt: Long) = mutex.withLock {
         val bearer = settings.authToken?.let { "Bearer $it" } ?: return@withLock
         apply(gateway.mergeSyncState(bearer, SyncPayload(hiddenContinue = mapOf(animeId.toString() to hiddenAt))))

@@ -462,6 +462,7 @@ fun AnimeLibRoot(
                     }
                     com.anipulse.app.ui.library.LibraryScreen(
                         onTitleClick = { id -> navController.navigate("title/$id") },
+                        onResume = { id, episode -> navController.navigate("title/$id?resumeEpisode=$episode") },
                         onPlayDownloaded = { navController.navigate("player") },
                         initialFilter = initialFilter,
                     )

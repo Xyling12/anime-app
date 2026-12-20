@@ -14,6 +14,9 @@ interface ProgressDao {
     @Query("DELETE FROM episode_progress WHERE animeId = :animeId AND episode = :episode")
     suspend fun delete(animeId: Long, episode: Int)
 
+    @Query("DELETE FROM episode_progress")
+    suspend fun deleteAll()
+
     @Query("SELECT * FROM episode_progress WHERE animeId = :animeId AND episode = :episode LIMIT 1")
     suspend fun get(animeId: Long, episode: Int): EpisodeProgress?
 

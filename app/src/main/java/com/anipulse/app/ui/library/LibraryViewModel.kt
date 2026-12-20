@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.anipulse.app.data.AnimeRepository
 import com.anipulse.app.data.SettingsStore
+import com.anipulse.app.data.db.EpisodeProgress
 import com.anipulse.app.data.db.Favorite
 import com.anipulse.app.data.db.FavoriteDao
 import com.anipulse.app.data.db.ProgressDao
@@ -33,6 +34,13 @@ enum class LibrarySort(val label: String) {
     TITLE("По названию"),
 }
 
+enum class HistoryDayGroup(val label: String) {
+    TODAY("Сегодня"),
+    YESTERDAY("Вчера"),
+    WEEK("На этой неделе"),
+    EARLIER("Ранее"),
+}
+
 data class AnimeWatchSummary(
     val watchedCount: Int,
     val maxWatchedEpisode: Int,
@@ -58,6 +66,16 @@ class LibraryViewModel @Inject constructor(
     val downloads: StateFlow<List<DownloadedItem>> = downloadManager.downloadedList
 
     private val allProgress = progressDao.allFlow()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** Хронологическая история просмотра по сериям (как в YouTube), новые сверху. */
+    val watchHistory: StateFlow<List<EpisodeProgress>> = allProgress
+        .map { rows ->
+            rows.sortedWith(
+                compareByDescending<EpisodeProgress> { it.updatedAt }
+                    .thenByDescending { it.episode }
+            )
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val watchSummaries: StateFlow<Map<Long, AnimeWatchSummary>> = allProgress
@@ -149,6 +167,23 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    fun removeHistoryItem(animeId: Long, episode: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            progressDao.delete(animeId, episode)
+            runCatching { syncRepository.deleteProgress(animeId, episode) }
+            runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(context) }
+        }
+    }
+
+    fun clearHistory() {
+        val snapshot = watchHistory.value
+        viewModelScope.launch(Dispatchers.IO) {
+            progressDao.deleteAll()
+            runCatching { syncRepository.deleteAllProgress(snapshot) }
+            runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(context) }
+        }
+    }
+
     fun deleteDownload(item: DownloadedItem) {
         viewModelScope.launch(Dispatchers.IO) {
             downloadManager.deleteDownload(item.animeId, item.episode)
@@ -231,5 +266,86 @@ internal fun filterAndSortFavorites(
                 .thenByDescending { it.addedAt }
         )
         LibrarySort.TITLE -> byQuery.sortedBy { it.title.lowercase() }
+    }
+}
+
+internal fun filterWatchHistory(
+    all: List<EpisodeProgress>,
+    favoritesById: Map<Long, Favorite>,
+    query: String,
+): List<EpisodeProgress> {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) return all
+    return all.filter { item ->
+        val resolvedTitle = item.title.ifBlank { favoritesById[item.animeId]?.title.orEmpty() }
+            .ifBlank { "Аниме #${item.animeId}" }
+        resolvedTitle.contains(trimmed, ignoreCase = true) ||
+            "серия ${item.episode}".contains(trimmed, ignoreCase = true) ||
+            item.episode.toString() == trimmed ||
+            (item.dubId?.contains(trimmed, ignoreCase = true) == true)
+    }
+}
+
+internal fun historyDayGroup(
+    updatedAtMs: Long,
+    nowMs: Long = System.currentTimeMillis(),
+    timeZone: java.util.TimeZone = java.util.TimeZone.getDefault(),
+): HistoryDayGroup {
+    if (updatedAtMs <= 0L) return HistoryDayGroup.EARLIER
+    val cal = java.util.Calendar.getInstance(timeZone).apply {
+        timeInMillis = nowMs
+        set(java.util.Calendar.HOUR_OF_DAY, 0)
+        set(java.util.Calendar.MINUTE, 0)
+        set(java.util.Calendar.SECOND, 0)
+        set(java.util.Calendar.MILLISECOND, 0)
+    }
+    val startOfToday = cal.timeInMillis
+    val startOfYesterday = startOfToday - 24L * 3600_000L
+    val startOfWeek = startOfToday - 6L * 24L * 3600_000L
+    return when {
+        updatedAtMs >= startOfToday -> HistoryDayGroup.TODAY
+        updatedAtMs >= startOfYesterday -> HistoryDayGroup.YESTERDAY
+        updatedAtMs >= startOfWeek -> HistoryDayGroup.WEEK
+        else -> HistoryDayGroup.EARLIER
+    }
+}
+
+internal fun formatDurationMs(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    val s = totalSec % 60L
+    return if (h > 0L) {
+        String.format(java.util.Locale.US, "%d:%02d:%02d", h, m, s)
+    } else {
+        String.format(java.util.Locale.US, "%d:%02d", m, s)
+    }
+}
+
+internal fun formatHistoryTime(
+    updatedAtMs: Long,
+    nowMs: Long = System.currentTimeMillis(),
+    timeZone: java.util.TimeZone = java.util.TimeZone.getDefault(),
+): String {
+    if (updatedAtMs <= 0L) return ""
+    val ruLocale = java.util.Locale("ru", "RU")
+    val hhmm = java.text.SimpleDateFormat("HH:mm", ruLocale).apply { this.timeZone = timeZone }
+        .format(java.util.Date(updatedAtMs))
+    return when (historyDayGroup(updatedAtMs, nowMs, timeZone)) {
+        HistoryDayGroup.TODAY -> hhmm
+        HistoryDayGroup.YESTERDAY -> "вчера, $hhmm"
+        HistoryDayGroup.WEEK, HistoryDayGroup.EARLIER -> {
+            val nowCal = java.util.Calendar.getInstance(timeZone).apply { timeInMillis = nowMs }
+            val itemCal = java.util.Calendar.getInstance(timeZone).apply { timeInMillis = updatedAtMs }
+            val pattern = if (nowCal.get(java.util.Calendar.YEAR) == itemCal.get(java.util.Calendar.YEAR)) {
+                "d MMM"
+            } else {
+                "d MMM yyyy"
+            }
+            val datePart = java.text.SimpleDateFormat(pattern, ruLocale).apply { this.timeZone = timeZone }
+                .format(java.util.Date(updatedAtMs))
+                .trimEnd('.')
+            "$datePart, $hhmm"
+        }
     }
 }
