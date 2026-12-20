@@ -545,6 +545,9 @@ function buildDonateSummary(
     if (isBanned && isBanned(u)) continue;
     const info = supporterPublicInfo(u, nowMs);
     if (!info.active) continue;
+    // Бесплатный 3-дневный авто-триал даёт все функции Plus, но не выводит на доску платных меценатов Главной.
+    const isPaidSupporter = info.patronActive || (Number(u.plusMonthsStreak) > 0) || (Number(u.supporterUntil) > nowMs);
+    if (!isPaidSupporter) continue;
     monthlyUnique.add(`u:${u.id}`);
     if (info.hideName) continue;
     // На доске почёта на Главной показываем Хранителей и активных подписчиков Plus (Старшие Хранители сверху).
