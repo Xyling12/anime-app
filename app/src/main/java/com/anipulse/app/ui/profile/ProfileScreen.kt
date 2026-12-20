@@ -490,6 +490,7 @@ private fun ProfileRedesign(
         Modifier.fillMaxHeight().widthIn(max = adaptive.readableMaxWidth).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        ProfileBannerHeader(supporter = state.supporter, nick = state.nick)
         Row(verticalAlignment = Alignment.CenterVertically) {
             val activeProfileFrame = state.supporter?.takeIf { it.active }?.frame?.takeIf { it.isNotBlank() && it != "none" }
             Box(
@@ -735,8 +736,32 @@ private fun ProfileRedesign(
             onConsumeOpenRequest = onConsumeRequestedSupportSettings,
             saveBusy = state.supporterSaveBusy,
             saveMessage = state.supporterSaveMessage,
-            onUpdateSupporter = viewModel::updateSupporterSettings,
+            onUpdateSupporter = { f, h -> viewModel.updateSupporterSettings(frame = f, hideName = h) },
         )
+
+        if (state.nick != null) {
+            TelegramLinkProfileCard(
+                supporter = state.supporter,
+                deepLink = state.tgDeepLink,
+                busy = state.tgLinkBusy,
+                message = state.tgLinkMessage,
+                onRequestLink = { viewModel.requestTelegramLink(openImmediately = !isTv) },
+                onUnlink = viewModel::unlinkTelegram,
+                onSavePush = { en, dub ->
+                    viewModel.updateSupporterSettings(tgPushEnabled = en, tgDubFilter = dub)
+                },
+            )
+            ShikimoriImportProfileCard(
+                isPlus = state.supporter?.plusActive == true,
+                busy = state.shikiImportBusy,
+                message = state.shikiImportMessage,
+                onImport = viewModel::importFromShikimori,
+            )
+            SavedMomentsProfileCard(
+                moments = state.moments,
+                onDelete = viewModel::deleteMoment,
+            )
+        }
 
         // Блок сообщества Telegram
         Surface(
@@ -841,6 +866,10 @@ private fun ProfileRedesign(
         ThemeSelectorCard(
             isDarkTheme = isDarkTheme,
             onThemeToggle = onThemeToggle,
+            supporter = state.supporter,
+            isSignedIn = state.nick != null,
+            onSelectAccent = { accent -> viewModel.updateSupporterSettings(accentTheme = accent) },
+            onSelectBanner = { preset -> viewModel.updateSupporterSettings(bannerPreset = preset) },
         )
 
         ReferenceGroup {
@@ -1298,6 +1327,10 @@ private fun SecureDialogWindow() {
 private fun ThemeSelectorCard(
     isDarkTheme: Boolean,
     onThemeToggle: () -> Unit,
+    supporter: com.anipulse.app.data.SupporterInfoDto? = null,
+    isSignedIn: Boolean = false,
+    onSelectAccent: (String) -> Unit = {},
+    onSelectBanner: (String) -> Unit = {},
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -1401,6 +1434,15 @@ private fun ThemeSelectorCard(
                     }
                 }
             }
+            AccentPaletteSection(
+                isPlus = supporter?.plusActive == true,
+                isSignedIn = isSignedIn,
+                onSelectAccent = onSelectAccent,
+            )
+            BannerPresetSection(
+                supporter = supporter,
+                onSelectBanner = onSelectBanner,
+            )
         }
     }
 }

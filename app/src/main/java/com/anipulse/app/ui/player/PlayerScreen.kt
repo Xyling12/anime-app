@@ -598,6 +598,18 @@ private fun NativePlayer(
     var anime4kEnabled by remember {
         mutableStateOf(com.anipulse.app.data.PlayerUiPrefs.isAnime4kEnabled(context))
     }
+    var videoGrade by remember {
+        mutableStateOf(com.anipulse.app.data.PlayerUiPrefs.getVideoGrade(context))
+    }
+    var videoGradePreviewing by remember { mutableStateOf(false) }
+    LaunchedEffect(videoGradePreviewing) {
+        if (videoGradePreviewing) {
+            kotlinx.coroutines.delay(10_000L)
+            videoGrade = "none"
+            videoGradePreviewing = false
+        }
+    }
+    val effectiveVideoGrade = if (state.supporter?.plusActive == true || videoGradePreviewing) videoGrade else "none"
     var videoSize by remember { mutableStateOf(1280 to 720) }
     DisposableEffect(lifecycleOwner, a4kViewRef) {
         val view = a4kViewRef ?: return@DisposableEffect onDispose {}
@@ -1313,6 +1325,13 @@ private fun NativePlayer(
                         )
                     },
             )
+        }
+
+        // Ночной тёплый / кино-фильтр поверх кадра (AniPulse Plus — работает с PlayerView и Anime4K)
+        when (effectiveVideoGrade) {
+            "night" -> Box(Modifier.fillMaxSize().background(Color(0x2EFF9E44)))
+            "cinema" -> Box(Modifier.fillMaxSize().background(Color(0x18000018)))
+            "vivid" -> Box(Modifier.fillMaxSize().background(Color(0x0DFFFFFF)))
         }
 
         if (buffering) CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
@@ -2069,6 +2088,57 @@ private fun NativePlayer(
                     anime4kEnabled = it
                     com.anipulse.app.data.PlayerUiPrefs.setAnime4kEnabled(context, it)
                 })
+                Text("Цветокор видео (PULSE+)", color = Color.White, fontWeight = FontWeight.Medium)
+                FlowRow(
+                    modifier = Modifier.width(260.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    listOf(
+                        "none" to "Обычный",
+                        "night" to "Ночной тёплый",
+                        "cinema" to "Кино",
+                        "vivid" to "Мягкий свет",
+                    ).forEach { (id, lbl) ->
+                        FilterChip(
+                            selected = effectiveVideoGrade == id,
+                            onClick = {
+                                val isPlus = state.supporter?.plusActive == true
+                                if (isPlus || id == "none") {
+                                    videoGradePreviewing = false
+                                    videoGrade = id
+                                    com.anipulse.app.data.PlayerUiPrefs.setVideoGrade(context, id)
+                                } else {
+                                    videoGrade = id
+                                    videoGradePreviewing = true
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "Примерка «$lbl» (10 с)",
+                                        android.widget.Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            },
+                            modifier = Modifier.playerSettingsFocus(),
+                            label = { Text(lbl) },
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = {
+                        val tSec = (exo.currentPosition / 1000L).toInt().coerceAtLeast(0)
+                        viewModel.saveMoment(tSec) { msg ->
+                            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier.playerSettingsFocus(),
+                ) {
+                    val curSec = (positionMsState.longValue / 1000L).toInt().coerceAtLeast(0)
+                    Text(
+                        text = "Сохранить момент (${curSec / 60}:%02d)".format(curSec % 60),
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
                 Text("Скорость воспроизведения", color = Color.White, fontWeight = FontWeight.Medium)
                 FlowRow(
                     modifier = Modifier.width(260.dp),

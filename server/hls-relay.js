@@ -23,7 +23,11 @@ function loadTgNotifyConfig() {
   try {
     const raw = JSON.parse(fs.readFileSync(TG_NOTIFY_CONFIG_PATH, 'utf8'));
     if (raw && raw.botToken && raw.chatId) {
-      return { botToken: String(raw.botToken).trim(), chatId: String(raw.chatId).trim() };
+      return {
+        botToken: String(raw.botToken).trim(),
+        chatId: String(raw.chatId).trim(),
+        supergroupChatId: String(raw.supergroupChatId || process.env.ANIPULSE_SUPERGROUP_CHAT_ID || '@anipulsetv').trim(),
+      };
     }
   } catch (_) {}
   return null;
@@ -60,17 +64,13 @@ function readJsonBody(req, maxBytes = 16384) {
   });
 }
 
-function sendTelegramMessage({ botToken, chatId }, text) {
+function callTelegramBotApi(botToken, method, bodyObj) {
   return new Promise((resolve, reject) => {
-    const payload = Buffer.from(JSON.stringify({
-      chat_id: chatId,
-      text: String(text || '').slice(0, 4000),
-      disable_web_page_preview: true,
-    }), 'utf8');
+    const payload = Buffer.from(JSON.stringify(bodyObj), 'utf8');
     const tgReq = https.request({
       hostname: 'api.telegram.org',
       port: 443,
-      path: `/bot${botToken}/sendMessage`,
+      path: `/bot${botToken}/${method}`,
       method: 'POST',
       headers: {
         'Content-Type': 'application/json; charset=utf-8',
@@ -93,8 +93,24 @@ function sendTelegramMessage({ botToken, chatId }, text) {
   });
 }
 
+function sendTelegramMessage({ botToken, chatId }, text, targetChatId = null) {
+  return callTelegramBotApi(botToken, 'sendMessage', {
+    chat_id: targetChatId != null ? targetChatId : chatId,
+    text: String(text || '').slice(0, 4000),
+    disable_web_page_preview: true,
+  });
+}
+
+function setTelegramMemberTag({ botToken, supergroupChatId }, telegramId, tag) {
+  return callTelegramBotApi(botToken, 'setChatMemberTag', {
+    chat_id: supergroupChatId || '@anipulsetv',
+    user_id: Number(telegramId),
+    tag: String(tag || '').slice(0, 16),
+  });
+}
+
 const TG_NOTIFY_WINDOW_MS = 60_000;
-const TG_NOTIFY_MAX_PER_MIN = 20;
+const TG_NOTIFY_MAX_PER_MIN = 40;
 const tgNotifyHits = [];
 const MAX_STREAMS_PER_IP = 8;
 const MAX_TOTAL_STREAMS = 60;
@@ -148,13 +164,39 @@ async function handleTgNotify(req, res) {
     res.writeHead(400, TG_JSON_HEADERS);
     return res.end(JSON.stringify({ ok: false, error: 'bad_json' }));
   }
+  const action = String(body && body.action || 'admin').trim().toLowerCase();
+  if (action === 'tag') {
+    const telegramId = Number(body && body.telegramId);
+    if (!Number.isSafeInteger(telegramId) || telegramId <= 0) {
+      res.writeHead(400, TG_JSON_HEADERS);
+      return res.end(JSON.stringify({ ok: false, error: 'bad_telegram_id' }));
+    }
+    const tag = String(body && body.tag || '').trim().slice(0, 16);
+    try {
+      const out = await setTelegramMemberTag(cfg, telegramId, tag);
+      res.writeHead(out.ok ? 200 : 502, TG_JSON_HEADERS);
+      return res.end(JSON.stringify({ ok: out.ok, status: out.status, description: out.description }));
+    } catch (err) {
+      res.writeHead(502, TG_JSON_HEADERS);
+      return res.end(JSON.stringify({ ok: false, error: err && err.code ? err.code : 'tg_failed' }));
+    }
+  }
   const text = String(body && body.text || '').trim();
   if (!text) {
     res.writeHead(400, TG_JSON_HEADERS);
     return res.end(JSON.stringify({ ok: false, error: 'empty_text' }));
   }
+  let targetChatId = null;
+  if (action === 'dm') {
+    const telegramId = Number(body && body.telegramId);
+    if (!Number.isSafeInteger(telegramId) || telegramId <= 0) {
+      res.writeHead(400, TG_JSON_HEADERS);
+      return res.end(JSON.stringify({ ok: false, error: 'bad_telegram_id' }));
+    }
+    targetChatId = telegramId;
+  }
   try {
-    const out = await sendTelegramMessage(cfg, text);
+    const out = await sendTelegramMessage(cfg, text, targetChatId);
     res.writeHead(out.ok ? 200 : 502, TG_JSON_HEADERS);
     return res.end(JSON.stringify({ ok: out.ok, status: out.status, description: out.description }));
   } catch (err) {

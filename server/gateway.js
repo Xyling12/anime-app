@@ -14,9 +14,16 @@ const {
   mergeRecentUpdates,
 } = require('./anilibria-match');
 const {
+  EXPIRY_REMINDER_MS,
+  PLUS_PLANS,
+  normalizePlusPlan,
   normalizeSupporterFrame,
+  normalizeAccentTheme,
+  normalizeBannerPreset,
   supporterDaysForAmount,
   verifyYooMoneyNotification,
+  applyPlusGrant,
+  applyVerifiedPayment,
   applySupporterGrant,
   supporterPublicInfo,
   supporterCompactInfo,
@@ -1683,6 +1690,7 @@ async function handleBugReport(req, res) {
   const osVersion = sanitizeText(b && b.osVersion, 40);
   const appVersion = sanitizeText(b && b.appVersion, 40);
   const user = authUserEarly(req);
+  const isPlusReporter = !!(user && supporterPublicInfo(user).plusActive);
   const record = bugReportStore.buildBugReportRecord({
     text,
     contact,
@@ -1691,6 +1699,7 @@ async function handleBugReport(req, res) {
     appVersion,
     userId: user ? user.id : null,
   });
+  if (isPlusReporter) record.isPlus = true;
   let saved = false;
   try {
     bugReportStore.recordBugReport(BUG_REPORTS_LOG, record);
@@ -1701,7 +1710,7 @@ async function handleBugReport(req, res) {
   if (!to && !saved) return jsonRes(res, 503, { error: 'Отправка отчётов временно недоступна' });
   if (to) {
     const lines = [
-      user ? 'Аккаунт ID: ' + user.id : 'Аккаунт: гость',
+      user ? `Аккаунт ID: ${user.id}${isPlusReporter ? ' [PULSE+]' : ''}` : 'Аккаунт: гость',
       record.appVersion ? 'Версия: ' + record.appVersion : null,
       contact ? 'Контакт для ответа: ' + contact : null,
       device ? 'Устройство: ' + device : null,
@@ -1709,7 +1718,11 @@ async function handleBugReport(req, res) {
       '',
       text,
     ].filter(Boolean);
-    sendMail(to, record.kind === 'crash' ? 'Краш-репорт AniPulse' : 'Баг-репорт AniPulse', lines.join('\n'));
+    const prefix = isPlusReporter ? '[PULSE+] ' : '';
+    sendMail(to, prefix + (record.kind === 'crash' ? 'Краш-репорт AniPulse' : 'Баг-репорт AniPulse'), lines.join('\n'));
+  }
+  if (isPlusReporter && record.kind !== 'crash') {
+    notifyAdminTelegram(`[PULSE+] Репорт от ${user.nick || `id ${user.id}`}:\n${text.slice(0, 600)}`);
   }
   return jsonRes(res, 200, { ok: true, id: record.id });
 }
@@ -2432,10 +2445,16 @@ async function handleSync(req, res) {
       saveUsers(usersDb);
     }
   }
-  if (statsChanged || SYNC_FLUSH_DELAY_MS === 0) {
+  let trialJustGranted = false;
+  if (computed.streakDays >= 7) {
+    trialJustGranted = await maybeGrantStreakTrial(user.id, nowMs);
+  }
+  if (statsChanged || trialJustGranted || SYNC_FLUSH_DELAY_MS === 0) {
     clearLeaderboardCache();
   }
-  return jsonRes(res, 200, syncResponse(entry));
+  const resp = syncResponse(entry);
+  if (trialJustGranted) resp.trialJustGranted = true;
+  return jsonRes(res, 200, resp);
 }
 
 // ===== Статистика просмотров, ранги, достижения и Таблица лидеров =====
@@ -3363,28 +3382,56 @@ async function handleProfileSupporter(req, res) {
   if (!user) return jsonRes(res, 401, { error: 'auth' });
   if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
   if (isBanned(user)) return jsonRes(res, 403, { error: banMessage(user) });
-  if (tooMany(userActionHits, 'supporter:' + user.id, 20, 60 * 1000)) {
+  if (tooMany(userActionHits, 'supporter:' + user.id, 30, 60 * 1000)) {
     return jsonRes(res, 429, { error: 'rate limit' });
   }
   const b = await readBody(req);
-  const db = loadUsers();
-  const u = db.users.find(x => x.id === user.id);
-  if (!u) return jsonRes(res, 404, { error: 'user' });
-  const current = supporterPublicInfo(u);
-  if (b && b.frame !== undefined) {
-    if (!current.active) {
-      return jsonRes(res, 403, { error: 'Рамка аватара доступна поддержавшим проект' });
+  const result = await withUsersLock(() => {
+    const db = loadUsers();
+    const u = db.users.find(x => x.id === user.id);
+    if (!u) return { status: 404, body: { error: 'user' } };
+    const current = supporterPublicInfo(u);
+    if (b && b.frame !== undefined) {
+      if (!current.active) {
+        return { status: 403, body: { error: 'Рамка аватара доступна с AniPulse Plus или статусом «Хранитель»' } };
+      }
+      const frame = normalizeSupporterFrame(b.frame);
+      if (!frame) return { status: 400, body: { error: 'Неизвестная рамка' } };
+      u.supporterFrame = frame;
     }
-    const frame = normalizeSupporterFrame(b.frame);
-    if (!frame) return jsonRes(res, 400, { error: 'Неизвестная рамка' });
-    u.supporterFrame = frame;
-  }
-  if (b && typeof b.hideName === 'boolean') {
-    u.supporterHideName = b.hideName;
-  }
-  saveUsers(db);
-  clearLeaderboardCache();
-  return jsonRes(res, 200, { ok: true, supporter: supporterPublicInfo(u) });
+    if (b && b.accentTheme !== undefined) {
+      const accent = normalizeAccentTheme(b.accentTheme);
+      if (!accent) return { status: 400, body: { error: 'Неизвестная цветовая тема' } };
+      if (accent !== 'default' && !current.plusActive) {
+        return { status: 403, body: { error: 'Цветовые палитры и OLED Black доступны в AniPulse Plus' } };
+      }
+      u.accentTheme = accent;
+    }
+    if (b && b.bannerPreset !== undefined) {
+      const preset = normalizeBannerPreset(b.bannerPreset);
+      if (!preset) return { status: 400, body: { error: 'Неизвестная обложка профиля' } };
+      if (preset !== 'none' && !current.plusActive) {
+        return { status: 403, body: { error: 'Обложка профиля доступна в AniPulse Plus' } };
+      }
+      if (preset === 'custom' && !u.customBanner) {
+        return { status: 400, body: { error: 'Сначала загрузите свою обложку профиля' } };
+      }
+      u.bannerPreset = preset;
+    }
+    if (b && typeof b.hideName === 'boolean') {
+      u.supporterHideName = b.hideName;
+    }
+    if (b && typeof b.tgPushEnabled === 'boolean') {
+      u.telegramPushEnabled = b.tgPushEnabled;
+    }
+    if (b && typeof b.tgDubFilter === 'string') {
+      u.telegramDubFilter = sanitizeText(b.tgDubFilter, 60);
+    }
+    saveUsers(db);
+    clearLeaderboardCache();
+    return { status: 200, body: { ok: true, supporter: supporterPublicInfo(u) } };
+  });
+  return jsonRes(res, result.status, result.body);
 }
 
 async function handleDonateConfig(req, res) {
@@ -3417,9 +3464,12 @@ async function handleDonatePay(req, res) {
   const parsed = new URL(req.url, 'http://local');
   const rawSum = Number(parsed.searchParams.get('sum') || '250');
   const rawType = parsed.searchParams.get('type') || 'AC';
+  const rawPlan = String(parsed.searchParams.get('plan') || '').trim().toLowerCase();
+  const knownPlan = normalizePlusPlan(rawPlan);
+  const isPatronMode = rawPlan === 'don';
   const rawUid = Number(parsed.searchParams.get('uid') || '0');
   const authed = authUser(req);
-  // Защита от подмены получателя статуса «Хранитель» внешней ссылкой ?uid=<чужой_id>:
+  // Защита от подмены получателя внешней ссылкой ?uid=<чужой_id>:
   // если пользователь авторизован, приоритет всегда у его собственного аккаунта.
   const effectiveUid = (authed && Number.isSafeInteger(authed.id) && authed.id > 0)
     ? authed.id
@@ -3427,12 +3477,14 @@ async function handleDonatePay(req, res) {
   const targetUser = effectiveUid > 0 ? loadUsersReadOnly()._byId.get(effectiveUid) : null;
 
   const successOrigin = isTrustedEdgeProxy(req) ? EDGE_RELAY_ORIGIN : 'https://anipulsetv.ru';
+  const successSuffix = knownPlan ? `?paid=1&plan=${knownPlan.id}` : (isPatronMode ? '?paid=1&plan=don' : '?paid=1');
   const params = buildYooMoneyQuickpayParams({
     receiver: YOOMONEY_RECEIVER,
-    amountRub: rawSum,
+    amountRub: knownPlan ? knownPlan.rub : rawSum,
     paymentType: rawType,
     userId: effectiveUid,
-    successUrl: `${successOrigin}/support?paid=1`,
+    plan: knownPlan ? knownPlan.id : (isPatronMode ? 'don' : ''),
+    successUrl: `${successOrigin}/support${successSuffix}`,
   });
 
   const hiddenInputs = Array.from(params.entries())
@@ -3440,7 +3492,9 @@ async function handleDonatePay(req, res) {
     .join('\n    ');
   const sumLabel = escapeHtml(params.get('sum') || '250');
   const recipientLine = targetUser && targetUser.nick
-    ? `<p style="font-size:13px;color:#d6d2e4;margin:0 0 14px">Статус «Хранитель» будет начислен аккаунту <strong>${escapeHtml(targetUser.nick)}</strong>.</p>`
+    ? knownPlan
+      ? `<p style="font-size:13px;color:#d6d2e4;margin:0 0 14px">Подписка <strong>AniPulse Plus (${escapeHtml(knownPlan.label)})</strong> будет активирована на аккаунте <strong>${escapeHtml(targetUser.nick)}</strong>.</p>`
+      : `<p style="font-size:13px;color:#d6d2e4;margin:0 0 14px">Благодарность «Хранитель серверов» будет зачислена аккаунту <strong>${escapeHtml(targetUser.nick)}</strong>.</p>`
     : '';
 
   const html = `<!doctype html>
@@ -3480,15 +3534,15 @@ async function handleDonatePay(req, res) {
   res.end(html);
 }
 
-function notifyAdminTelegram(text) {
-  if (!EDGE_PROXY_SECRET || !EDGE_RELAY_ORIGIN || !text) return;
+function pushTelegramRelay(payload) {
+  if (!EDGE_PROXY_SECRET || !EDGE_RELAY_ORIGIN || !payload) return;
   fetch(`${EDGE_RELAY_ORIGIN}/internal/tg-notify`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'X-Anipulse-Edge-Secret': EDGE_PROXY_SECRET,
     },
-    body: JSON.stringify({ text: String(text).slice(0, 3500) }),
+    body: JSON.stringify(payload),
     signal: AbortSignal.timeout(8000),
   }).then(async (r) => {
     if (!r.ok) {
@@ -3498,6 +3552,57 @@ function notifyAdminTelegram(text) {
   }).catch((err) => {
     console.warn('[tg-notify] error:', err && err.message);
   });
+}
+
+function notifyAdminTelegram(text) {
+  if (!text) return;
+  pushTelegramRelay({ action: 'admin', text: String(text).slice(0, 3500) });
+}
+
+function syncUserTelegramTag(user) {
+  if (!user || !(Number(user.telegramId) > 0)) return;
+  const info = supporterPublicInfo(user);
+  pushTelegramRelay({
+    action: 'tag',
+    telegramId: Number(user.telegramId),
+    tag: isBanned(user) ? '' : info.tgTag,
+  });
+}
+
+function notifyUserTelegramDm(user, text) {
+  if (!user || !(Number(user.telegramId) > 0) || !text) return;
+  pushTelegramRelay({
+    action: 'dm',
+    telegramId: Number(user.telegramId),
+    text: String(text).slice(0, 3500),
+  });
+}
+
+async function maybeGrantStreakTrial(userId, nowMs = Date.now()) {
+  let grantedUser = null;
+  await withUsersLock(() => {
+    const db = loadUsers();
+    const u = db.users.find(x => x.id === userId);
+    if (!u || isBanned(u) || u.plusTrialUsed) return;
+    if (supporterPublicInfo(u, nowMs).plusActive) return;
+    applyPlusGrant(u, { days: 3, nowMs, isTrial: true });
+    saveUsers(db);
+    addNotification(u.id, {
+      type: 'system',
+      from: 'AniPulse',
+      text: '7 дней просмотра подряд! Дарим 3 дня AniPulse Plus — попробуйте OLED-тему, баннер профиля, импорт с Shikimori и уведомления в Telegram.',
+    });
+    grantedUser = { ...u };
+  });
+  if (grantedUser) {
+    syncUserTelegramTag(grantedUser);
+    notifyUserTelegramDm(
+      grantedUser,
+      '7 дней подряд с AniPulse! Подарили 3 дня AniPulse Plus: в профиле открылись OLED-тема, цветовые палитры, баннер профиля и уведомления о сериях.',
+    );
+    return true;
+  }
+  return false;
 }
 
 function notifyAdmins(text, { inApp = true, telegram = true } = {}) {
@@ -3609,28 +3714,52 @@ async function handleYooMoneyWebhook(req, res) {
 
   const now = Date.now();
   const creditedAmount = Math.max(verified.amount || 0, verified.withdrawAmount || 0);
-  const days = supporterDaysForAmount(creditedAmount);
   let grantedUserId = null;
   let grantedNick = '';
+  let grantedDays = 0;
+  let paymentResult = null;
+  let updatedUserSnapshot = null;
 
-  if (verified.userId && days > 0) {
+  if (verified.userId && creditedAmount > 0) {
     await withUsersLock(() => {
       const db = loadUsers();
       const u = db.users.find(x => x.id === verified.userId);
       if (u && !isBanned(u)) {
-        applySupporterGrant(u, { days, amountRub: creditedAmount, nowMs: now });
-        saveUsers(db);
-        rememberAchievement(u.id, 'patron');
-        clearLeaderboardCache();
-        addNotification(u.id, {
-          type: 'system',
-          from: 'AniPulse',
-          text: `Спасибо за поддержку AniPulse! Статус «Хранитель» продлён на ${days} дн.`,
+        paymentResult = applyVerifiedPayment(u, {
+          kind: verified.kind,
+          planId: verified.planId,
+          amountRub: creditedAmount,
+          nowMs: now,
         });
-        grantedUserId = u.id;
-        grantedNick = u.nick || '';
+        if (paymentResult.applied) {
+          saveUsers(db);
+          rememberAchievement(u.id, 'patron');
+          clearLeaderboardCache();
+          const msgText = verified.kind === 'plus'
+            ? `Подписка AniPulse Plus активирована на ${paymentResult.days} дн. Настройте тему, баннер и Telegram в профиле.`
+            : paymentResult.patronUnlocked
+              ? `Спасибо за поддержку серверов! Присвоен несгораемый статус «Хранитель»${paymentResult.days > 0 ? ` и бонус ${paymentResult.days} дн. AniPulse Plus` : ''}.`
+              : `Спасибо за поддержку AniPulse!${paymentResult.days > 0 ? ` Статус продлён на ${paymentResult.days} дн.` : ''}`;
+          addNotification(u.id, {
+            type: 'system',
+            from: 'AniPulse',
+            text: msgText,
+          });
+          grantedUserId = u.id;
+          grantedNick = u.nick || '';
+          grantedDays = paymentResult.days || 0;
+          updatedUserSnapshot = { ...u };
+        }
       }
     });
+  }
+
+  if (updatedUserSnapshot) {
+    syncUserTelegramTag(updatedUserSnapshot);
+    const dmText = verified.kind === 'plus'
+      ? `AniPulse Plus активирован на ${grantedDays} дн. Тег в @anipulsetv обновлён.`
+      : `Спасибо за поддержку серверов AniPulse! Тег в @anipulsetv обновлён.`;
+    notifyUserTelegramDm(updatedUserSnapshot, dmText);
   }
 
   const record = {
@@ -3638,27 +3767,31 @@ async function handleYooMoneyWebhook(req, res) {
     at: now,
     amount: creditedAmount,
     userId: grantedUserId,
-    days: grantedUserId ? days : 0,
+    days: grantedUserId ? grantedDays : 0,
+    kind: verified.kind || 'legacy',
+    planId: verified.planId || null,
+    provider: 'yoomoney',
     source: 'yoomoney',
   };
-  donationsDb.operations[record.operationId] = { at: now, userId: grantedUserId, amount: creditedAmount };
+  donationsDb.operations[record.operationId] = { at: now, userId: grantedUserId, amount: creditedAmount, kind: record.kind };
   donationsDb.history.push(record);
   if (donationsDb.history.length > 2000) donationsDb.history = donationsDb.history.slice(-2000);
   saveJson(DONATIONS_FILE, donationsDb);
-  console.log('[yoomoney-webhook] processed:', { op: record.operationId, amount: creditedAmount, label: params.label || '', grantedUserId, days: record.days });
+  console.log('[yoomoney-webhook] processed:', { op: record.operationId, amount: creditedAmount, label: params.label || '', kind: record.kind, grantedUserId, days: record.days });
 
   const netPart = verified.amount && verified.amount !== creditedAmount ? ` (на счёт ${verified.amount} ₽)` : '';
+  const kindTitle = verified.kind === 'plus' ? 'Подписка AniPulse Plus' : 'Донат «Хранитель»';
   const accountLine = grantedUserId
-    ? `Аккаунт: ${grantedNick || `id ${grantedUserId}`} (ap_${grantedUserId})\nХранитель: продлён на ${record.days} дн.`
+    ? `Аккаунт: ${grantedNick || `id ${grantedUserId}`} (ap_${grantedUserId})\n${verified.kind === 'plus' ? `PULSE+: +${record.days} дн.` : `Хранитель${record.days > 0 ? ` (+${record.days} дн. PULSE+)` : ''}`}`
     : `Аккаунт: без привязки (гость${params.label ? `, метка: ${params.label}` : ''})`;
   const alertText = [
-    `Донат AniPulse: +${creditedAmount} ₽${netPart}`,
+    `${kindTitle}: +${creditedAmount} ₽${netPart}`,
     accountLine,
     `Операция: ${record.operationId}`,
   ].join('\n');
   notifyAdmins(alertText, { inApp: true, telegram: true });
 
-  return jsonRes(res, 200, { ok: true, grantedUserId, days: record.days });
+  return jsonRes(res, 200, { ok: true, grantedUserId, days: record.days, kind: record.kind });
 }
 
 async function handleFriends(req, res) {
@@ -4017,42 +4150,59 @@ async function handleAdmin(req, res) {
   }
   if (req.url.startsWith('/alapi/admin/supporter')) {
     const nick = sanitizeText(b && b.nick, 24);
-    const db = loadUsers();
-    const u = db.users.find(x => x.nick && x.nick.toLowerCase() === nick.toLowerCase());
-    if (!u) return jsonRes(res, 404, { error: 'Пользователь не найден' });
-    if (b && b.revoke) {
-      u.supporterUntil = 0;
-      u.supporterFrame = 'none';
+    let updatedSnap = null;
+    const admRes = await withUsersLock(() => {
+      const db = loadUsers();
+      const u = db.users.find(x => x.nick && x.nick.toLowerCase() === nick.toLowerCase());
+      if (!u) return { status: 404, body: { error: 'Пользователь не найден' } };
+      if (b && b.revoke) {
+        u.plusUntil = 0;
+        u.supporterUntil = 0;
+        u.patronPermanent = false;
+        u.patronRevoked = true;
+        u.patronTier = null;
+        u.supporterTier = null;
+        u.supporterFrame = 'none';
+        u.accentTheme = 'default';
+        u.bannerPreset = 'none';
+        saveUsers(db);
+        clearLeaderboardCache();
+        appendAdminAudit(user.id, 'supporter-revoke', String(u.id), {});
+        updatedSnap = { ...u };
+        return { status: 200, body: { ok: true, supporter: supporterPublicInfo(u) } };
+      }
+      const kind = ['plus', 'patron', 'both'].includes(String(b && b.kind || 'both')) ? String(b && b.kind || 'both') : 'both';
+      const days = Number(b && b.days);
+      if (kind !== 'patron' && (!Number.isFinite(days) || days < 1 || days > 3650)) {
+        return { status: 400, body: { error: 'Укажите срок от 1 до 3650 дней' } };
+      }
+      const safeDays = Number.isFinite(days) && days > 0 ? Math.min(3650, Math.round(days)) : 0;
+      const amountRub = Math.max(0, Number(b && b.amountRub) || 0);
+      applySupporterGrant(u, { days: safeDays, amountRub, kind });
       saveUsers(db);
+      if (amountRub > 0) {
+        const donationsDb = loadJson(DONATIONS_FILE, { operations: {}, history: [] });
+        if (!donationsDb.operations || typeof donationsDb.operations !== 'object') donationsDb.operations = {};
+        if (!Array.isArray(donationsDb.history)) donationsDb.history = [];
+        const opId = `manual_${u.id}_${Date.now()}`;
+        donationsDb.operations[opId] = { at: Date.now(), userId: u.id, amount: amountRub, days: safeDays, kind };
+        donationsDb.history.push({ operationId: opId, userId: u.id, amount: amountRub, at: Date.now(), days: safeDays, kind, provider: 'manual' });
+        saveJson(DONATIONS_FILE, donationsDb);
+      }
+      rememberAchievement(u.id, 'patron');
       clearLeaderboardCache();
-      appendAdminAudit(user.id, 'supporter-revoke', String(u.id), {});
-      return jsonRes(res, 200, { ok: true, supporter: supporterPublicInfo(u) });
-    }
-    const days = Number(b && b.days);
-    if (!Number.isFinite(days) || days < 1 || days > 3650) {
-      return jsonRes(res, 400, { error: 'Укажите срок от 1 до 3650 дней' });
-    }
-    const amountRub = Math.max(0, Number(b && b.amountRub) || 0);
-    applySupporterGrant(u, { days, amountRub });
-    saveUsers(db);
-    if (amountRub > 0) {
-      const donationsDb = loadJson(DONATIONS_FILE, { operations: {}, history: [] });
-      if (!donationsDb.operations || typeof donationsDb.operations !== 'object') donationsDb.operations = {};
-      if (!Array.isArray(donationsDb.history)) donationsDb.history = [];
-      const opId = `manual_${u.id}_${Date.now()}`;
-      donationsDb.operations[opId] = { at: Date.now(), userId: u.id, amount: amountRub, days: Math.round(days) };
-      donationsDb.history.push({ operationId: opId, userId: u.id, amount: amountRub, at: Date.now(), days: Math.round(days) });
-      saveJson(DONATIONS_FILE, donationsDb);
-    }
-    rememberAchievement(u.id, 'patron');
-    clearLeaderboardCache();
-    addNotification(u.id, {
-      type: 'system',
-      from: 'AniPulse',
-      text: `Спасибо за поддержку AniPulse! Статус «Хранитель» активен (${Math.round(days)} дн.).`,
+      const noteText = kind === 'plus'
+        ? `Подписка AniPulse Plus активирована (${safeDays} дн.).`
+        : kind === 'patron'
+          ? 'Спасибо за поддержку серверов! Вам присвоен статус «Хранитель».'
+          : `Спасибо за поддержку AniPulse! Статус активен (${safeDays} дн.).`;
+      addNotification(u.id, { type: 'system', from: 'AniPulse', text: noteText });
+      appendAdminAudit(user.id, 'supporter-grant', String(u.id), { days: safeDays, amountRub, kind });
+      updatedSnap = { ...u };
+      return { status: 200, body: { ok: true, supporter: supporterPublicInfo(u) } };
     });
-    appendAdminAudit(user.id, 'supporter-grant', String(u.id), { days: Math.round(days), amountRub });
-    return jsonRes(res, 200, { ok: true, supporter: supporterPublicInfo(u) });
+    if (updatedSnap) syncUserTelegramTag(updatedSnap);
+    return jsonRes(res, admRes.status, admRes.body);
   }
   jsonRes(res, 405, { error: 'method' });
 }
@@ -4568,6 +4718,514 @@ function handleAvatarImg(req, res) {
   res.end(buf);
 }
 
+const BANNER_MAX_B64 = 340 * 1024; // до ~250 КБ JPEG (1280×480)
+async function handleBannerUpload(req, res) {
+  const user = authUser(req);
+  if (!user) return jsonRes(res, 401, { error: 'Не авторизован' });
+  if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
+  if (user.emailVerified === false) return jsonRes(res, 403, { error: 'Подтвердите почту: Профиль → код из письма' });
+  if (isBanned(user)) return jsonRes(res, 403, { error: banMessage(user) });
+  if (!supporterPublicInfo(user).plusActive) {
+    return jsonRes(res, 403, { error: 'Своя обложка профиля доступна в AniPulse Plus' });
+  }
+  if (tooMany(userActionHits, 'banner:' + user.id, 5, 60 * 1000)) return jsonRes(res, 429, { error: 'Не так быстро' });
+  const b = await readBody(req, BANNER_MAX_B64 + 4096);
+  const b64 = b && typeof b.image === 'string' ? b.image : null;
+  if (!b64 || b64.length > BANNER_MAX_B64) return jsonRes(res, 400, { error: 'Картинка не больше 250 КБ' });
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) return jsonRes(res, 400, { error: 'Битые данные' });
+  let buf;
+  try { buf = Buffer.from(b64, 'base64'); } catch (_) { return jsonRes(res, 400, { error: 'Битые данные' }); }
+  const isJpeg = buf.length > 3 && buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF;
+  const dimensions = isJpeg && jpegDimensions(buf);
+  if (!dimensions || dimensions.width < 320 || dimensions.height < 100 || dimensions.width > 1280 || dimensions.height > 480) {
+    return jsonRes(res, 400, { error: 'Нужен корректный JPEG размером от 320×100 до 1280×480' });
+  }
+  const bnFile = `${AVATARS_DIR}/banner_${Number(user.id)}.img`;
+  fs.writeFileSync(`${bnFile}.tmp`, buf, { mode: 0o600 });
+  fs.renameSync(`${bnFile}.tmp`, bnFile);
+  const bnRes = await withUsersLock(() => {
+    const db = loadUsers();
+    const u = db.users.find(x => x.id === user.id);
+    if (!u) return null;
+    u.customBanner = true;
+    u.bannerPreset = 'custom';
+    u.bannerRev = (u.bannerRev || 0) + 1;
+    saveUsers(db);
+    return supporterPublicInfo(u);
+  });
+  if (!bnRes) return jsonRes(res, 401, { error: 'Не авторизован' });
+  return jsonRes(res, 200, { ok: true, supporter: bnRes });
+}
+
+function handleBannerImg(req, res) {
+  if (tooMany(proxyIpHits, 'bn-img:' + clientIp(req), 240, 60_000)) {
+    res.writeHead(429);
+    return res.end('rate limit');
+  }
+  const nick = safeDecodeURIComponent((req.url.match(/[?&]nick=([^&]+)/) || [])[1] || '');
+  const u = loadUsersReadOnly()._byNick.get(nick.toLowerCase());
+  if (!u || !u.customBanner || isBanned(u) || !supporterPublicInfo(u).plusActive) {
+    res.writeHead(404);
+    return res.end('no banner');
+  }
+  let buf;
+  try { buf = fs.readFileSync(`${AVATARS_DIR}/banner_${Number(u.id)}.img`); } catch (_) { res.writeHead(404); return res.end('no banner'); }
+  res.writeHead(200, {
+    'Content-Type': 'image/jpeg',
+    'Cache-Control': 'private, no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'; sandbox",
+  });
+  res.end(buf);
+}
+
+async function handleImportShikimori(req, res) {
+  const user = authUser(req);
+  if (!user) return jsonRes(res, 401, { error: 'Не авторизован' });
+  if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
+  if (isBanned(user)) return jsonRes(res, 403, { error: banMessage(user) });
+  if (!supporterPublicInfo(user).plusActive) {
+    return jsonRes(res, 403, { error: 'Импорт списка с Shikimori доступен в AniPulse Plus' });
+  }
+  if (tooMany(userActionHits, 'imp-shiki:' + user.id, 3, 10 * 60 * 1000)) {
+    return jsonRes(res, 429, { error: 'Подождите несколько минут перед повторным импортом' });
+  }
+  const b = await readBody(req, 8192);
+  const rawNick = String(b && b.nickname || '').trim();
+  if (!/^[A-Za-z0-9_.\- ]{2,40}$/.test(rawNick)) {
+    return jsonRes(res, 400, { error: 'Укажите корректный ник на Shikimori (от 2 до 40 символов)' });
+  }
+  const includeHold = Boolean(b && b.includeHold);
+
+  let shikiUser;
+  try {
+    await shikiTurn();
+    const uResp = await fetchFollow(`${UPSTREAMS.shikimori}/api/users/${encodeURIComponent(rawNick)}`, {
+      headers: { Accept: 'application/json' },
+      maxBytes: 128 * 1024,
+      timeout: 8000,
+    });
+    if (uResp.status === 404) return jsonRes(res, 404, { error: `Профиль «${rawNick}» не найден на Shikimori` });
+    if (uResp.status !== 200) return jsonRes(res, 502, { error: 'Shikimori временно недоступен, попробуйте позже' });
+    shikiUser = JSON.parse(uResp.body.toString('utf8'));
+  } catch (_) {
+    return jsonRes(res, 502, { error: 'Не удалось связаться с Shikimori' });
+  }
+  const shikiId = Number(shikiUser && shikiUser.id);
+  if (!Number.isSafeInteger(shikiId) || shikiId <= 0) {
+    return jsonRes(res, 404, { error: 'Профиль на Shikimori не найден' });
+  }
+
+  let rates;
+  try {
+    await shikiTurn();
+    const rResp = await fetchFollow(`${UPSTREAMS.shikimori}/api/users/${shikiId}/anime_rates?limit=500&censored=false`, {
+      headers: { Accept: 'application/json' },
+      maxBytes: 2 * 1024 * 1024,
+      timeout: 12000,
+    });
+    if (rResp.status === 403) return jsonRes(res, 403, { error: 'Список аниме этого профиля скрыт настройками приватности Shikimori' });
+    if (rResp.status !== 200) return jsonRes(res, 502, { error: 'Не удалось загрузить список аниме с Shikimori' });
+    rates = JSON.parse(rResp.body.toString('utf8'));
+  } catch (_) {
+    return jsonRes(res, 502, { error: 'Ошибка чтения списка Shikimori' });
+  }
+  if (!Array.isArray(rates)) return jsonRes(res, 502, { error: 'Некорректный ответ Shikimori' });
+
+  const statusMap = {
+    watching: 'watching',
+    rewatching: 'watching',
+    planned: 'planned',
+    completed: 'completed',
+    ...(includeHold ? { on_hold: 'planned' } : {}),
+  };
+  const nowMs = Date.now();
+  const all = loadJson(SYNC_FILE, { users: {} });
+  all.users = all.users || {};
+  const entry = all.users[user.id] || { progress: {}, favorites: {}, hiddenContinue: {} };
+  entry.progress = entry.progress || {};
+  entry.favorites = entry.favorites || {};
+  entry.hiddenContinue = entry.hiddenContinue || {};
+
+  let imported = 0;
+  let skipped = 0;
+  for (const rate of rates.slice(0, 500)) {
+    const anime = rate && rate.anime;
+    const animeId = Math.trunc(Number(anime && anime.id));
+    if (!Number.isSafeInteger(animeId) || animeId < 1 || BLOCKED_ANIME_IDS.has(animeId)) {
+      skipped++;
+      continue;
+    }
+    const mapped = statusMap[String(rate && rate.status || '').toLowerCase()];
+    if (!mapped) {
+      skipped++;
+      continue;
+    }
+    const key = String(animeId);
+    const existing = entry.favorites[key];
+    if (existing && !existing.deleted && existing.status && existing.status !== 'none') {
+      skipped++;
+      continue;
+    }
+    const title = sanitizeText((anime && (anime.russian || anime.name)) || '', 200);
+    const scoreRaw = Number(rate && rate.score);
+    const score = Number.isFinite(scoreRaw) && scoreRaw >= 1 && scoreRaw <= 10 ? String(Math.round(scoreRaw)) : null;
+    entry.favorites[key] = {
+      animeId,
+      title,
+      score,
+      status: mapped,
+      updatedAt: nowMs,
+      deleted: false,
+    };
+    imported++;
+  }
+  pruneObjectByTimestamp(entry.favorites, 2000, v => Number(v && v.updatedAt) || 0);
+  all.users[user.id] = entry;
+  saveJson(SYNC_FILE, all);
+  flushSyncStore();
+
+  const computed = calculateUserStats(user.id, entry, { nowMs });
+  await withUsersLock(() => {
+    const db = loadUsers();
+    const u = db.users.find(x => x.id === user.id);
+    if (u) {
+      u.stats = {
+        watchedEpisodes: computed.episodesWatched,
+        watchMinutes: computed.watchMinutes,
+        startedTitles: computed.startedTitles,
+        favoritesCount: computed.favoritesCount,
+      };
+      saveUsers(db);
+    }
+  });
+  clearLeaderboardCache();
+  return jsonRes(res, 200, {
+    ok: true,
+    nick: sanitizeText(shikiUser.nickname || rawNick, 60),
+    imported,
+    skipped,
+    totalFound: rates.length,
+  });
+}
+
+async function handleMoments(req, res) {
+  const user = authUser(req);
+  if (!user) return jsonRes(res, 401, { error: 'Не авторизован' });
+  if (isBanned(user)) return jsonRes(res, 403, { error: banMessage(user) });
+  const parsedUrl = new URL(req.url, 'http://local');
+
+  if (req.method === 'GET') {
+    const filterAnimeId = Number(parsedUrl.searchParams.get('animeId') || '0');
+    const all = loadJson(SYNC_FILE, { users: {} });
+    const list = Array.isArray(all.users?.[user.id]?.moments) ? all.users[user.id].moments : [];
+    const filtered = Number.isSafeInteger(filterAnimeId) && filterAnimeId > 0
+      ? list.filter(m => m && m.animeId === filterAnimeId)
+      : list;
+    return jsonRes(res, 200, {
+      moments: filtered.slice().sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0)),
+    });
+  }
+
+  if (req.method === 'POST') {
+    if (!supporterPublicInfo(user).plusActive) {
+      return jsonRes(res, 403, { error: 'Закладки любимых моментов доступны в AniPulse Plus' });
+    }
+    if (tooMany(userActionHits, 'moments:' + user.id, 30, 60 * 1000)) {
+      return jsonRes(res, 429, { error: 'Не так быстро' });
+    }
+    const b = await readBody(req, 8192);
+    const animeId = Math.trunc(Number(b && b.animeId));
+    const episode = Math.trunc(Number(b && b.episode));
+    const timeSec = Math.trunc(Number(b && b.timeSec));
+    if (!Number.isSafeInteger(animeId) || animeId < 1 || !Number.isSafeInteger(episode) || episode < 1 || episode > 5000) {
+      return jsonRes(res, 400, { error: 'Некорректный тайтл или серия' });
+    }
+    if (!Number.isSafeInteger(timeSec) || timeSec < 0 || timeSec > 86400) {
+      return jsonRes(res, 400, { error: 'Некорректный таймкод' });
+    }
+    const moment = {
+      id: crypto.randomBytes(6).toString('hex'),
+      animeId,
+      animeTitle: sanitizeText(b && b.animeTitle, 140),
+      episode,
+      timeSec,
+      dub: sanitizeText(b && b.dub, 60),
+      note: sanitizeText(b && b.note, 160),
+      createdAt: Date.now(),
+    };
+    const all = loadJson(SYNC_FILE, { users: {} });
+    all.users = all.users || {};
+    const entry = all.users[user.id] || { progress: {}, favorites: {}, hiddenContinue: {} };
+    entry.moments = Array.isArray(entry.moments) ? entry.moments : [];
+    entry.moments.push(moment);
+    if (entry.moments.length > 200) entry.moments = entry.moments.slice(-200);
+    all.users[user.id] = entry;
+    saveJson(SYNC_FILE, all);
+    flushSyncStore();
+    return jsonRes(res, 200, { ok: true, moment });
+  }
+
+  if (req.method === 'DELETE') {
+    const idParam = String(parsedUrl.searchParams.get('id') || '').trim();
+    const b = idParam ? null : await readBody(req, 4096);
+    const targetId = idParam || String(b && b.id || '').trim();
+    if (!/^[a-f0-9]{6,24}$/.test(targetId)) {
+      return jsonRes(res, 400, { error: 'Укажите ID момента' });
+    }
+    const all = loadJson(SYNC_FILE, { users: {} });
+    const entry = all.users && all.users[user.id];
+    if (entry && Array.isArray(entry.moments)) {
+      entry.moments = entry.moments.filter(m => m && m.id !== targetId);
+      saveJson(SYNC_FILE, all);
+      flushSyncStore();
+    }
+    return jsonRes(res, 200, { ok: true });
+  }
+
+  return jsonRes(res, 405, { error: 'method' });
+}
+
+const TG_BOT_USERNAME = (process.env.ANIPULSE_TG_BOT_USERNAME || 'anipulsetv_bot').replace(/^@/, '');
+
+async function handleTgLinkCode(req, res) {
+  const user = authUser(req);
+  if (!user) return jsonRes(res, 401, { error: 'Не авторизован' });
+  if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
+  if (isBanned(user)) return jsonRes(res, 403, { error: banMessage(user) });
+  if (tooMany(userActionHits, 'tg-link:' + user.id, 10, 10 * 60 * 1000)) {
+    return jsonRes(res, 429, { error: 'Слишком много попыток, подождите немного' });
+  }
+  const code = crypto.randomBytes(12).toString('hex');
+  const expiresAt = Date.now() + 10 * 60 * 1000;
+  const all = oauthStateAll();
+  all.tgLink = all.tgLink || {};
+  all.tgLink[code] = { userId: user.id, exp: expiresAt };
+  oauthStateSweepSave(all);
+  return jsonRes(res, 200, {
+    ok: true,
+    code,
+    botUsername: TG_BOT_USERNAME,
+    deepLink: `https://t.me/${TG_BOT_USERNAME}?start=link_${code}`,
+    expiresAt,
+  });
+}
+
+async function handleTgUnlink(req, res) {
+  const user = authUser(req);
+  if (!user) return jsonRes(res, 401, { error: 'Не авторизован' });
+  if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
+  let oldTgId = 0;
+  const out = await withUsersLock(() => {
+    const db = loadUsers();
+    const u = db.users.find(x => x.id === user.id);
+    if (!u) return null;
+    oldTgId = Number(u.telegramId) || 0;
+    delete u.telegramId;
+    delete u.telegramUsername;
+    delete u.telegramLinkedAt;
+    saveUsers(db);
+    return supporterPublicInfo(u);
+  });
+  if (!out) return jsonRes(res, 404, { error: 'user' });
+  if (oldTgId > 0) {
+    pushTelegramRelay({ action: 'tag', telegramId: oldTgId, tag: '' });
+  }
+  return jsonRes(res, 200, { ok: true, supporter: out });
+}
+
+async function handleInternalTg(req, res) {
+  if (!isTrustedEdgeProxy(req)) {
+    return jsonRes(res, 403, { error: 'forbidden' });
+  }
+  const parsedUrl = new URL(req.url, 'http://local');
+  const subPath = parsedUrl.pathname.replace(/^\/alapi\/internal\/tg\/?/, '');
+
+  if (subPath === 'link-complete' && req.method === 'POST') {
+    const b = await readBody(req, 8192);
+    const code = String(b && b.code || '').trim().toLowerCase();
+    const telegramId = Number(b && b.telegramId);
+    const telegramUsername = sanitizeText(String(b && b.username || '').replace(/^@/, ''), 40);
+    if (!/^[a-f0-9]{16,48}$/.test(code) || !Number.isSafeInteger(telegramId) || telegramId <= 0) {
+      return jsonRes(res, 400, { error: 'bad_params' });
+    }
+    const all = oauthStateAll();
+    const entry = all.tgLink && all.tgLink[code];
+    if (!entry || entry.exp < Date.now()) {
+      return jsonRes(res, 410, { error: 'Ссылка привязки истекла. Создайте новую в профиле AniPulse.' });
+    }
+    delete all.tgLink[code];
+    oauthStateSweepSave(all);
+
+    const bindRes = await withUsersLock(() => {
+      const db = loadUsers();
+      const target = db.users.find(x => x.id === entry.userId);
+      if (!target || isBanned(target)) {
+        return { status: 404, body: { error: 'Аккаунт AniPulse не найден' } };
+      }
+      // Один Telegram может быть привязан только к одному аккаунту AniPulse.
+      for (const other of db.users) {
+        if (other && other.id !== target.id && Number(other.telegramId) === telegramId) {
+          delete other.telegramId;
+          delete other.telegramUsername;
+          delete other.telegramLinkedAt;
+        }
+      }
+      target.telegramId = telegramId;
+      target.telegramUsername = telegramUsername;
+      target.telegramLinkedAt = Date.now();
+      if (target.telegramPushEnabled === undefined) target.telegramPushEnabled = true;
+      saveUsers(db);
+      const info = supporterPublicInfo(target);
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          userId: target.id,
+          nick: target.nick,
+          tag: info.tgTag,
+          plusActive: info.plusActive,
+          plusUntil: info.plusUntil,
+          patronActive: info.patronActive,
+          patronTier: info.patronTier,
+          tgPushEnabled: info.tgPushEnabled,
+          tgDubFilter: info.tgDubFilter,
+        },
+      };
+    });
+    return jsonRes(res, bindRes.status, bindRes.body);
+  }
+
+  if (subPath === 'sync-state' && req.method === 'GET') {
+    const nowMs = Date.now();
+    const users = loadUsersReadOnly().users || [];
+    const syncDb = loadJsonReadOnly(SYNC_FILE, { users: {} });
+    const donationsDb = loadJsonReadOnly(DONATIONS_FILE, { operations: {}, history: [] });
+    const linkedUsers = [];
+    for (const u of users) {
+      if (!u || !(Number(u.telegramId) > 0)) continue;
+      const banned = isBanned(u);
+      const info = supporterPublicInfo(u, nowMs);
+      const userSync = syncDb.users && syncDb.users[u.id];
+      const watchingAnimeIds = [];
+      if (!banned && info.plusActive && info.tgPushEnabled && userSync && userSync.favorites) {
+        for (const fav of Object.values(userSync.favorites)) {
+          if (fav && !fav.deleted && fav.status === 'watching' && Number(fav.animeId) > 0) {
+            watchingAnimeIds.push(Number(fav.animeId));
+            if (watchingAnimeIds.length >= 60) break;
+          }
+        }
+      }
+      const expiryReminderDue = !banned
+        && info.plusActive
+        && info.plusUntil
+        && (info.plusUntil - nowMs) <= EXPIRY_REMINDER_MS
+        && (info.plusUntil - nowMs) > 0
+        && (Number(u.plusExpiryNotifiedUntil) || 0) < info.plusUntil;
+
+      linkedUsers.push({
+        userId: u.id,
+        nick: u.nick,
+        telegramId: Number(u.telegramId),
+        tag: banned ? '' : info.tgTag,
+        plusActive: !banned && info.plusActive,
+        plusUntil: !banned ? info.plusUntil : null,
+        plusMonths: !banned ? info.plusMonths : 0,
+        patronActive: !banned && info.patronActive,
+        patronTier: !banned ? info.patronTier : null,
+        tgPushEnabled: !banned && info.tgPushEnabled,
+        tgDubFilter: !banned ? info.tgDubFilter : '',
+        expiryReminderDue,
+        watchingAnimeIds,
+      });
+    }
+
+    const weekAgo = nowMs - 7 * DAY_MS;
+    const byId = loadUsersReadOnly()._byId;
+    const seenNew = new Set();
+    const weeklyNewMembers = [];
+    const hist = Array.isArray(donationsDb.history) ? donationsDb.history : [];
+    for (let i = hist.length - 1; i >= 0; i--) {
+      const h = hist[i];
+      if (!h || Number(h.at) < weekAgo || !h.userId || seenNew.has(h.userId)) continue;
+      const u = byId.get(Number(h.userId));
+      if (!u || isBanned(u) || u.supporterHideName) continue;
+      const info = supporterPublicInfo(u, nowMs);
+      if (!info.active) continue;
+      seenNew.add(h.userId);
+      weeklyNewMembers.push({
+        nick: u.nick,
+        plusActive: info.plusActive,
+        patronActive: info.patronActive,
+        patronTier: info.patronTier,
+      });
+      if (weeklyNewMembers.length >= 20) break;
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    return jsonRes(res, 200, { ok: true, linkedUsers, weeklyNewMembers });
+  }
+
+  if (subPath === 'mark-reminded' && req.method === 'POST') {
+    const b = await readBody(req, 4096);
+    const uid = Number(b && b.userId);
+    const plusUntil = Number(b && b.plusUntil);
+    if (!Number.isSafeInteger(uid) || uid <= 0 || !Number.isFinite(plusUntil) || plusUntil <= 0) {
+      return jsonRes(res, 400, { error: 'bad_params' });
+    }
+    await withUsersLock(() => {
+      const db = loadUsers();
+      const u = db.users.find(x => x.id === uid);
+      if (u) {
+        u.plusExpiryNotifiedUntil = plusUntil;
+        saveUsers(db);
+      }
+    });
+    return jsonRes(res, 200, { ok: true });
+  }
+
+  if (subPath === 'user-card' && req.method === 'GET') {
+    const telegramId = Number(parsedUrl.searchParams.get('telegramId') || '0');
+    if (!Number.isSafeInteger(telegramId) || telegramId <= 0) {
+      return jsonRes(res, 400, { error: 'bad_telegram_id' });
+    }
+    const users = loadUsersReadOnly().users || [];
+    const u = users.find(x => x && Number(x.telegramId) === telegramId && !isBanned(x));
+    if (!u) return jsonRes(res, 404, { error: 'not_linked' });
+    const syncDb = loadJsonReadOnly(SYNC_FILE, { users: {} });
+    const entry = syncDb.users && syncDb.users[u.id];
+    const stats = calculateUserStats(u.id, entry, { period: 'all' });
+    const rank = getLeaderboardData('all').find(x => x.userId === u.id)?.rank || 0;
+    const favs = Object.values(entry?.favorites || {}).filter(f => f && !f.deleted && f.title);
+    favs.sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0) || (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+    const topTitles = favs.slice(0, 3).map(f => ({
+      animeId: f.animeId,
+      title: f.title,
+      score: f.score || null,
+      status: f.status,
+    }));
+    const supporter = supporterCompactInfo(u);
+    return jsonRes(res, 200, {
+      ok: true,
+      userId: u.id,
+      nick: u.nick,
+      avatar: avatarOf(u),
+      avatarRev: u.avatarRev || 0,
+      level: stats.level,
+      levelTitle: stats.levelTitle,
+      rank,
+      streakDays: stats.streakDays,
+      watchedEpisodes: stats.episodesWatched,
+      watchMinutes: stats.watchMinutes,
+      favoritesCount: stats.favoritesCount,
+      supporter,
+      topTitles,
+    });
+  }
+
+  return jsonRes(res, 404, { error: 'not_found' });
+}
+
 
 // ===== OAuth: Яндекс (ключи в /opt/anipulse/oauth.json, chmod 600) + VK ID (PKCE, без секрета) =====
 const OAUTH_FILE = dataPath('oauth.json');
@@ -4582,18 +5240,18 @@ let _oauthCache = null; // { key, db }
 function oauthStateAll() {
   let stat;
   try { stat = fs.statSync(OAUTH_STATE_FILE); } catch (_) {
-    return { pkce: {}, yandex: {}, codes: {} };
+    return { pkce: {}, yandex: {}, codes: {}, tgLink: {} };
   }
   const key = `${stat.mtimeMs}:${stat.size}`;
   if (_oauthCache && _oauthCache.key === key) return structuredClone(_oauthCache.db);
-  const all = loadJson(OAUTH_STATE_FILE, { pkce: {}, yandex: {}, codes: {} });
-  all.pkce = all.pkce || {}; all.yandex = all.yandex || {}; all.codes = all.codes || {};
+  const all = loadJson(OAUTH_STATE_FILE, { pkce: {}, yandex: {}, codes: {}, tgLink: {} });
+  all.pkce = all.pkce || {}; all.yandex = all.yandex || {}; all.codes = all.codes || {}; all.tgLink = all.tgLink || {};
   _oauthCache = { key, db: all };
   return structuredClone(all);
 }
 function oauthStateSweepSave(all) {
   const now = Date.now();
-  for (const bucket of ['pkce', 'yandex', 'codes']) {
+  for (const bucket of ['pkce', 'yandex', 'codes', 'tgLink']) {
     const map = all[bucket] || (all[bucket] = {});
     for (const k of Object.keys(map)) {
       if (!map[k] || map[k].exp < now) delete map[k];
@@ -5127,6 +5785,13 @@ async function route(req, res) {
     }
     return handleAnilibriaFind(req, res);
   }
+  if (req.url.startsWith('/alapi/internal/tg/')) return handleInternalTg(req, res);
+  if (req.url.startsWith('/alapi/import/shikimori')) return handleImportShikimori(req, res);
+  if (req.url.startsWith('/alapi/moments')) return handleMoments(req, res);
+  if (req.url.startsWith('/alapi/banner-upload')) return handleBannerUpload(req, res);
+  if (req.url.startsWith('/alapi/banner-img')) return handleBannerImg(req, res);
+  if (req.url.startsWith('/alapi/auth/tg-link-code')) return handleTgLinkCode(req, res);
+  if (req.url.startsWith('/alapi/auth/tg-unlink')) return handleTgUnlink(req, res);
   if (req.url.startsWith('/alapi/donate/yoomoney-webhook')) return handleYooMoneyWebhook(req, res);
   if (req.url.startsWith('/alapi/donate/pay')) return handleDonatePay(req, res);
   if (req.url.startsWith('/alapi/donate/config')) return handleDonateConfig(req, res);

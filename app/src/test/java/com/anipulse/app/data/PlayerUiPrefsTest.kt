@@ -7,8 +7,8 @@ class PlayerUiPrefsTest {
 
     @Test
     fun formatMilestoneEpisodes_declinesRussianNounsCorrectly() {
-        assertEquals("5 серий", PlayerUiPrefs.formatMilestoneEpisodes(1))
-        assertEquals("5 серий", PlayerUiPrefs.formatMilestoneEpisodes(5))
+        assertEquals("10 серий", PlayerUiPrefs.formatMilestoneEpisodes(1))
+        assertEquals("10 серий", PlayerUiPrefs.formatMilestoneEpisodes(10))
         assertEquals("11 серий", PlayerUiPrefs.formatMilestoneEpisodes(11))
         assertEquals("14 серий", PlayerUiPrefs.formatMilestoneEpisodes(14))
         assertEquals("21 серия", PlayerUiPrefs.formatMilestoneEpisodes(21))

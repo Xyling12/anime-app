@@ -136,6 +136,45 @@ class PlayerViewModel @Inject constructor(
         _state.update { it.copy(preferredQuality = safe, forcedQuality = null) }
     }
 
+    fun saveMoment(timeSec: Int, onDone: (String) -> Unit) {
+        val token = settings.authToken
+        if (token.isNullOrBlank()) {
+            onDone("Войдите в аккаунт для закладок моментов")
+            return
+        }
+        val st = _state.value
+        if (st.supporter?.plusActive != true) {
+            val hint = if (com.anipulse.app.BuildConfig.ENABLE_OTA) {
+                "Закладки моментов доступны в AniPulse Plus"
+            } else {
+                "Закладки моментов доступны аккаунтам с расширенным статусом"
+            }
+            onDone(hint)
+            return
+        }
+        val safeSec = timeSec.coerceIn(0, 86_400)
+        viewModelScope.launch {
+            runSuspendCatching {
+                gateway.createMoment(
+                    "Bearer $token",
+                    com.anipulse.app.data.CreateMomentRequest(
+                        animeId = animeId,
+                        animeTitle = st.title,
+                        episode = st.episode,
+                        timeSec = safeSec,
+                        dub = st.selectedDub?.title.orEmpty(),
+                    ),
+                )
+            }.onSuccess { res ->
+                val min = safeSec / 60
+                val sec = safeSec % 60
+                onDone(if (res.ok) "Момент сохранён: ${st.episode} с., %d:%02d".format(min, sec) else (res.error ?: "Не удалось сохранить"))
+            }.onFailure {
+                onDone("Не удалось сохранить момент")
+            }
+        }
+    }
+
     init {
         if (animeId > 0L) {
             savedStateHandle["animeId"] = animeId

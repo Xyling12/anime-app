@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
  */
 @HiltViewModel
 class RootMenuViewModel @Inject constructor(
+    @dagger.hilt.android.qualifiers.ApplicationContext private val context: android.content.Context,
     private val gateway: GatewayApi,
     private val settings: SettingsStore,
 ) : ViewModel() {
@@ -43,6 +44,7 @@ class RootMenuViewModel @Inject constructor(
     }
 
     init {
+        com.anipulse.app.data.PlayerUiPrefs.getAccentTheme(context)
         if (BuildConfig.ENABLE_OTA) {
             // Проверяем OTA при запуске и далее раз в 6 часов (не раз в минуту).
             viewModelScope.launchForegroundPolling(6L * 60L * 60L * 1000L) {
@@ -56,7 +58,7 @@ class RootMenuViewModel @Inject constructor(
         refreshAuth()
     }
 
-    /** Обновляет шапку/поддержку при входе, выходе или смене статуса Хранителя. */
+    /** Обновляет шапку/поддержку при входе, выходе или смене статуса Хранителя / AniPulse Plus. */
     fun refreshAuth() {
         val token = settings.authToken
         if (token == null) {
@@ -64,6 +66,7 @@ class RootMenuViewModel @Inject constructor(
             avatarId.value = settings.avatarId
             userId.value = 0L
             supporter.value = null
+            com.anipulse.app.data.PlayerUiPrefs.setAccentTheme(context, "default")
             return
         }
         nick.value = settings.authNick
@@ -79,6 +82,12 @@ class RootMenuViewModel @Inject constructor(
                     avatarId.value = me.avatar
                     userId.value = me.userId
                     supporter.value = me.supporter
+                    val serverAccent = if (me.supporter?.plusActive == true) {
+                        me.supporter.accentTheme
+                    } else {
+                        "default"
+                    }
+                    com.anipulse.app.data.PlayerUiPrefs.setAccentTheme(context, serverAccent)
                 }
             }
         }

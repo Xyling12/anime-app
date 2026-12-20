@@ -107,7 +107,16 @@ fun AnimeLibRoot(
     menuViewModel: RootMenuViewModel = androidx.hilt.navigation.compose.hiltViewModel(),
 ) {
     val isDarkTheme by menuViewModel.isDarkTheme.collectAsState()
-    AnimeLibTheme(darkTheme = isDarkTheme) {
+    val savedAccent by com.anipulse.app.data.PlayerUiPrefs.accentThemeFlow.collectAsState()
+    val previewAccent by com.anipulse.app.data.PlayerUiPrefs.previewAccentFlow.collectAsState()
+    val activeAccent = previewAccent ?: savedAccent
+    androidx.compose.runtime.LaunchedEffect(previewAccent) {
+        if (previewAccent != null) {
+            kotlinx.coroutines.delay(15_000L)
+            com.anipulse.app.data.PlayerUiPrefs.previewAccentFlow.value = null
+        }
+    }
+    AnimeLibTheme(darkTheme = isDarkTheme, accentTheme = activeAccent) {
         val view = androidx.compose.ui.platform.LocalView.current
         androidx.compose.runtime.SideEffect {
             (view.context as? android.app.Activity)?.window?.let { w ->

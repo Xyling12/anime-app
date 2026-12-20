@@ -41,6 +41,12 @@ data class ProfileState(
     val supporter: com.anipulse.app.data.SupporterInfoDto? = null,
     val supporterSaveBusy: Boolean = false,
     val supporterSaveMessage: String? = null,
+    val tgLinkBusy: Boolean = false,
+    val tgDeepLink: String? = null,
+    val tgLinkMessage: String? = null,
+    val shikiImportBusy: Boolean = false,
+    val shikiImportMessage: String? = null,
+    val moments: List<com.anipulse.app.data.MomentItemDto> = emptyList(),
     val nick: String? = null,
     val email: String? = null,
     val linked: List<String> = emptyList(),
@@ -189,7 +195,10 @@ class ProfileViewModel @Inject constructor(
                             supporter = me.supporter,
                         )
                     }
+                    val serverAccent = if (me.supporter?.plusActive == true) me.supporter.accentTheme else "default"
+                    com.anipulse.app.data.PlayerUiPrefs.setAccentTheme(context, serverAccent)
                     loadProfileMeta(token, me.nick)
+                    refreshMoments()
                     if (me.admin) refreshAnalytics()
                 } else {
                     logout() // токен протух
@@ -784,21 +793,43 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
-    fun updateSupporterSettings(frame: String? = null, hideName: Boolean? = null) {
+    fun updateSupporterSettings(
+        frame: String? = null,
+        hideName: Boolean? = null,
+        accentTheme: String? = null,
+        bannerPreset: String? = null,
+        tgPushEnabled: Boolean? = null,
+        tgDubFilter: String? = null,
+    ) {
         val token = settings.authToken ?: return
         _state.update { it.copy(supporterSaveBusy = true, supporterSaveMessage = null) }
         viewModelScope.launch {
             runCatching {
                 gateway.updateSupporter(
                     "Bearer $token",
-                    com.anipulse.app.data.SupporterUpdateRequest(frame = frame, hideName = hideName),
+                    com.anipulse.app.data.SupporterUpdateRequest(
+                        frame = frame,
+                        hideName = hideName,
+                        accentTheme = accentTheme,
+                        bannerPreset = bannerPreset,
+                        tgPushEnabled = tgPushEnabled,
+                        tgDubFilter = tgDubFilter,
+                    ),
                 )
             }.onSuccess { res ->
+                val updated = res.supporter
+                if (res.ok && updated != null) {
+                    val effectiveAccent = if (updated.plusActive) updated.accentTheme else "default"
+                    com.anipulse.app.data.PlayerUiPrefs.setAccentTheme(context, effectiveAccent)
+                }
                 _state.update {
                     it.copy(
-                        supporter = res.supporter ?: it.supporter,
+                        supporter = updated ?: it.supporter,
                         supporterSaveBusy = false,
                         supporterSaveMessage = if (res.ok) "Сохранено и синхронизировано с сайтом" else (res.error ?: "Не удалось сохранить"),
+                        tgLinkMessage = if (tgPushEnabled != null || tgDubFilter != null) {
+                            if (res.ok) "Настройки пушей сохранены" else (res.error ?: "Ошибка сохранения")
+                        } else it.tgLinkMessage,
                     )
                 }
                 if (res.ok) {
@@ -813,6 +844,107 @@ class ProfileViewModel @Inject constructor(
                     )
                 }
             }
+        }
+    }
+
+    fun requestTelegramLink(openImmediately: Boolean = false) {
+        val token = settings.authToken ?: return
+        _state.update { it.copy(tgLinkBusy = true, tgLinkMessage = null) }
+        viewModelScope.launch {
+            runCatching { gateway.createTgLinkCode("Bearer $token") }.onSuccess { res ->
+                if (res.ok && res.deepLink.isNotBlank()) {
+                    _state.update {
+                        it.copy(
+                            tgLinkBusy = false,
+                            tgDeepLink = res.deepLink,
+                            tgLinkMessage = "Откройте @${res.botUsername} и нажмите «Запустить»",
+                        )
+                    }
+                    if (openImmediately) {
+                        com.anipulse.app.ui.common.openExternalUrl(context, res.deepLink)
+                    }
+                } else {
+                    _state.update {
+                        it.copy(tgLinkBusy = false, tgLinkMessage = res.error ?: "Не удалось создать ссылку")
+                    }
+                }
+            }.onFailure {
+                _state.update { it.copy(tgLinkBusy = false, tgLinkMessage = "Ошибка сети") }
+            }
+        }
+    }
+
+    fun unlinkTelegram() {
+        val token = settings.authToken ?: return
+        _state.update { it.copy(tgLinkBusy = true, tgLinkMessage = null) }
+        viewModelScope.launch {
+            runCatching { gateway.unlinkTg("Bearer $token") }.onSuccess { res ->
+                _state.update {
+                    it.copy(
+                        supporter = res.supporter ?: it.supporter,
+                        tgLinkBusy = false,
+                        tgDeepLink = null,
+                        tgLinkMessage = if (res.ok) "Telegram отвязан, тег снят" else (res.error ?: "Не удалось отвязать"),
+                    )
+                }
+                if (res.ok) notifyAuthChanged()
+            }.onFailure {
+                _state.update { it.copy(tgLinkBusy = false, tgLinkMessage = "Ошибка сети") }
+            }
+        }
+    }
+
+    fun importFromShikimori(nickname: String, includeHold: Boolean) {
+        val token = settings.authToken ?: return
+        val clean = nickname.trim()
+        if (clean.length < 2) {
+            _state.update { it.copy(shikiImportMessage = "Введите ник на Shikimori") }
+            return
+        }
+        _state.update { it.copy(shikiImportBusy = true, shikiImportMessage = null) }
+        viewModelScope.launch {
+            runCatching {
+                gateway.importShikimori(
+                    "Bearer $token",
+                    com.anipulse.app.data.ShikimoriImportRequest(nickname = clean, includeHold = includeHold),
+                )
+            }.onSuccess { res ->
+                if (res.ok) {
+                    runCatching { syncRepository.syncAll() }
+                    refreshLocalStatsNow()
+                    _state.update {
+                        it.copy(
+                            shikiImportBusy = false,
+                            shikiImportMessage = "Импортировано ${res.imported} тайтлов (${res.nick}), пропущено ${res.skipped}",
+                        )
+                    }
+                } else {
+                    _state.update {
+                        it.copy(shikiImportBusy = false, shikiImportMessage = res.error ?: "Не удалось импортировать")
+                    }
+                }
+            }.onFailure { e ->
+                _state.update {
+                    it.copy(shikiImportBusy = false, shikiImportMessage = e.message ?: "Ошибка импорта")
+                }
+            }
+        }
+    }
+
+    fun refreshMoments() {
+        val token = settings.authToken ?: return
+        viewModelScope.launch {
+            runCatching { gateway.moments("Bearer $token") }.onSuccess { res ->
+                _state.update { it.copy(moments = res.moments) }
+            }
+        }
+    }
+
+    fun deleteMoment(id: String) {
+        val token = settings.authToken ?: return
+        _state.update { it.copy(moments = it.moments.filterNot { m -> m.id == id }) }
+        viewModelScope.launch {
+            runCatching { gateway.deleteMoment("Bearer $token", id) }
         }
     }
 }

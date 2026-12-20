@@ -41,7 +41,8 @@ private enum class FrameStyle(
     Kitsune("kitsune", Color(0xFF6E351E), Color(0xFFFFF3C1), Color(0xFFFFAE49), Color(0xFFBA5128), 11_000, 13_000, 12_000),
     Sakura("sakura", Color(0xFF704E90), Color(0xFFFFF0F8), Color(0xFFF98BBC), Color(0xFFB78FF9), 18_000, 16_000, 23_000),
     Neon("neon", Color(0xFF3D386C), Color(0xFFE0FDFF), Color(0xFF52E8FF), Color(0xFF4786F8), 5_000, 8_000, 6_500),
-    Crimson("crimson", Color(0xFF512135), Color(0xFFFFB5AF), Color(0xFFED4369), Color(0xFF831F38), 13_000, 17_000, 12_000);
+    Crimson("crimson", Color(0xFF512135), Color(0xFFFFB5AF), Color(0xFFED4369), Color(0xFF831F38), 13_000, 17_000, 12_000),
+    Frost("frost", Color(0xFF163653), Color(0xFFE6FBFF), Color(0xFF7DD3FC), Color(0xFF2563EB), 14_000, 18_000, 15_000);
 
     val rim = Brush.linearGradient(
         0f to highlight,
@@ -65,6 +66,7 @@ private val neonBrackets = PathParser().parsePathString("M82 12h7l4 4v7M18 88h-7
 private val redCrescent = PathParser().parsePathString("M2-8A8 8 0 1 0 6 5C.5 7-5 1-3-3Q-2-7 2-8Z").toPath()
 private val redGlint = PathParser().parsePathString("m3-5 1.5 1.5L6-5 4.5-6.5Z").toPath()
 private val redEmbers = PathParser().parsePathString("m14 21 2 3-2 2-1.6-2Z M84 83l2 2-2 2-2-2Z").toPath()
+private val frostCrystal = PathParser().parsePathString("M0-7L2-2L7 0L2 2L0 7L-2 2L-7 0L-2-2Z").toPath()
 
 /** Векторные рамки общих пресетов AniPulse. Геометрия задана в поле 100 × 100, как на сайте. */
 @Composable
@@ -205,7 +207,20 @@ private fun DrawScope.drawFrameDetails(style: FrameStyle, orbitAngle: Float) {
                 drawCircle(ember, 1f, Offset(10f, 28f))
             }
         }
+        FrameStyle.Frost -> {
+            rotate(orbitAngle, pivot = frameCenter) {
+                frameDetail(50f, 3f, 0f, .78f) { drawFrostCrystal() }
+                frameDetail(89f, 74f, 20f, .70f) { drawFrostCrystal() }
+                frameDetail(11f, 74f, -20f, .70f) { drawFrostCrystal() }
+                frameDetail(83f, 19f, 45f, .55f) { drawFrostCrystal() }
+            }
+        }
     }
+}
+
+private fun DrawScope.drawFrostCrystal() {
+    drawPath(frostCrystal, Color(0xFFE0F7FF))
+    drawPath(frostCrystal, Color(0xFF38BDF8), style = Stroke(0.9f))
 }
 
 private fun DrawScope.drawFoxEar() {

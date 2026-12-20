@@ -10,16 +10,45 @@ object PlayerUiPrefs {
     private const val PREFS_NAME = "anipulse_player_ui"
     private const val KEY_ANIME4K = "anime4k_enabled"
     private const val KEY_AUTO_SKIP_ENDING = "auto_skip_ending"
+    private const val KEY_ACCENT_THEME = "plus_accent_theme"
+    private const val KEY_VIDEO_GRADE = "plus_video_grade"
     private const val KEY_END_DONATE_DISMISSED_UNTIL = "end_donate_dismissed_until"
     private const val KEY_MILESTONE_DISMISSED_UNTIL = "milestone_donate_dismissed_until"
     private const val KEY_WATCHED_EP_KEYS = "milestone_watched_ep_keys"
     private const val MAX_TRACKED_KEYS = 50
 
-    const val MILESTONE_EPISODES_THRESHOLD = 5
-    const val MILESTONE_COOLDOWN_DAYS = 45
+    const val MILESTONE_EPISODES_THRESHOLD = 10
+    const val MILESTONE_COOLDOWN_DAYS = 30
+
+    val accentThemeFlow = kotlinx.coroutines.flow.MutableStateFlow("default")
+    val previewAccentFlow = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun getAccentTheme(context: Context): String {
+        val v = prefs(context).getString(KEY_ACCENT_THEME, "default").orEmpty().ifBlank { "default" }
+        if (accentThemeFlow.value != v) accentThemeFlow.value = v
+        return v
+    }
+
+    fun setAccentTheme(context: Context, theme: String) {
+        val safe = theme.trim().lowercase().takeIf {
+            it in setOf("default", "oled", "kitsune", "neon", "sakura", "crimson", "emerald")
+        } ?: "default"
+        prefs(context).edit().putString(KEY_ACCENT_THEME, safe).apply()
+        accentThemeFlow.value = safe
+    }
+
+    fun getVideoGrade(context: Context): String =
+        prefs(context).getString(KEY_VIDEO_GRADE, "none").orEmpty().ifBlank { "none" }
+
+    fun setVideoGrade(context: Context, grade: String) {
+        val safe = grade.trim().lowercase().takeIf {
+            it in setOf("none", "night", "vivid", "cinema")
+        } ?: "none"
+        prefs(context).edit().putString(KEY_VIDEO_GRADE, safe).apply()
+    }
 
     fun isAnime4kEnabled(context: Context): Boolean =
         prefs(context).getBoolean(KEY_ANIME4K, false)
@@ -142,6 +171,10 @@ object PlayerUiPrefs {
         editor.remove(KEY_WATCHED_EP_KEYS)
         editor.remove(KEY_END_DONATE_DISMISSED_UNTIL)
         editor.remove(KEY_MILESTONE_DISMISSED_UNTIL)
+        editor.remove(KEY_ACCENT_THEME)
+        editor.remove(KEY_VIDEO_GRADE)
+        accentThemeFlow.value = "default"
+        previewAccentFlow.value = null
         sp.all.keys
             .filter { it.startsWith("seen_achievements_") }
             .forEach { editor.remove(it) }

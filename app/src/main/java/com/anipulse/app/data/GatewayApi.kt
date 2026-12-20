@@ -92,18 +92,39 @@ data class SupporterInfoDto(
     val until: Long? = null,
     val since: Long? = null,
     val hideName: Boolean = false,
+    val plusActive: Boolean = false,
+    val plusUntil: Long? = null,
+    val plusMonths: Int = 0,
+    val plusGrace: Boolean = false,
+    val plusTrialUsed: Boolean = false,
+    val patronActive: Boolean = false,
+    val patronTier: String? = null,
+    val patronTotalRub: Int = 0,
+    val accentTheme: String = "default",
+    val banner: String = "none",
+    val bannerRev: Int = 0,
+    val tgLinked: Boolean = false,
+    val tgUsername: String = "",
+    val tgPushEnabled: Boolean = true,
+    val tgDubFilter: String = "",
+    val tgTag: String = "",
 )
 
 @Serializable
 data class SupporterUpdateRequest(
     val frame: String? = null,
     val hideName: Boolean? = null,
+    val accentTheme: String? = null,
+    val bannerPreset: String? = null,
+    val tgPushEnabled: Boolean? = null,
+    val tgDubFilter: String? = null,
 )
 
 @Serializable
 data class AdminSupporterRequest(
     val nick: String,
     val days: Int? = null,
+    val kind: String? = null,
     val revoke: Boolean? = null,
 )
 
@@ -122,7 +143,19 @@ data class PublicSupporterDto(
     val avatarRev: Int = 0,
     val frame: String = "none",
     val tier: String? = null,
+    val plusActive: Boolean = false,
+    val plusMonths: Int = 0,
+    val patronActive: Boolean = false,
+    val patronTier: String? = null,
     val since: Long? = null,
+)
+
+@Serializable
+data class MonthlyGoalStageDto(
+    val stage: Int = 1,
+    val rub: Int = 3000,
+    val title: String = "",
+    val reached: Boolean = false,
 )
 
 @Serializable
@@ -133,9 +166,78 @@ data class DonateConfigResponse(
     val showMonthlyCount: Boolean = false,
     val monthlyCollectedRub: Int = 0,
     val monthlyGoalRub: Int = 3000,
+    val monthlyBaseGoalRub: Int = 3000,
+    val monthlyStage: Int = 1,
+    val monthlyStageTitle: String = "",
+    val monthlyStages: List<MonthlyGoalStageDto> = emptyList(),
     val monthlyPercent: Int = 0,
     val monthlyLabel: String = "",
     val supporters: List<PublicSupporterDto> = emptyList(),
+)
+
+@Serializable
+data class ShikimoriImportRequest(
+    val nickname: String,
+    val includeHold: Boolean = false,
+)
+
+@Serializable
+data class ShikimoriImportResponse(
+    val ok: Boolean = false,
+    val nick: String = "",
+    val imported: Int = 0,
+    val skipped: Int = 0,
+    val totalFound: Int = 0,
+    val error: String? = null,
+)
+
+@Serializable
+data class MomentItemDto(
+    val id: String = "",
+    val animeId: Long = 0,
+    val animeTitle: String = "",
+    val episode: Int = 1,
+    val timeSec: Int = 0,
+    val dub: String = "",
+    val note: String = "",
+    val createdAt: Long = 0,
+)
+
+@Serializable
+data class MomentsResponse(
+    val moments: List<MomentItemDto> = emptyList(),
+)
+
+@Serializable
+data class CreateMomentRequest(
+    val animeId: Long,
+    val animeTitle: String,
+    val episode: Int,
+    val timeSec: Int,
+    val dub: String = "",
+    val note: String = "",
+)
+
+@Serializable
+data class CreateMomentResponse(
+    val ok: Boolean = false,
+    val moment: MomentItemDto? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class MomentDeleteResponse(
+    val ok: Boolean = false,
+)
+
+@Serializable
+data class TgLinkCodeResponse(
+    val ok: Boolean = false,
+    val code: String = "",
+    val botUsername: String = "anipulsetv_bot",
+    val deepLink: String = "",
+    val expiresAt: Long = 0,
+    val error: String? = null,
 )
 
 @Serializable
@@ -511,6 +613,40 @@ interface GatewayApi {
     suspend fun updateSupporter(
         @retrofit2.http.Header("Authorization") bearer: String,
         @retrofit2.http.Body body: SupporterUpdateRequest,
+    ): SupporterUpdateResponse
+
+    @retrofit2.http.POST("import/shikimori")
+    suspend fun importShikimori(
+        @retrofit2.http.Header("Authorization") bearer: String,
+        @retrofit2.http.Body body: ShikimoriImportRequest,
+    ): ShikimoriImportResponse
+
+    @GET("moments")
+    suspend fun moments(
+        @retrofit2.http.Header("Authorization") bearer: String,
+        @retrofit2.http.Query("animeId") animeId: Long? = null,
+    ): MomentsResponse
+
+    @retrofit2.http.POST("moments")
+    suspend fun createMoment(
+        @retrofit2.http.Header("Authorization") bearer: String,
+        @retrofit2.http.Body body: CreateMomentRequest,
+    ): CreateMomentResponse
+
+    @retrofit2.http.DELETE("moments")
+    suspend fun deleteMoment(
+        @retrofit2.http.Header("Authorization") bearer: String,
+        @retrofit2.http.Query("id") id: String,
+    ): MomentDeleteResponse
+
+    @retrofit2.http.POST("auth/tg-link-code")
+    suspend fun createTgLinkCode(
+        @retrofit2.http.Header("Authorization") bearer: String,
+    ): TgLinkCodeResponse
+
+    @retrofit2.http.POST("auth/tg-unlink")
+    suspend fun unlinkTg(
+        @retrofit2.http.Header("Authorization") bearer: String,
     ): SupporterUpdateResponse
 
     @GET("sync")

@@ -1,6 +1,7 @@
 package com.anipulse.app.ui.theme
 
 import android.os.Build
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -20,16 +21,25 @@ import androidx.compose.ui.text.font.FontWeight
 import com.anipulse.app.R
 
 val LocalAniPulseDark = compositionLocalOf { true }
+val LocalAniPulseAccent = compositionLocalOf { "default" }
 
 object AniPulseTokens {
     val Magenta = Color(0xFFFF4D8D)
     val Violet = Color(0xFF7C4DFF)
 
     val ElevatedSurface: Color
-        @Composable get() = if (LocalAniPulseDark.current) Color(0xFF14141C) else Color(0xFFFFFFFF)
+        @Composable get() = when {
+            !LocalAniPulseDark.current -> Color(0xFFFFFFFF)
+            LocalAniPulseAccent.current == "oled" -> Color(0xFF050508)
+            else -> Color(0xFF14141C)
+        }
 
     val CardSurface: Color
-        @Composable get() = if (LocalAniPulseDark.current) Color(0xFF191821) else Color(0xFFFFFFFF)
+        @Composable get() = when {
+            !LocalAniPulseDark.current -> Color(0xFFFFFFFF)
+            LocalAniPulseAccent.current == "oled" -> Color(0xFF0B0B10)
+            else -> Color(0xFF191821)
+        }
 
     val RatingGold: Color
         @Composable get() = if (LocalAniPulseDark.current) Color(0xFFF5C542) else Color(0xFFD97706)
@@ -54,7 +64,6 @@ private val DarkColors = darkColorScheme(
     outlineVariant = Color(0xFF24242F),
 )
 
-// Светлая тема AniPulse: чистый минимализм, мягкий светлый фон, белые карточки, фирменный розовый пульс
 private val LightColors = lightColorScheme(
     primary = Color(0xFFE62E73),
     onPrimary = Color.White,
@@ -73,6 +82,83 @@ private val LightColors = lightColorScheme(
     outline = Color(0xFFCBD0DF),
     outlineVariant = Color(0xFFE2E4EC),
 )
+
+/** Применяет палитру AniPulse Plus поверх базовой тёмной или светлой схемы Obsidian Cinema. */
+fun applyAccentPalette(base: ColorScheme, darkTheme: Boolean, accentTheme: String): ColorScheme =
+    when (accentTheme.lowercase()) {
+        "oled" -> if (darkTheme) {
+            base.copy(
+                background = Color(0xFF000000),
+                surface = Color(0xFF0B0B10),
+                surfaceVariant = Color(0xFF14141D),
+                outline = Color(0xFF2D2D3D),
+                outlineVariant = Color(0xFF1A1A26),
+                primary = Color(0xFF38BDF8),
+                onPrimary = Color(0xFF030712),
+                primaryContainer = Color(0xFF0C2233),
+                onPrimaryContainer = Color(0xFFBAE6FD),
+                secondary = Color(0xFF818CF8),
+            )
+        } else {
+            base.copy(primary = Color(0xFF0284C7), onPrimary = Color.White, secondary = Color(0xFF4F46E5))
+        }
+        "kitsune" -> if (darkTheme) {
+            base.copy(
+                primary = Color(0xFFF59E0B),
+                onPrimary = Color(0xFF140C02),
+                primaryContainer = Color(0xFF332106),
+                onPrimaryContainer = Color(0xFFFDE68A),
+                secondary = Color(0xFFEA580C),
+            )
+        } else {
+            base.copy(primary = Color(0xFFD97706), onPrimary = Color.White, secondary = Color(0xFFC2410C))
+        }
+        "neon" -> if (darkTheme) {
+            base.copy(
+                primary = Color(0xFF22D3EE),
+                onPrimary = Color(0xFF04131A),
+                primaryContainer = Color(0xFF0B2A36),
+                onPrimaryContainer = Color(0xFFA5F3FC),
+                secondary = Color(0xFF818CF8),
+            )
+        } else {
+            base.copy(primary = Color(0xFF0891B2), onPrimary = Color.White, secondary = Color(0xFF6366F1))
+        }
+        "sakura" -> if (darkTheme) {
+            base.copy(
+                primary = Color(0xFFF472B6),
+                onPrimary = Color(0xFF1B0612),
+                primaryContainer = Color(0xFF351328),
+                onPrimaryContainer = Color(0xFFFBCFE8),
+                secondary = Color(0xFFC084FC),
+            )
+        } else {
+            base.copy(primary = Color(0xFFDB2777), onPrimary = Color.White, secondary = Color(0xFF9333EA))
+        }
+        "crimson" -> if (darkTheme) {
+            base.copy(
+                primary = Color(0xFFF43F5E),
+                onPrimary = Color.White,
+                primaryContainer = Color(0xFF3A101B),
+                onPrimaryContainer = Color(0xFFFECDD3),
+                secondary = Color(0xFFBE123C),
+            )
+        } else {
+            base.copy(primary = Color(0xFFE11D48), onPrimary = Color.White, secondary = Color(0xFF9F1239))
+        }
+        "emerald" -> if (darkTheme) {
+            base.copy(
+                primary = Color(0xFF10B981),
+                onPrimary = Color(0xFF03150E),
+                primaryContainer = Color(0xFF082D21),
+                onPrimaryContainer = Color(0xFFA7F3D0),
+                secondary = Color(0xFF06B6D4),
+            )
+        } else {
+            base.copy(primary = Color(0xFF059669), onPrimary = Color.White, secondary = Color(0xFF0891B2))
+        }
+        else -> base
+    }
 
 @OptIn(ExperimentalTextApi::class)
 private val Onest = FontFamily(
@@ -96,17 +182,22 @@ private val aniPulseTypography = with(baseTypography) {
 @Composable
 fun AnimeLibTheme(
     darkTheme: Boolean = true,
+    accentTheme: String = "default",
     dynamicColor: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
-    val colorScheme = when {
+    val baseScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         darkTheme -> DarkColors
         else -> LightColors
     }
-    CompositionLocalProvider(LocalAniPulseDark provides darkTheme) {
+    val colorScheme = applyAccentPalette(baseScheme, darkTheme, accentTheme)
+    CompositionLocalProvider(
+        LocalAniPulseDark provides darkTheme,
+        LocalAniPulseAccent provides accentTheme,
+    ) {
         MaterialTheme(colorScheme = colorScheme, typography = aniPulseTypography, content = content)
     }
 }
