@@ -83,9 +83,8 @@ before(async () => {
   tokenUser2 = login2.json.token;
 });
 
-after(() => {
-  if (gateway && !gateway.killed) gateway.kill();
-  fs.rmSync(data, { recursive: true, force: true });
+after(async () => {
+  await require('./_cleanup').stopChildAndCleanup(gateway, data);
 });
 
 test('leaderboard returns sorted ranks and stats based on synced progress', async () => {

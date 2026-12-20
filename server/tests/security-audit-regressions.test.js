@@ -134,9 +134,8 @@ before(async () => {
   });
 });
 
-after(() => {
-  if (gateway && !gateway.killed) gateway.kill();
-  fs.rmSync(data, { recursive: true, force: true });
+after(async () => {
+  await require('./_cleanup').stopChildAndCleanup(gateway, data);
 });
 
 test('pre-ATO: unverified user cannot create OAuth link code and reset clears pre-linked socials', async () => {

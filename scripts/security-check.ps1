@@ -270,6 +270,23 @@ if ($unpinnedActions.Count -gt 0) {
   Write-Ok "Все GitHub Actions во всех 3 репозиториях закреплены по полному commit SHA"
 }
 
+# Проверка отсутствия немого маскирования сбоев Semgrep через '|| true'
+$maskedSemgrep = @()
+foreach ($repoPath in @($WebRepo, $AppRepo, $TgRepo)) {
+  $secWf = Join-Path $repoPath ".github\workflows\security.yml"
+  if (Test-Path $secWf) {
+    $secText = [System.IO.File]::ReadAllText($secWf)
+    if ($secText -match '--metrics\s+off\s*\|\|\s*true') {
+      $maskedSemgrep += (Split-Path $repoPath -Leaf)
+    }
+  }
+}
+if ($maskedSemgrep.Count -gt 0) {
+  Write-Fail "Обнаружен '|| true' на semgrep scan в security.yml: $($maskedSemgrep -join ', ')"
+} else {
+  Write-Ok "Semgrep во всех 3 репозиториях не маскирует ошибки запуска через '|| true'"
+}
+
 # Проверка pnpm audit --prod в anipulse-web
 Push-Location $WebRepo
 try {
@@ -343,6 +360,20 @@ if ($RemoteStat) {
     } else {
       Write-Ok "NL Edge VPS: все секреты Caddy, релея, бота и OAuth закрыты правами 0600"
     }
+  }
+
+  # Проверка шифрованных бэкапов на Москве и off-site репликации на NL (без копирования ключа на NL)
+  $mskEnc = ssh -o BatchMode=yes -o ConnectTimeout=15 root@anipulsetv.ru "stat -c '%a|%n' /etc/anipulse/backup.key 2>/dev/null; ls -1t /opt/anipulse/backups/anipulse-backup-*.json.gz.enc 2>/dev/null | head -n 1 | xargs -r stat -c '%a|%s|%n'"
+  $nlEnc = ssh -o BatchMode=yes -o ConnectTimeout=15 root@anipulsetv.duckdns.org "test ! -e /etc/anipulse/backup.key && echo KEY_ABSENT; ls -1t /opt/anipulse/backups-moscow/anipulse-backup-*.json.gz.enc 2>/dev/null | head -n 1 | xargs -r stat -c '%a|%s|%n'"
+  if (($mskEnc -match '^(440|400|600)\|/etc/anipulse/backup\.key') -and ($mskEnc -match '(?m)^600\|\d+\|/opt/anipulse/backups/.*\.json\.gz\.enc')) {
+    Write-Ok "Moscow VPS: ключ /etc/anipulse/backup.key (0440) и шифрованный бэкап *.json.gz.enc (0600) на месте"
+  } else {
+    Write-Finding "Moscow VPS: не подтверждены /etc/anipulse/backup.key или свежий шифрованный бэкап *.json.gz.enc (0600)"
+  }
+  if (($nlEnc -match 'KEY_ABSENT') -and ($nlEnc -match '(?m)^600\|\d+\|/opt/anipulse/backups-moscow/.*\.json\.gz\.enc')) {
+    Write-Ok "NL Edge VPS: off-site реплика *.json.gz.enc (0600) на месте, ключ backup.key отсутствует"
+  } else {
+    Write-Finding "NL Edge VPS: не подтверждена off-site реплика *.json.gz.enc (0600) или обнаружен лишний backup.key"
   }
 }
 

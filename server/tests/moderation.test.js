@@ -193,9 +193,8 @@ before(async () => {
   adminToken = login.json.token;
 });
 
-after(() => {
-  if (gateway && !gateway.killed) gateway.kill();
-  fs.rmSync(dataDir, { recursive: true, force: true });
+after(async () => {
+  await require('./_cleanup').stopChildAndCleanup(gateway, dataDir);
 });
 
 test('admin sees the immutable evidence snapshot', async () => {

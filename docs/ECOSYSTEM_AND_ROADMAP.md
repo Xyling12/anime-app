@@ -10,16 +10,16 @@
 
 | Репозиторий | Назначение | Основная ветка | Автотесты и локальный гейт | CI / Security в GitHub Actions | Профильные скиллы |
 |---|---|---|---|---|---|
-| [`anime-app`](../README.md) | Android / Планшеты / Android TV / Яндекс ТВ (`app/`) + API-шлюз `/alapi/*` и HLS-ретранслятор (`server/`) | `main` | `node --test "server/tests/*.test.js"` (97 тестов), `./gradlew testDirectDebugUnitTest` | `ci.yml`, `security.yml` (Gitleaks, Semgrep Kotlin/Android, NPM Audit, Trivy) | `anipulse-qa-devices`, `anipulse-release-deploy`, `anipulse-security` |
+| [`anime-app`](../README.md) | Android / Планшеты / Android TV / Яндекс ТВ (`app/`) + API-шлюз `/alapi/*` и HLS-ретранслятор (`server/`) | `main` | `node --test "server/tests/*.test.js"` (103 теста), `./gradlew testDirectDebugUnitTest` | `ci.yml`, `security.yml` (Gitleaks, Semgrep Kotlin/Android/JS, NPM Audit, Trivy Gradle lock) | `anipulse-qa-devices`, `anipulse-release-deploy`, `anipulse-security` |
 | `../anipulse-web` | Боевой сайт `https://anipulsetv.ru` и зеркало `:8443` (Next.js 16.4, React 19, Tailwind CSS 4, `hls.js`) | `master` | `npm run check` (`eslint --max-warnings=0 && tsc --noEmit`), `npm run build`, `npm run check:site` | `ci.yml`, `docker-publish.yml` (BuildKit GHA cache), `deploy.yml` (`check-site` + `IndexNow`), `security.yml` | `anipulse-parity` |
-| `../AnimuPuls_TG` | Telegram Forum-бот (5 топиков), VK-автопостинг и конвейер YouTube Shorts / VK Клипов / TikTok | `main` | `.\.venv\Scripts\python.exe -m pytest tests -m "not network" -q` (419 тестов) | `ci.yml` (Python 3.12/3.13 + LF/bash check), `security.yml` (Gitleaks, Semgrep Python, Trivy) | `anipulse-tg-ops` |
+| `../AnimuPuls_TG` | Telegram Forum-бот (5 топиков), VK-автопостинг и конвейер YouTube Shorts / VK Клипов / TikTok | `main` | `.\.venv\Scripts\python.exe -m pytest tests -m "not network" -q` (429 тестов) | `ci.yml` (Python 3.12/3.13 + LF/bash check), `security.yml` (Gitleaks, Semgrep Python, Trivy) | `anipulse-tg-ops` |
 
 ### Боевые узлы (двухсерверная схема)
 
 | Узел | Публичный вход | Сервисы и порты | Назначение и ограничения |
 |---|---|---|---|
-| **Основной VPS (Москва)** | `https://anipulsetv.ru` (`:80`, `:443`) | Docker `anipulse-web-web-1` (`127.0.0.1:8091`), `anipulse-gateway.service` (`127.0.0.1:8090`, `MemoryMax=512M`), `anipulse-backup.timer` (`03:40 UTC`), `caddy` | Основной SSR-фронтенд, API-шлюз `/alapi/*` (с автопереключением Shikimori/метаданных на NL-прокси при обрывах TLS ТСПУ), JSON-базы пользователей/синхронизации/донатов, приём баг-репортов (`bug-report-store.js`), ежедневные сжатые бэкапы (14 снимков `0600` в `/opt/anipulse/backups`). |
-| **Edge-зеркало и бот-VPS (Нидерланды)** | `https://anipulsetv.duckdns.org:8443` (`:80` -> `:8443`) | `caddy` (`:80`, `:8443`), `anipulse-hls-relay.service` (`127.0.0.1:8095`, `MemoryMax=128M`), `anipulse-bot.service` + 3 таймера (`shorts`, `moment`, `vk-post`) | Зеркало сайта и API под VPN; стриминг Kodik HLS по HMAC-SHA256 подписи (`/hls/*`); доставка мгновенных уведомлений владельцу в Telegram (`/internal/tg-notify`); круглосуточная работа `AnimuPuls_TG` (автозалив YouTube на паузе `YOUTUBE_UPLOAD_PAUSED=1`, VK/TikTok работают штатно). **Порт `:443` занят `xray` — никогда не трогать `xray` и не менять `https_port 8443`.** |
+| **Основной VPS (Москва)** | `https://anipulsetv.ru` (`:80`, `:443`) | Docker `anipulse-web-web-1` (`127.0.0.1:8091`), `anipulse-gateway.service` (`127.0.0.1:8090`, `MemoryMax=512M`), `anipulse-backup.timer` (`03:40 UTC`), `anipulse-backup-sync.timer` (`03:55 UTC`), `caddy` | Основной SSR-фронтенд, API-шлюз `/alapi/*` (с автопереключением Shikimori/метаданных на NL-прокси при обрывах TLS ТСПУ), JSON-базы (`0600`), приём баг-репортов (`bug-report-store.js`), ежедневные `AES-256-GCM` бэкапы (`/etc/anipulse/backup.key` `0440`, 14 снимков `*.json.gz.enc` `0600`) с off-site репликацией на NL. |
+| **Edge-зеркало и бот-VPS (Нидерланды)** | `https://anipulsetv.duckdns.org:8443` (`:80` -> `:8443`) | `caddy` (`:80`, `:8443`), `anipulse-hls-relay.service` (`127.0.0.1:8095`, `MemoryMax=128M`), `anipulse-bot.service` + 3 таймера (`shorts`, `moment`, `vk-post`), forced-command `/usr/local/sbin/anipulse-backup-recv` | Зеркало сайта и API под VPN; стриминг Kodik HLS по HMAC-SHA256 подписи (`/hls/*`); доставка мгновенных уведомлений владельцу в Telegram (`/internal/tg-notify`, IP ACL Москвы); приём off-site `*.json.gz.enc` в `/opt/anipulse/backups-moscow/` (`0600`, без ключа расшифровки); круглосуточная работа `AnimuPuls_TG` (`YOUTUBE_UPLOAD_PAUSED=1`, VK/TikTok активны). **Порт `:443` занят `xray` — никогда не трогать `xray` и не менять `https_port 8443`.** |
 
 ### Обязательные команды конвейера
 
@@ -27,16 +27,16 @@
 # 1. Быстрая диагностика локального окружения и охранных инвариантов (< 5 сек)
 powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\preflight.ps1 -RunSecurity
 
-# 2. Read-only проверка прав доступа (0600) на обоих VPS без чтения секретов
-powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\security-check.ps1 -RemoteStat
+# 2. Строгая read-only проверка безопасности, прав (0600) и off-site бэкапов на обоих VPS
+powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\security-check.ps1 -Strict -RemoteStat
 
-# 3. Полный последовательный прогон всех проверок и тестов (Security -> Gateway -> TG Bot -> Web -> Android + остановка демона Gradle)
+# 3. Полный последовательный прогон всех проверок и тестов (Security -Strict -> Gateway -> TG Bot -> Web -> Android + остановка демона Gradle)
 powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\preflight.ps1 -RunSecurity -RunTests
 
 # 4. Сверка баг-репортов и крашей перед новой волной фиксов или повышением versionCode
 ssh -o BatchMode=yes root@anipulsetv.ru "node /opt/anipulse/bug-report-store.js --days 30"
 
-# 5. Read-only сверка отсутствия дрейфа между git и обоими серверами (24 файла)
+# 5. Read-only сверка отсутствия дрейфа между git и обоими серверами (28 файлов)
 & "C:\Program Files\Git\bin\bash.exe" -c "HOST=anipulsetv.ru NL_HOST=anipulsetv.duckdns.org ./server/deploy/check-deploy-drift.sh"
 
 # 6. Статусы и публикация в RuStore (с автоудалением старого черновика)
@@ -56,8 +56,8 @@ python e:\project\project\anime-app\scripts\rustore_publish.py --list
 ## 2. Зафиксированное состояние проекта (20 декабря 2026, релиз `1.2.6`, `versionCode = 42`)
 
 1. **Релиз `1.2.6 (сборка 42)` выкачен по всем 6 контурам**:
-   - **OTA (`anipulsetv.ru`)**: `AniPulse-v1.2.6.apk` (`14,13 МБ`) и `/alapi/app-version` (`1.2.6 / 42`) в проде; сверка обоих VPS — `24/24`, расхождений `0`.
-   - **Сайт (`anipulsetv.ru` и зеркало `:8443`)**: `anipulse-web@3a7319f` в проде (включая Волну 2 безопасности); `Build`, `Security Scan`, `Deploy to production`, `check-site` и `IndexNow` прошли без ошибок.
+   - **OTA (`anipulsetv.ru`)**: `AniPulse-v1.2.6.apk` (`14,13 МБ`) и `/alapi/app-version` (`1.2.6 / 42`) в проде; сверка обоих VPS — `28/28`, расхождений `0`.
+   - **Сайт (`anipulsetv.ru` и зеркало `:8443`)**: `anipulse-web@4602d07` в проде (включая Волну 2 безопасности и вкладку «История» `/my?tab=history`); `Build`, `Security Scan`, `Deploy to production`, `check-site` и `IndexNow` прошли без ошибок.
    - **Telegram (`@anipulsetv`, топик `⚡ Обновление` `#470`)**: опубликован релиз с APK (`message_id=693`), топик закрыт обратно.
    - **4PDA (`showtopic=1130694`, пост `#1`)**: обновлена шапка до `1.2.6 (42)` от `20.12.2026`, загружен APK (`attachment=36811224`), `1.2.5` перенесена в «Прошлые версии», `0` лишних вложений.
    - **RuStore (`com.anipulse.app`)**: `1.2.6 (42)` загружен и находится в статусе **`MODERATION`** (`version_id=2065043682`); активна `1.2.1` (`4,9★`, `21 оценка / 9 отзывов`, `1 тыс.+` установок). Готовый ASO-текст карточки подготовлен в [`docs/RUSTORE_ASO.md`](RUSTORE_ASO.md).

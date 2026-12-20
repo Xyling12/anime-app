@@ -76,9 +76,8 @@ before(async () => {
   });
 });
 
-after(() => {
-  if (gateway && !gateway.killed) gateway.kill();
-  fs.rmSync(data, { recursive: true, force: true });
+after(async () => {
+  await require('./_cleanup').stopChildAndCleanup(gateway, data);
 });
 
 test('a flood of fresh addresses does not reset an existing login block', async () => {

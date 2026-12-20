@@ -162,9 +162,8 @@ before(async () => {
   fs.writeFileSync(path.join(dataDir, 'avatars', '1.img'), 'alice avatar');
 });
 
-after(() => {
-  if (gateway && !gateway.killed) gateway.kill();
-  fs.rmSync(dataDir, { recursive: true, force: true });
+after(async () => {
+  await require('./_cleanup').stopChildAndCleanup(gateway, dataDir);
 });
 
 test('a failed auxiliary cleanup leaves the account authenticated so deletion can be retried', async () => {

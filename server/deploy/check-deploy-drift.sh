@@ -66,6 +66,12 @@ compare_host() {
     return
   fi
 
+  if [ "$mode" = "skip-header" ] && grep -q '<SERVER_IP_DASHED>' "$fetched"; then
+    red "  [ОШИБКА]      $title — на сервере остался незаменённый плейсхолдер <SERVER_IP_DASHED>"
+    drift=$((drift + 1))
+    return
+  fi
+
   local remote_sum local_sum
   remote_sum=$(normalize "$fetched" "$mode" | sha256sum | cut -d' ' -f1)
   local_sum=$(normalize "$REPO_DIR/$local_file" "$mode" | sha256sum | cut -d' ' -f1)

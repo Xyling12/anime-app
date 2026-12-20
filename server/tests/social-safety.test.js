@@ -141,9 +141,8 @@ before(async () => {
   fs.writeFileSync(path.join(dataDir, 'avatars', '3.img'), 'reported custom avatar');
 });
 
-after(() => {
-  if (gateway && !gateway.killed) gateway.kill();
-  fs.rmSync(dataDir, { recursive: true, force: true });
+after(async () => {
+  await require('./_cleanup').stopChildAndCleanup(gateway, dataDir);
 });
 
 test('guest never receives exact presence', async () => {

@@ -47,7 +47,7 @@ before(async () => {
   const login = await api('/alapi/auth/login', 'POST', { login: 'SyncUser', password: 'Pass-2026' });
   token = login.json.token; assert.equal(login.status, 200);
 });
-after(() => { if (gateway && !gateway.killed) gateway.kill(); fs.rmSync(data, { recursive: true, force: true }); });
+after(async () => { await require('./_cleanup').stopChildAndCleanup(gateway, data); });
 
 test('sync keeps the newest progress and favorite tombstones', async () => {
   let result = await api('/alapi/sync', 'POST', { progress: [{ animeId: 42, episode: 1, positionMs: 5000, durationMs: 100000, updatedAt: 100 }], favorites: [{ animeId: 42, title: 'Title', status: 'watching', updatedAt: 100 }] });

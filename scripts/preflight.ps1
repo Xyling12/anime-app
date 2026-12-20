@@ -7,7 +7,7 @@
     1. Свободную оперативную и виртуальную (commit) память Windows и тяжёлые фоновые процессы.
     2. Состояние git (чистота, расхождение с origin), активный core.hooksPath=.githooks и LF-окончания
        всех хуков, shell-скриптов и systemd-юнитов во всех 3 репозиториях.
-    3. Наличие всех 4 профильных скиллов экосистемы (.agents/skills/*/SKILL.md).
+    3. Наличие всех 5 профильных скиллов экосистемы (.agents/skills/*/SKILL.md).
     4. Синхронизацию версий между app/build.gradle.kts, server/app-version.json,
        server/deploy/app-version.json и anipulse-web/src/lib/app-meta.ts.
     5. (По флагу -RunTests) Строго последовательный прогон автотестов и проверок:
@@ -163,9 +163,9 @@ if (
 
 if ($RunSecurity) {
   $secScript = Join-Path $PSScriptRoot "security-check.ps1"
-  & powershell -ExecutionPolicy Bypass -File $secScript -RootDir $RootDir
+  & powershell -ExecutionPolicy Bypass -File $secScript -Strict -RootDir $RootDir
   if ($LASTEXITCODE -ne 0) {
-    Write-Fail "Охранная проверка безопасности (security-check.ps1) обнаружила ошибки"
+    Write-Fail "Охранная проверка безопасности (security-check.ps1 -Strict) обнаружила ошибки"
   }
 }
 

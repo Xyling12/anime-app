@@ -107,9 +107,8 @@ before(async () => {
   tokenAdmin = (await api('/alapi/auth/login', 'POST', { login: 'SiteAdmin', password: 'Pass-2' })).json.token;
 });
 
-after(() => {
-  if (gateway && !gateway.killed) gateway.kill();
-  fs.rmSync(data, { recursive: true, force: true });
+after(async () => {
+  await require('./_cleanup').stopChildAndCleanup(gateway, data);
 });
 
 test('donate unit helpers validate labels, durations, signatures and monthly count threshold', () => {
