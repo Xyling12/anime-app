@@ -188,7 +188,17 @@ setInterval(() => {
 
 const safeLookup = createSafeLookup();
 const FETCH_DEADLINE_MS = 30_000;
-function fetchFollow(urlStr, {
+const PROXY_FALLBACK_HOSTS = new Set([
+  'shikimori.io',
+  'shiki.one',
+  'api.jikan.moe',
+  's4.anilist.co',
+  'cdn.myanimelist.net',
+]);
+const DIRECT_BLOCK_BACKOFF_MS = 5 * 60 * 1000;
+const proxyPreferredHosts = new Map();
+
+function fetchFollowDirect(urlStr, {
   cookieJar = new Map(),
   redirects = 0,
   method = 'GET',
@@ -247,7 +257,7 @@ function fetchFollow(urlStr, {
           : Object.fromEntries(Object.entries(headers).filter(([key]) =>
             !['authorization', 'cookie', 'proxy-authorization'].includes(key.toLowerCase())));
         res.resume();
-        return finish(resolve, fetchFollow(next.toString(), {
+        return finish(resolve, fetchFollowDirect(next.toString(), {
           cookieJar,
           redirects: redirects + 1,
           method: keepMethod ? method : 'GET',
@@ -271,10 +281,43 @@ function fetchFollow(urlStr, {
     deadlineTimer = setTimeout(() => req.destroy(new Error('upstream deadline exceeded')), remainingMs);
     if (typeof deadlineTimer.unref === 'function') deadlineTimer.unref();
     req.on('error', (err) => finish(reject, err));
-    req.setTimeout(25000, () => req.destroy(new Error('timeout')));
+    req.setTimeout(Math.min(25000, remainingMs), () => req.destroy(new Error('timeout')));
     if (body) req.write(body);
     req.end();
   });
+}
+
+async function fetchFollow(urlStr, opts = {}) {
+  let u;
+  try { u = assertSafeHttpsUrl(urlStr); } catch (e) { throw e; }
+  const canProxy = Boolean(KODIK_PROXY) && opts.useProxy !== false && PROXY_FALLBACK_HOSTS.has(u.hostname);
+  if (!canProxy) {
+    return fetchFollowDirect(urlStr, opts);
+  }
+  const now = Date.now();
+  const deadlineAt = opts.deadlineAt || (now + FETCH_DEADLINE_MS);
+  const remainingMs = Math.max(1500, deadlineAt - now);
+  const proxyOpts = {
+    method: opts.method || 'GET',
+    body: opts.body || null,
+    headers: opts.headers || {},
+    redirectAllowed: opts.redirectAllowed || ((from, to) => from.hostname === to.hostname),
+  };
+  const maxBytes = opts.maxBytes || 8 * 1024 * 1024;
+  const blockedUntil = proxyPreferredHosts.get(u.hostname) || 0;
+  if (now < blockedUntil) {
+    try {
+      return await fetchHttpsViaProxy(urlStr, KODIK_PROXY, Math.min(12_000, remainingMs), maxBytes, proxyOpts);
+    } catch (proxyErr) {
+      return fetchFollowDirect(urlStr, { ...opts, deadlineAt: Math.min(deadlineAt, Date.now() + 5000) });
+    }
+  }
+  try {
+    return await fetchFollowDirect(urlStr, { ...opts, deadlineAt: Math.min(deadlineAt, now + 4500) });
+  } catch (directErr) {
+    proxyPreferredHosts.set(u.hostname, Date.now() + DIRECT_BLOCK_BACKOFF_MS);
+    return fetchHttpsViaProxy(urlStr, KODIK_PROXY, Math.min(12_000, Math.max(4000, deadlineAt - Date.now())), maxBytes, proxyOpts);
+  }
 }
 
 // Повтор для JSON-апстримов, отвечающих 5xx. Появился из-за api.aniskip.com:
@@ -316,9 +359,17 @@ const KODIK_PROXY = normalizeProxy(process.env.KODIK_PROXY || (() => {
 
 const tlsModule = require('tls');
 
-// GET по HTTPS через HTTP/HTTPS CONNECT-прокси (для обхода блокировки kodik-api.com в РФ).
-function fetchHttpsViaProxy(urlStr, proxyUrl, timeoutMs = 8000, maxBytes = 512 * 1024) {
+// GET/POST по HTTPS через HTTP/HTTPS CONNECT-прокси (для обхода блокировок РФ / ТСПУ).
+function fetchHttpsViaProxy(urlStr, proxyUrl, timeoutMs = 8000, maxBytes = 512 * 1024, opts = {}) {
+  const {
+    method = 'GET',
+    body = null,
+    headers: extraHeaders = {},
+    redirects = 0,
+    redirectAllowed = (from, to) => from.hostname === to.hostname,
+  } = opts || {};
   return new Promise((resolve, reject) => {
+    if (redirects > 5) return reject(new Error('too many redirects'));
     let target, proxy;
     try {
       target = assertSafeHttpsUrl(urlStr);
@@ -327,6 +378,7 @@ function fetchHttpsViaProxy(urlStr, proxyUrl, timeoutMs = 8000, maxBytes = 512 *
     if (proxy.protocol !== 'http:' && proxy.protocol !== 'https:') {
       return reject(new Error('only http or https proxy is supported'));
     }
+    const startedAt = Date.now();
     let done = false;
     let cleanup = () => {};
     const finish = (fn, val) => {
@@ -374,14 +426,47 @@ function fetchHttpsViaProxy(urlStr, proxyUrl, timeoutMs = 8000, maxBytes = 512 *
       };
       socket.on('error', (e) => finish(reject, e));
       secure.on('error', (e) => finish(reject, e));
+      const reqHeaders = { 'User-Agent': UA, Accept: 'application/json, text/html, image/*, */*', ...extraHeaders };
+      if (body) {
+        if (!Object.keys(reqHeaders).some((key) => key.toLowerCase() === 'content-type')) {
+          reqHeaders['Content-Type'] = 'application/x-www-form-urlencoded';
+        }
+        reqHeaders['Content-Length'] = Buffer.byteLength(body);
+      }
       req = https.request({
         host: target.hostname,
         port: targetPort,
         path: target.pathname + target.search,
-        method: 'GET',
-        headers: { 'User-Agent': UA, Accept: 'application/json, */*' },
+        method,
+        headers: reqHeaders,
         createConnection: () => secure,
       }, (upstream) => {
+        if ([301, 302, 303, 307, 308].includes(upstream.statusCode) && upstream.headers.location) {
+          let next;
+          try { next = assertSafeHttpsUrl(new URL(upstream.headers.location, target)); } catch (e) {
+            upstream.resume();
+            return finish(reject, e);
+          }
+          if (!redirectAllowed(target, next)) {
+            upstream.resume();
+            return finish(reject, new Error('upstream redirect host is not allowed'));
+          }
+          const keepMethod = upstream.statusCode === 307 || upstream.statusCode === 308;
+          const sameOrigin = next.origin === target.origin;
+          const nextHeaders = sameOrigin
+            ? extraHeaders
+            : Object.fromEntries(Object.entries(extraHeaders).filter(([key]) =>
+              !['authorization', 'cookie', 'proxy-authorization'].includes(key.toLowerCase())));
+          upstream.resume();
+          const leftMs = Math.max(1500, timeoutMs - (Date.now() - startedAt));
+          return finish(resolve, fetchHttpsViaProxy(next.toString(), proxyUrl, leftMs, maxBytes, {
+            method: keepMethod ? method : 'GET',
+            body: keepMethod ? body : null,
+            headers: nextHeaders,
+            redirects: redirects + 1,
+            redirectAllowed,
+          }));
+        }
         const ch = []; let received = 0;
         upstream.on('data', (d) => {
           received += d.length;
@@ -397,6 +482,7 @@ function fetchHttpsViaProxy(urlStr, proxyUrl, timeoutMs = 8000, maxBytes = 512 *
         }));
       });
       req.on('error', (e) => finish(reject, e));
+      if (body) req.write(body);
       req.end();
     });
     connectReq.on('error', (e) => finish(reject, e));
