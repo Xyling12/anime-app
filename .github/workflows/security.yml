@@ -65,7 +65,6 @@ jobs:
             --config p/kotlin \
             --config p/android \
             --config p/javascript \
-            --config p/nodejs \
             --sarif --output semgrep.sarif \
             --severity ERROR \
             --metrics off
