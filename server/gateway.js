@@ -1732,7 +1732,11 @@ function sendMail(to, subject, text, html) {
       subject,
       text,
       html,
-      headers: { 'X-Entity-Ref-ID': crypto.randomUUID() },
+      headers: {
+        'X-Entity-Ref-ID': crypto.randomUUID(),
+        'Auto-Submitted': 'auto-generated',
+        'X-Auto-Response-Suppress': 'All',
+      },
     }, (error) => {
       if (error) console.error('SMTP delivery failed:', error.responseCode || error.code || 'unknown');
     });
