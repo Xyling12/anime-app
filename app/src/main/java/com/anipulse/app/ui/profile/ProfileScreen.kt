@@ -134,7 +134,9 @@ fun ProfileScreen(
         val receiver = object : android.content.BroadcastReceiver() {
             override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
                 viewModel.syncFromSettings()
+                viewModel.refreshLocalStats()
                 viewModel.refreshMe()
+                viewModel.refreshStatsAndLeaderboard()
             }
         }
         androidx.core.content.ContextCompat.registerReceiver(
@@ -1477,7 +1479,11 @@ private fun ThemeSelectorCard(
                     .tvFocusHighlight(RoundedCornerShape(10.dp), scaleFocused = 1f),
             ) {
                 Text(
-                    text = "6 палитр, OLED Black и обложка → в кабинете Plus",
+                    text = if (com.anipulse.app.BuildConfig.ENABLE_OTA) {
+                        "6 палитр, OLED Black и обложка → в кабинете Plus"
+                    } else {
+                        "6 палитр, OLED Black и обложка → в кабинете сообщества"
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Bold,
@@ -1680,7 +1686,7 @@ private fun AdminSupporterCard(
 }
 
 @Composable
-private fun AuthDialog(
+internal fun AuthDialog(
     mode: String,
     busy: Boolean,
     error: String?,

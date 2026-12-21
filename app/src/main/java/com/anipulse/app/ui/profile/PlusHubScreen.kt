@@ -1,10 +1,11 @@
 package com.anipulse.app.ui.profile
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,12 +20,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -33,9 +37,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.anipulse.app.BuildConfig
 import com.anipulse.app.ui.common.DonateSupportCard
 import com.anipulse.app.ui.common.PillChip
@@ -51,6 +59,7 @@ private val PLUS_HUB_TABS = listOf(
     "votes" to "Голосование",
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PlusHubScreen(
     initialTab: String = "style",
@@ -60,14 +69,68 @@ fun PlusHubScreen(
 ) {
     val state by viewModel.state.collectAsState()
     val isTv = rememberIsTv()
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var activeTab by remember(initialTab) {
         mutableStateOf(if (PLUS_HUB_TABS.any { it.first == initialTab }) initialTab else "style")
     }
     var supportOpenRequested by remember(openSupportSettings) { mutableStateOf(openSupportSettings) }
+    var authMode by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.refreshMe()
         viewModel.refreshWave3Data()
+    }
+    LaunchedEffect(state.nick) {
+        if (state.nick != null) {
+            authMode = null
+            viewModel.refreshWave3Data()
+        }
+    }
+
+    // Обновляем статус привязки Telegram / оплаты сразу при возврате из браузера или Telegram
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.onResumeRefresh(force = true)
+                viewModel.refreshWave3Data()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Синхронизация после OAuth-входа через Deep Link
+    DisposableEffect(context) {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(ctx: android.content.Context?, intent: android.content.Intent?) {
+                viewModel.syncFromSettings()
+                viewModel.refreshMe()
+                viewModel.refreshWave3Data()
+            }
+        }
+        androidx.core.content.ContextCompat.registerReceiver(
+            context,
+            receiver,
+            android.content.IntentFilter(com.anipulse.app.MainActivity.ACTION_AUTH_CHANGED),
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
+    }
+
+    authMode?.let { mode ->
+        AuthDialog(
+            mode = mode,
+            busy = state.authBusy,
+            error = state.authError,
+            resetCodeSent = state.resetCodeSent,
+            onDismiss = { authMode = null; viewModel.clearAuthError() },
+            onLogin = viewModel::login,
+            onRegister = viewModel::register,
+            onForgot = viewModel::forgotPassword,
+            onReset = viewModel::resetPassword,
+            onOAuthStart = viewModel::markOAuthStarted,
+        )
     }
 
     val screenTitle = if (BuildConfig.ENABLE_OTA) "Кабинет AniPulse Plus" else "Кабинет сообщества"
@@ -121,13 +184,13 @@ fun PlusHubScreen(
                     }
                 }
 
-                // 4 вкладки кабинета
-                Row(
+                // 4 вкладки кабинета — FlowRow, чтобы все 4 вкладки всегда были видны на телефоне и ТВ
+                FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     PLUS_HUB_TABS.forEach { (id, label) ->
                         PillChip(
@@ -152,9 +215,9 @@ fun PlusHubScreen(
                             color = MaterialTheme.colorScheme.surface,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
                         ) {
-                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
-                                    text = "Войдите в аккаунт в «Профиле»",
+                                    text = "Войдите в аккаунт AniPulse",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                 )
@@ -163,6 +226,17 @@ fun PlusHubScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                Button(
+                                    onClick = { authMode = "login" },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1f),
+                                ) {
+                                    Text("Войти или зарегистрироваться", fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                     }

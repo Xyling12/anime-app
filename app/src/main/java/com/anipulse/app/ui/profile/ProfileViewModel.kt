@@ -641,14 +641,19 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
+    /** Пересчитать локальные счётчики (после смены семейного профиля или импорта). */
+    fun refreshLocalStats() {
+        viewModelScope.launch { refreshLocalStatsNow() }
+    }
+
     /** Обновление локальных и серверных счётчиков при возврате на вкладку «Профиль» (с 20с защитой от лишних запросов). */
-    fun onResumeRefresh() {
+    fun onResumeRefresh(force: Boolean = false) {
         val prevNick = _state.value.nick
         val authChanged = settings.authNick != prevNick || (settings.authToken != null && _state.value.userId == 0L)
         syncFromSettings()
         viewModelScope.launch { refreshLocalStatsNow() }
         val now = System.currentTimeMillis()
-        if (!authChanged && now - lastResumeRefreshAtMs < 20_000L) return
+        if (!force && !authChanged && now - lastResumeRefreshAtMs < 20_000L) return
         lastResumeRefreshAtMs = now
         if (!authChanged) refreshMe()
         if (!_state.value.leaderboardBusy) {
@@ -943,6 +948,7 @@ class ProfileViewModel @Inject constructor(
                 if (res.ok) {
                     runCatching { syncRepository.syncAll() }
                     refreshLocalStatsNow()
+                    notifyAuthChanged()
                     _state.update {
                         it.copy(
                             shikiImportBusy = false,
@@ -1021,6 +1027,7 @@ class ProfileViewModel @Inject constructor(
                     )
                 }
                 refreshWave3Data()
+                notifyAuthChanged()
             }.onFailure { e ->
                 _state.update { it.copy(familyProfileBusy = false, familyProfileMessage = e.message ?: "Не удалось переключить профиль") }
             }
@@ -1062,6 +1069,7 @@ class ProfileViewModel @Inject constructor(
             if (_state.value.activeProfileId == id) {
                 runCatching { syncRepository.switchFamilyProfile("main") }
                 refreshLocalStatsNow()
+                notifyAuthChanged()
             }
             runCatching {
                 gateway.mutateFamilyProfile(
