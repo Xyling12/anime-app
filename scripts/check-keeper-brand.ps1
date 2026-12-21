@@ -8,6 +8,8 @@
     - PULSE+
     - AniPulse Plus
     - Старший Хранитель
+    - кабинет* Plus / Подключить Plus / Продлить Plus / статусом Plus / Подробнее о Plus / Авто-пуши Plus
+    - tab=plus / tab=patron / Несгораем
     - patronPermanent = true (в серверном JS)
 
   Без флага -Strict работает в отчётном режиме (код выхода 0) для замера базы до миграции.
@@ -29,8 +31,8 @@ $WebRepo = Join-Path $RootDir "anipulse-web"
 $TgRepo  = Join-Path $RootDir "AnimuPuls_TG"
 
 $ExcludePathRegex = '[\\/](node_modules|\.next|build|out|\.venv|__pycache__|qa-report|docs|\.agents|\.git)[\\/]'
-$TextPattern = 'PULSE\+|AniPulse Plus|Старший Хранитель'
-$ServerPattern = 'PULSE\+|AniPulse Plus|Старший Хранитель|patronPermanent\s*=\s*true'
+$TextPattern = 'PULSE\+|AniPulse Plus|Старший Хранитель|кабинет[а-я]* Plus|Подключить Plus|Продлить Plus|статусом Plus|Подробнее о Plus|Авто-пуши Plus|tab=plus|tab=patron|Несгораем'
+$ServerPattern = "$TextPattern|patronPermanent\s*=\s*true"
 
 $targets = @()
 

@@ -1491,7 +1491,7 @@ private fun ThemeSelectorCard(
             ) {
                 Text(
                     text = if (com.anipulse.app.BuildConfig.ENABLE_OTA) {
-                        "6 палитр, OLED Black и обложка → в кабинете Plus"
+                        "6 палитр, OLED Black и обложка → в кабинете Хранителя"
                     } else {
                         "6 палитр, OLED Black и обложка → в кабинете сообщества"
                     },

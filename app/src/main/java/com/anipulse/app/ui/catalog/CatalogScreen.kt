@@ -36,6 +36,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
@@ -127,12 +130,31 @@ fun CatalogScreen(
                         .weight(1f)
                         .padding(end = if (state.searchQuery.isNotEmpty()) 4.dp else 12.dp)
                         .onPreviewKeyEvent { ev ->
-                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
-                                focusManager.moveFocus(FocusDirection.Down)
-                                true
+                            if (ev.type == KeyEventType.KeyDown) {
+                                when (ev.key) {
+                                    Key.DirectionDown -> {
+                                        focusManager.moveFocus(FocusDirection.Down)
+                                        true
+                                    }
+                                    Key.Enter, Key.NumPadEnter -> {
+                                        viewModel.commitRecentSearch()
+                                        showSearchSuggestions = false
+                                        focusManager.moveFocus(FocusDirection.Down)
+                                        true
+                                    }
+                                    else -> false
+                                }
                             } else false
                         },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(
+                        onSearch = {
+                            viewModel.commitRecentSearch()
+                            showSearchSuggestions = false
+                            focusManager.moveFocus(FocusDirection.Down)
+                        },
+                    ),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                     decorationBox = { innerTextField ->
@@ -177,6 +199,7 @@ fun CatalogScreen(
                             .fillMaxWidth()
                             .tvFocusHighlight(RoundedCornerShape(8.dp), scaleFocused = 1.0f)
                             .clickable {
+                                if (state.searchQuery.isNotBlank()) viewModel.commitRecentSearch()
                                 showSearchSuggestions = false
                                 onTitleClick(anime.id)
                             }
@@ -436,7 +459,10 @@ fun CatalogScreen(
                         PosterCard(
                             anime = anime,
                             pulseRating = state.pulseRatings[anime.id],
-                            onClick = { onTitleClick(anime.id) },
+                            onClick = {
+                                if (state.searchQuery.isNotBlank()) viewModel.commitRecentSearch()
+                                onTitleClick(anime.id)
+                            },
                         )
                     }
                     if (state.isLoading) {

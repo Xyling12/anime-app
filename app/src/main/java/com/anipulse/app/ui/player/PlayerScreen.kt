@@ -104,6 +104,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -1691,18 +1692,25 @@ private fun NativePlayer(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         if (isTv) {
-                            Text(
-                                text = if (seekBarFocused) {
-                                    "Перемотка: ← / → на пульте (удержание — быстрее), OK — пауза"
-                                } else {
-                                    "← / → на полосе или при скрытом меню — перемотка (±10 с)"
-                                },
-                                color = Color.White.copy(alpha = 0.72f),
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.weight(1f).padding(end = 8.dp),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Box(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Surface(
+                                    color = Color.Black.copy(alpha = 0.56f),
+                                    shape = RoundedCornerShape(8.dp),
+                                ) {
+                                    Text(
+                                        text = if (seekBarFocused) {
+                                            "Перемотка: ← / → (удержание — быстрее), OK — пауза"
+                                        } else {
+                                            "← / → — перемотка (±10 с), OK — пауза"
+                                        },
+                                        color = Color.White.copy(alpha = 0.88f),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                         } else {
                             Spacer(Modifier.weight(1f))
                         }
@@ -2116,7 +2124,7 @@ private fun NativePlayer(
                 })
                 Text("Цветокор видео (Хранитель)", color = Color.White, fontWeight = FontWeight.Medium)
                 FlowRow(
-                    modifier = Modifier.width(260.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -2167,7 +2175,7 @@ private fun NativePlayer(
                 }
                 Text("Скорость воспроизведения", color = Color.White, fontWeight = FontWeight.Medium)
                 FlowRow(
-                    modifier = Modifier.width(260.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -2905,7 +2913,7 @@ private fun PlayerSettingsPanel(
     val panel: @Composable (Modifier) -> Unit = { panelModifier ->
         Column(
             panelModifier
-                .width(344.dp)
+                .width(if (isTv) 480.dp else 344.dp)
                 .background(Color(0xFF171722))
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp)
@@ -2927,8 +2935,11 @@ private fun PlayerSettingsPanel(
         }
     }
     if (isTv) {
-        Dialog(onDismissRequest = onDismiss) {
-            panel(Modifier.heightIn(max = 480.dp).clip(RoundedCornerShape(20.dp)))
+        Dialog(
+            onDismissRequest = onDismiss,
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            panel(Modifier.heightIn(max = 500.dp).clip(RoundedCornerShape(20.dp)))
         }
     } else {
         panel(modifier.fillMaxHeight().windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.End)))

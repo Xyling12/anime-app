@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,6 +26,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -81,10 +84,22 @@ fun HomeScreen(
     val isTv = rememberIsTv()
     var donateDialogOpen by remember { mutableStateOf(false) }
     var selectedSupporterNick by remember { mutableStateOf<String?>(null) }
+    val listState = rememberLazyListState()
+    val topItemFocusRequester = remember { FocusRequester() }
+    var initialTopFocused by remember { mutableStateOf(false) }
     LaunchedEffect(viewModel) { viewModel.refreshAchievement() }
+    LaunchedEffect(isTv, continueItems.isNotEmpty(), state.ongoing.isNotEmpty()) {
+        if (isTv && !initialTopFocused && (continueItems.isNotEmpty() || state.ongoing.isNotEmpty())) {
+            initialTopFocused = true
+            listState.scrollToItem(0)
+            kotlinx.coroutines.delay(120)
+            runCatching { topItemFocusRequester.requestFocus() }
+        }
+    }
 
     val homeContent: @Composable BoxScope.() -> Unit = {
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
@@ -103,7 +118,7 @@ fun HomeScreen(
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            items(uniqueContinue, key = { it.animeId }) { item ->
+                            itemsIndexed(uniqueContinue, key = { _, it -> it.animeId }) { idx, item ->
                                 val aired = ongoingAiredMap[item.animeId] ?: 0
                                 val waitingNext = aired > 0 && item.episode > aired
                                 val hasNewEpisode = !waitingNext && (aired > item.episode ||
@@ -127,6 +142,7 @@ fun HomeScreen(
                                         Row(
                                             Modifier
                                                 .weight(1f)
+                                                .then(if (idx == 0) Modifier.focusRequester(topItemFocusRequester) else Modifier)
                                                 .tvFocusHighlight(shape, scaleFocused = 1f)
                                                 .clip(shape)
                                                 .clickable { onTitleClick(item.animeId) }
@@ -237,7 +253,13 @@ fun HomeScreen(
             if (state.ongoing.isNotEmpty()) {
                 item(key = "ongoing") {
                     Column {
-                        AnimeRail("Сейчас выходит", state.ongoing, state.pulseRatings, onTitleClick) { onShowAll(HomeSection.ONGOING) }
+                        AnimeRail(
+                            title = "Сейчас выходит",
+                            items = state.ongoing,
+                            ratings = state.pulseRatings,
+                            onClick = onTitleClick,
+                            firstItemFocusRequester = if (continueItems.isEmpty()) topItemFocusRequester else null,
+                        ) { onShowAll(HomeSection.ONGOING) }
                     }
                 }
             }
@@ -710,6 +732,7 @@ private fun AnimeRail(
     items: List<ShikiAnime>,
     ratings: Map<Long, Double>,
     onClick: (Long) -> Unit,
+    firstItemFocusRequester: FocusRequester? = null,
     onAll: () -> Unit,
 ) {
     val isTablet = rememberAdaptiveLayout().widthClass != WidthClass.COMPACT
@@ -723,10 +746,11 @@ private fun AnimeRail(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        items(uniqueItems, key = { it.id }) { anime ->
+        itemsIndexed(uniqueItems, key = { _, it -> it.id }) { idx, anime ->
             Column(
                 Modifier
                     .width(posterWidth)
+                    .then(if (idx == 0 && firstItemFocusRequester != null) Modifier.focusRequester(firstItemFocusRequester) else Modifier)
                     .tvFocusHighlight(RoundedCornerShape(14.dp), scaleFocused = 1.02f)
                     .clip(RoundedCornerShape(14.dp))
                     .clickable { onClick(anime.id) }
@@ -878,14 +902,10 @@ private fun HomeSupportersCard(
             ) {
                 items(uniqueSupporters, key = { it.userId }) { patron ->
                     val chipShape = CircleShape
-                    val isLegend = patron.tier == "legend"
                     Surface(
                         shape = chipShape,
-                        color = if (isLegend) AniPulseTokens.RatingGold.copy(alpha = 0.08f) else AniPulseTokens.ElevatedSurface,
-                        border = BorderStroke(
-                            1.dp,
-                            if (isLegend) AniPulseTokens.RatingGold.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant,
-                        ),
+                        color = AniPulseTokens.ElevatedSurface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
                             .tvFocusHighlight(chipShape, scaleFocused = 1.03f)
                             .clip(chipShape)
@@ -904,14 +924,6 @@ private fun HomeSupportersCard(
                                 accountId = patron.userId,
                                 supporterFrame = patron.frame,
                             )
-                            if (isLegend) {
-                                Icon(
-                                    Icons.Filled.Star,
-                                    contentDescription = "Хранитель",
-                                    tint = AniPulseTokens.RatingGold,
-                                    modifier = Modifier.size(12.dp),
-                                )
-                            }
                             Text(
                                 text = patron.nick,
                                 style = MaterialTheme.typography.labelMedium,

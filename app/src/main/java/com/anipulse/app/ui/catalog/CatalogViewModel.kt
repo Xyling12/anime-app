@@ -40,7 +40,7 @@ class CatalogViewModel @Inject constructor(
     private val settings: com.anipulse.app.data.SettingsStore,
 ) : ViewModel() {
 
-    private val _state = MutableStateFlow(CatalogState(recentSearches = settings.recentSearches))
+    private val _state = MutableStateFlow(CatalogState(recentSearches = cleanRecentSearches(settings.recentSearches)))
     val state: StateFlow<CatalogState> = _state.asStateFlow()
 
     private var searchJob: Job? = null
@@ -133,19 +133,40 @@ class CatalogViewModel @Inject constructor(
         }
     }
 
+    private fun cleanRecentSearches(raw: List<String>): List<String> {
+        val unique = mutableListOf<String>()
+        val seen = mutableSetOf<String>()
+        for (item in raw) {
+            val clean = item.trim()
+            if (clean.length < 2) continue
+            val low = clean.lowercase()
+            if (seen.add(low)) unique.add(clean)
+        }
+        return unique.filter { item ->
+            val low = item.lowercase()
+            unique.none { other ->
+                val otherLow = other.lowercase()
+                otherLow.length > low.length && otherLow.startsWith(low)
+            }
+        }.take(8)
+    }
+
     fun setSearch(query: String) {
         _state.update { it.copy(searchQuery = query) }
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
             delay(400) // debounce
-            if (query.trim().length >= 2) {
-                settings.addRecentSearch(query)
-                _state.update { it.copy(recentSearches = settings.recentSearches) }
-            }
             generation++
             _state.update { it.copy(items = emptyList(), page = 1, endReached = false, isLoading = false) }
             loadNextPage()
         }
+    }
+
+    fun commitRecentSearch(query: String = _state.value.searchQuery) {
+        val clean = query.trim()
+        if (clean.length < 2) return
+        settings.addRecentSearch(clean)
+        _state.update { it.copy(recentSearches = cleanRecentSearches(settings.recentSearches)) }
     }
 
     fun clearRecentSearches() {

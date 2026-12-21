@@ -264,7 +264,7 @@ fun FamilyProfilesProfileCard(
                     text = if (BuildConfig.ENABLE_OTA) {
                         "Дополнительные профили доступны со статусом «Хранитель» (от 50 ₽)."
                     } else {
-                        "Дополнительные профили синхронизируются автоматически для аккаунтов со статусом Plus."
+                        "Дополнительные профили синхронизируются автоматически для аккаунтов со статусом «Хранитель»."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -512,7 +512,7 @@ fun DeepAnalyticsProfileCard(
                     text = if (BuildConfig.ENABLE_OTA) {
                         "Полная годовая тепловая карта, радар студий и карточка итогов 9:16 открываются со статусом «Хранитель»."
                     } else {
-                        "Полная годовая карта и сторис-итоги 9:16 синхронизируются автоматически для аккаунтов со статусом Plus."
+                        "Полная годовая карта и сторис-итоги 9:16 синхронизируются автоматически для аккаунтов со статусом «Хранитель»."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -702,7 +702,7 @@ fun CustomListsProfileCard(
                     text = if (BuildConfig.ENABLE_OTA) {
                         "Создание до 10 своих публичных подборок открывается со статусом «Хранитель»."
                     } else {
-                        "Свои подборки синхронизируются автоматически для аккаунтов со статусом Plus."
+                        "Свои подборки синхронизируются автоматически для аккаунтов со статусом «Хранитель»."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
