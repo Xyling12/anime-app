@@ -5537,7 +5537,7 @@ async function handleOAuthVk(req, res, isCallback) {
       const state = crypto.randomBytes(16).toString('hex');
       // Код привязки хранится только на сервере и не отправляется OAuth-провайдеру.
       pkceStore.set(state, { verifier, link: rawState, bindHash, exp: Date.now() + 10 * 60 * 1000 });
-      const url = 'https://id.vk.com/authorize?response_type=code&client_id=' + cfg.client_id +
+      const url = 'https://id.vk.ru/authorize?response_type=code&client_id=' + cfg.client_id +
         '&redirect_uri=' + encodeURIComponent(OAUTH_REDIRECT_BASE + '/vk/callback') +
         '&state=' + encodeURIComponent(state) +
         '&code_challenge=' + challenge + '&code_challenge_method=s256&scope=vkid.personal_info';
@@ -5574,9 +5574,9 @@ async function handleOAuthVk(req, res, isCallback) {
       '&code_verifier=' + saved.verifier + '&client_id=' + cfg.client_id +
       '&device_id=' + encodeURIComponent(deviceId) + '&state=' + encodeURIComponent(state) +
       '&redirect_uri=' + encodeURIComponent(OAUTH_REDIRECT_BASE + '/vk/callback');
-    const tokenResp = JSON.parse((await fetchFollow('https://id.vk.com/oauth2/auth', { method: 'POST', body })).body.toString());
+    const tokenResp = JSON.parse((await fetchFollow('https://id.vk.ru/oauth2/auth', { method: 'POST', body })).body.toString());
     if (!tokenResp.access_token) { clearOAuthBindCookie(req, res); console.error('vk token error:', tokenResp && tokenResp.error); res.writeHead(502); return res.end('vk token error'); }
-    const infoResp = JSON.parse((await fetchFollow('https://id.vk.com/oauth2/user_info', {
+    const infoResp = JSON.parse((await fetchFollow('https://id.vk.ru/oauth2/user_info', {
       method: 'POST',
       body: 'client_id=' + cfg.client_id + '&access_token=' + encodeURIComponent(tokenResp.access_token),
     })).body.toString());
