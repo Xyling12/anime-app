@@ -146,7 +146,10 @@ if ($proguardText -match 'assumenosideeffects\s+class\s+android\.util\.Log') {
 Write-Host "`n=== 3. Статические инварианты кода и серверных конфигураций ===" -ForegroundColor Cyan
 
 # 3.1 AnimuPuls_TG: запрет xml.etree.ElementTree (только defusedxml)
-$unsafeXml = @(Get-ChildItem -Path (Join-Path $TgRepo "bot"),(Join-Path $TgRepo "parsers"),(Join-Path $TgRepo "shorts"),(Join-Path $TgRepo "scripts") -Filter "*.py" -Recurse -File |
+$tgPyRoots = @((Join-Path $TgRepo "bot"),(Join-Path $TgRepo "parsers"),(Join-Path $TgRepo "shorts"),(Join-Path $TgRepo "scripts"))
+$tgVkBotDir = Join-Path $TgRepo "vk_bot"
+if (Test-Path $tgVkBotDir) { $tgPyRoots += $tgVkBotDir }
+$unsafeXml = @(Get-ChildItem -Path $tgPyRoots -Filter "*.py" -Recurse -File |
   Select-String -Pattern '^\s*(import|from)\s+xml\.etree' )
 if ($unsafeXml.Count -gt 0) {
   Write-Fail "AnimuPuls_TG: обнаружен небезопасный импорт xml.etree вместо defusedxml ($($unsafeXml.Count) шт.)"

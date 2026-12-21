@@ -12,7 +12,7 @@
 |---|---|---|---|---|---|
 | [`anime-app`](../README.md) | Android / Планшеты / Android TV / Яндекс ТВ (`app/`) + API-шлюз `/alapi/*` и HLS-ретранслятор (`server/`) | `main` | `node --test "server/tests/*.test.js"` (112 тестов), `./gradlew testDirectDebugUnitTest` | `ci.yml`, `security.yml` (Gitleaks, Semgrep Kotlin/Android/JS, NPM Audit, Trivy Gradle lock) | `anipulse-qa-devices`, `anipulse-release-deploy`, `anipulse-security` |
 | `../anipulse-web` | Боевой сайт `https://anipulsetv.ru` и зеркало `:8443` (Next.js 16.4, React 19, Tailwind CSS 4, `hls.js`) | `master` | `npm run check` (`eslint --max-warnings=0 && tsc --noEmit`), `npm run build`, `npm run check:site` | `ci.yml`, `docker-publish.yml` (BuildKit GHA cache), `deploy.yml` (`check-site` + `IndexNow`), `security.yml` | `anipulse-parity` |
-| `../AnimuPuls_TG` | Telegram Forum-бот (5 топиков), VK-автопостинг и конвейер YouTube Shorts / VK Клипов / TikTok | `main` | `scripts\preflight.ps1 -StrictUx` (`452` pytest + `53` UX-сценария) и `scripts\deploy_nl_vps.ps1` | `ci.yml` (Python 3.12/3.13 + LF/bash + `--strict-ux`), `security.yml` (Gitleaks, Semgrep Python, Trivy) | `anipulse-tg-ops` |
+| `../AnimuPuls_TG` | Telegram Forum-бот (5 топиков), VK-контур (`vk.ru/anipulsetv_ru`: автопостинг, карточки, клипы, ВК-бот) и YouTube Shorts / TikTok | `main` | `scripts\preflight.ps1 -StrictUx` (`452` pytest + `53` TG UX + офлайн VK-проверка) и `scripts\deploy_nl_vps.ps1` | `ci.yml` (Python 3.12/3.13 + LF/bash + `--strict-ux` + `local_vk_check.py`), `security.yml` (Gitleaks, Semgrep Python, Trivy) | `anipulse-tg-ops` |
 
 ### Боевые узлы (двухсерверная схема)
 
@@ -74,17 +74,21 @@ python e:\project\project\anime-app\scripts\rustore_publish.py --list
 
 ## 3. Приоритетный план следующих шагов (точка продолжения)
 
-1. **Подключение СБП через ЮKassa (самозанятый)**:
+1. **Перезапуск VK-сообщества `vk.ru/anipulsetv_ru` (`243856588`) и интерактивный ВК-бот** (спецификация [`../../AnimuPuls_TG/docs/VK_BOT_AND_COMMUNITY_SPEC.md`](../../AnimuPuls_TG/docs/VK_BOT_AND_COMMUNITY_SPEC.md)):
+   - **Волна 1:** изолировать VK-подписи/теги клипов от YouTube (убрать `#shorts` и «Название в ТГ»), добавить реестр кодов клипов (`vk_clip_codes`), генератор Obsidian Cinema карточек и каруселей (`shorts/vk_cards.py` через `bot/net_security.py`), отфильтровать старые переозвучки и снизить частоту до 5 постов/неделю.
+   - **Волна 2:** поднять 24/7 ВК-бота (`vk_bot/`, Bots Long Poll `v5.199`, `anipulse-vk-bot.service`) с выдачей аниме по коду из клипа, поиском, расписанием `МСК`, личными подписками в ЛС ВК и антиспам-автоответчиком в комментариях (`wall_reply_new`).
+   - **Волны 3–4:** ключ доступа сообщества `243856588` + Long Poll, обновление витрины/закрепа, тест ручных VK Клипов на выход из «0 внешних показов» (`views == local_views`) и разгон стартового ядра.
+2. **Подключение СБП через ЮKassa (самозанятый)**:
    - Заявка отправлена; после одобрения и получения ключей добавить провайдер `sbp` в `server/donate.js` (рядом с ЮMoney) и кнопку «Оплатить по СБП» на сайте (`/support?tab=plus`) и в `DonateSupport.kt`.
-2. **VK ID OAuth — завершение настройки**:
+3. **VK ID OAuth — завершение настройки**:
    - Дождаться ответа от `devsupport@corp.vk.com` по доставке СМС/звонка-сброса на YOTA (`*6860`), сохранить домен `anipulsetv.ru` и `redirect_uri` в кабинете VK ID и проверить живой вход через `id.vk.ru`.
-3. **Выпуск крупного релиза Android / Android TV `v1.2.7` (`versionCode = 43`)**:
+4. **Выпуск крупного релиза Android / Android TV `v1.2.7` (`versionCode = 43`)**:
    - Перед повышением версии обязательно прогнать `ssh root@anipulsetv.ru "node /opt/anipulse/bug-report-store.js --days 30"` и закрыть свежие краши (если появятся).
    - Поднять 4 манифеста версии до `1.2.7 (43)` (с подтверждением правки `app/build.gradle.kts`), собрать `direct` + `rustore` APK, проверить на BlueStacks и ТВ, выкатить по всем 5 каналам (OTA, Telegram `⚡ Обновление`, 4PDA, RuStore, Яндекс ТВ) с No-Slop релиз-нотами (весь `AniPulse Plus`, «Смотреть вместе», семейные профили, пакетная загрузка, история просмотра, СБП и Волна 4 безопасности).
-4. **YouTube Shorts & RuStore ASO**:
+5. **YouTube Shorts & RuStore ASO**:
    - Проверить аналитику ручного `short_01.mp4` в YouTube Studio, выложить `short_02.mp4` и `short_03.mp4`.
    - После выхода `1.2.6` / `1.2.7` из модерации в RuStore применить ASO-текст из [`docs/RUSTORE_ASO.md`](RUSTORE_ASO.md) и обновить скриншоты.
-5. **Индексация и расширение `1080p`**:
+6. **Индексация и расширение `1080p`**:
    - Проверить индексацию `/plus`, `/llms-full.txt`, `/app`, `/android-tv` и карточек `/anime/{id}` в Яндекс Вебмастере и Google Search Console.
 
 ---

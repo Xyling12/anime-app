@@ -54,7 +54,7 @@ Unified defensive security rules, architectural invariants, and verification gat
    - Restrict `/internal/tg-notify` on NL VPS to Moscow VPS origin IP + timing-safe secret check + rate limit.
 2. **SSRF & Upstream Fetchers**:
    - All Node.js outbound fetches must validate `assertSafeHttpsUrl` + `createSafeLookup` (including pre-validating target DNS before `CONNECT` via `KODIK_PROXY`) and enforce strict `maxBytes`, redirect hop caps, and host allowlists.
-   - All Python (`AnimuPuls_TG`) outbound media/feed fetches must route through `bot/net_security.py` (never weaken private/reserved IP checks), parse XML with `defusedxml.ElementTree` (never `xml.etree.ElementTree`), pass `io.BytesIO(...)` (never raw `str`) into `feedparser.parse()`, and pass `-tls_verify 1` + `-protocol_whitelist https,tls,tcp,crypto` to `ffmpeg` on remote HLS URLs.
+   - All Python (`AnimuPuls_TG`) outbound media/feed fetches (including Telegram media, RSS feeds, and VK Pillow card/DM poster downloads in `shorts/vk_cards.py` / `vk_bot/`) must route through `bot/net_security.py` (never weaken private/reserved IP checks), parse XML with `defusedxml.ElementTree` (never `xml.etree.ElementTree`), pass `io.BytesIO(...)` (never raw `str`) into `feedparser.parse()`, and pass `-tls_verify 1` + `-protocol_whitelist https,tls,tcp,crypto` to `ffmpeg` on remote HLS URLs.
 3. **XSS, CSP & Media Proxy Isolation**:
    - Every JSON-LD `<script type="application/ld+json">` in `anipulse-web` must serialize through `safeJsonLd()`.
    - Every binary/image/HLS proxy endpoint (`/alapi/shikimori/*`, `/alapi/avatar-img`, `/og/poster/[id]`, `/hls/*`) must validate raster/media MIME allowlists (never pass through `text/html` or `image/svg+xml`) and emit `X-Content-Type-Options: nosniff` + `Content-Security-Policy: default-src 'none'; sandbox`.
@@ -64,7 +64,7 @@ Unified defensive security rules, architectural invariants, and verification gat
 2. **Code Immutability vs Writable Data**:
    - Production `.js` modules, `node_modules`, `app-version.json`, and `*.apk` must not be writable by runtime service processes: keep them covered by `ReadOnlyPaths=` (and/or `root:root` `0644` ownership).
    - Data JSON files (`users.json`, `sync.json`, `donations.json`, `notifications.json`, etc.) and secret files must maintain `0600` permissions (`UMask=0077` + explicit `{ mode: 0o600 }`).
-   - On NL VPS, every `AnimuPuls_TG` unit that rotates OAuth tokens (`anipulse-shorts`, `anipulse-moment`, `anipulse-comments`, `anipulse-vk-post`) under `ProtectSystem=strict` must include `/etc/anipulse/secrets` in `ReadWritePaths=` and use atomic `0600` temp-file rename (`os.replace`) with file locking.
+   - On NL VPS, every `AnimuPuls_TG` unit that rotates OAuth tokens (`anipulse-shorts`, `anipulse-moment`, `anipulse-comments`, `anipulse-vk-post`) under `ProtectSystem=strict` must include `/etc/anipulse/secrets` in `ReadWritePaths=` and use atomic `0600` temp-file rename (`os.replace`) with file locking. Read-only bot daemons (`anipulse-vk-bot.service` reading `vk-community-token.json` `0600`) must keep `ProtectSystem=strict`, `UMask=0077`, `CapabilityBoundingSet=`, `MemoryMax=256M`, and never log tokens or upload URLs.
 3. **Encrypted Off-Site Backups**:
    - `backup.js` must exclude all secret files (`EXCLUDED_FILES`), encrypt snapshots with AES-256-GCM (`ANIPULSE_BACKUP_KEY_FILE`), and replicate encrypted `.json.gz.enc` archives off the primary Moscow disk.
 
