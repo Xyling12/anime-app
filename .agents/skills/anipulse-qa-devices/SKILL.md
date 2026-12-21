@@ -46,7 +46,8 @@ description: >-
 ## 3. BlueStacks Emulator QA (Tablet & Smartphone)
 
 1. Ensure free Windows virtual commit memory is `>= 4500 MB` before launching BlueStacks (`Pie64` reserves `4096 MB`).
-2. Start `C:\Program Files\BlueStacks_nxt\HD-Player.exe --instance Pie64` with `IsDaemon: true`, then `adb connect 127.0.0.1:5555`.
+2. Start BlueStacks via `Start-Process -FilePath "C:\Program Files\BlueStacks_nxt\HD-Player.exe" -ArgumentList "--instance","Pie64" -Wait` with `IsDaemon: true` (`-Wait` is required in PowerShell because GUI binaries return immediately otherwise and the job object kills the emulator), then `adb connect 127.0.0.1:5555` and wait for `sys.boot_completed = 1`.
+   - Use `python e:\project\project\anime-app\scripts\android_qa_runner.py --mode bluestacks --apk <apk> --out qa-report` for automated Phone (`720x1520`) + Tablet (`1920x1080`) walkthroughs (temporarily sets `animator_duration_scale 0` so `uiautomator dump` never hangs on infinite `AnimeAvatarFrame` animations, and restores all display & animation settings in `finally`).
 3. Install `directDebug` or `directRelease`:
    `adb -s 127.0.0.1:5555 install -r app\build\outputs\apk\direct\debug\AniPulse-*-direct-debug.apk`
 4. Test both form factors:
