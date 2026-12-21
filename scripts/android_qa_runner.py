@@ -209,7 +209,7 @@ def parse_uiautomator_xml(xml_text: str) -> list[UiNode]:
     return nodes
 
 
-def find_node(nodes: list[UiNode], *keywords: str, clickable_only: bool = False) -> Optional[UiNode]:
+def find_node(nodes: list[UiNode], *keywords: str, clickable_only: bool = False, exact: bool = False) -> Optional[UiNode]:
     lowered = [k.lower() for k in keywords]
     for node in nodes:
         if clickable_only and not node.clickable:
@@ -218,9 +218,30 @@ def find_node(nodes: list[UiNode], *keywords: str, clickable_only: bool = False)
         if not lbl:
             continue
         for kw in lowered:
-            if kw == lbl or kw in lbl:
+            if exact:
+                if kw == lbl:
+                    return node
+            elif kw == lbl or kw in lbl:
                 return node
     return None
+
+
+def find_node_near(nodes: list[UiNode], anchor: UiNode, *keywords: str, max_dy: int = 240) -> Optional[UiNode]:
+    """Ищет кнопку рядом по вертикали с якорным заголовком (например, «Открыть» у «Кабинет AniPulse Plus»)."""
+    ay = anchor.center[1]
+    lowered = [k.lower() for k in keywords]
+    best: Optional[UiNode] = None
+    best_dist = 10**9
+    for node in nodes:
+        lbl = node.label().lower()
+        if not lbl:
+            continue
+        if any(kw == lbl or kw in lbl for kw in lowered):
+            dy = abs(node.center[1] - ay)
+            if dy <= max_dy and dy < best_dist:
+                best = node
+                best_dist = dy
+    return best
 
 
 def check_nav_bounds(nodes: list[UiNode], width: int, height: int) -> list[str]:
@@ -285,7 +306,7 @@ def run_touch_profile(
     dev.shell(f"am start -n {MAIN_ACTIVITY}")
     time.sleep(4.5)
 
-    # 1. Главная и проверка навигации
+    # 1. Главная, проверка навигации и витрина «Поддержать» (DonateSheet)
     def step_home():
         if not dev.is_app_alive():
             raise RuntimeError("Приложение не запущено после am start")
@@ -297,25 +318,52 @@ def run_touch_profile(
             raise RuntimeError(f"Обрезаны пункты навигации: {', '.join(clipped)}")
         found_tabs = [t for t in ("Главная", "Каталог", "Эфир", "Моё", "Профиль") if find_node(nodes, t)]
         if len(found_tabs) < 4:
-            return {"warn": True, "detail": f"UI-узлов={len(nodes)}, найдено вкладок={len(found_tabs)} ({found_tabs})", "screenshot": str(shot_path)}
-        return {"detail": f"UI-узлов={len(nodes)}, 5/5 вкладок в границах {width}x{height}", "screenshot": str(shot_path)}
+            raise RuntimeError(f"Найдено мало вкладок навигации: {found_tabs}")
 
-    record("Главная (навигация и границы)", step_home)
+        donate_btn = find_node(nodes, "Поддержать")
+        donate_ok = False
+        if donate_btn:
+            dev.tap(*donate_btn.center)
+            time.sleep(1.5)
+            d_nodes = dev.dump_ui_nodes(tmp_xml)
+            dev.screencap(sc_dir / "01b_donate_sheet.png")
+            donate_ok = bool(find_node(d_nodes, "AniPulse Plus", "Хранитель", "100", "ЮMoney", "Поддержать"))
+            dev.key("KEYCODE_BACK")
+            time.sleep(0.8)
 
-    # 2. Каталог
+        return {
+            "detail": f"UI-узлов={len(nodes)}, 5/5 вкладок в границах {width}x{height}, DonateSheet={'ok' if donate_ok else 'пропуск'}",
+            "screenshot": str(shot_path),
+        }
+
+    record("Главная, навигация и DonateSheet", step_home)
+
+    # 2. Каталог и фильтры
     def step_catalog():
         nodes = dev.dump_ui_nodes(tmp_xml)
         tab = find_node(nodes, "Каталог")
         if not tab:
             raise RuntimeError("Вкладка «Каталог» не найдена в дереве UI")
         dev.tap(*tab.center)
-        time.sleep(2.5)
+        time.sleep(2.2)
         cat_nodes = dev.dump_ui_nodes(tmp_xml)
+        # Кликаем фильтр «Онгоинги» -> проверяем отсутствие краша -> возвращаем «Все»
+        ongoing_chip = find_node(cat_nodes, "Онгоинги", exact=True)
+        filter_tested = False
+        if ongoing_chip:
+            dev.tap(*ongoing_chip.center)
+            time.sleep(1.5)
+            filter_tested = True
+            cat_nodes = dev.dump_ui_nodes(tmp_xml)
+            all_chip = find_node(cat_nodes, "Популярные", "Все", exact=True)
+            if all_chip:
+                dev.tap(*all_chip.center)
+                time.sleep(1.0)
         shot_path = sc_dir / "02_catalog.png"
         dev.screencap(shot_path)
         if not dev.is_app_alive():
             raise RuntimeError("Краш при переходе в Каталог")
-        return {"detail": f"открыт Каталог, узлов={len(cat_nodes)}", "screenshot": str(shot_path)}
+        return {"detail": f"открыт Каталог, узлов={len(cat_nodes)}, фильтр={'ok' if filter_tested else 'базовый'}", "screenshot": str(shot_path)}
 
     record("Каталог (фильтры и сетка)", step_catalog)
 
@@ -357,67 +405,106 @@ def run_touch_profile(
 
     record("Моё и История просмотра", step_library)
 
-    # 5. Профиль, AuthDialog и PlusHub
+    # 5. Профиль: возврат Тёмной темы, PlusHub (все 4 вкладки) и AuthDialog (Вход + Показать пароль)
     def step_profile_auth_plus():
         nodes = dev.dump_ui_nodes(tmp_xml)
         tab = find_node(nodes, "Профиль")
         if not tab:
             raise RuntimeError("Вкладка «Профиль» не найдена")
         dev.tap(*tab.center)
-        time.sleep(2.0)
+        time.sleep(1.8)
         prof_nodes = dev.dump_ui_nodes(tmp_xml)
         shot_profile = sc_dir / "05_profile.png"
         dev.screencap(shot_profile)
 
-        # Проверяем открытие AuthDialog и PlusHub (если кнопки ниже сгиба — прокручиваем Профиль)
-        login_btn = find_node(prof_nodes, "Войти")
-        plus_btn = find_node(prof_nodes, "Открыть", "AniPulse Plus", "Кабинет AniPulse Plus")
-        if not login_btn or not plus_btn:
-            dev.swipe(width // 2, int(height * 0.78), width // 2, int(height * 0.25), 350)
-            time.sleep(1.2)
+        # 5А. Сначала мягко прокручиваем до «Кабинет AniPulse Plus» и сразу открываем его,
+        # пока кнопка «Открыть» точно в видимой области экрана (шаг ~30% высоты, чтобы не перескочить).
+        plus_anchor = find_node(prof_nodes, "Кабинет AniPulse Plus")
+        plus_open_btn = find_node_near(prof_nodes, plus_anchor, "Открыть") if plus_anchor else None
+        for _ in range(5):
+            if plus_anchor and plus_open_btn and plus_open_btn.bounds[1] >= 120 and plus_open_btn.bounds[3] <= height - 130:
+                break
+            dev.swipe(width // 2, int(height * 0.72), width // 2, int(height * 0.42), 320)
+            time.sleep(0.8)
             prof_nodes = dev.dump_ui_nodes(tmp_xml)
-            if not login_btn:
-                login_btn = find_node(prof_nodes, "Войти")
-            if not plus_btn:
-                plus_btn = find_node(prof_nodes, "Открыть", "AniPulse Plus", "Кабинет AniPulse Plus")
+            plus_anchor = find_node(prof_nodes, "Кабинет AniPulse Plus")
+            plus_open_btn = find_node_near(prof_nodes, plus_anchor, "Открыть") if plus_anchor else None
 
+        # Возвращаем Тёмную тему, если ранее переключилась на Светлую
+        dark_btn = find_node(prof_nodes, "Тёмная", exact=True)
+        if dark_btn:
+            dev.tap(*dark_btn.center)
+            time.sleep(0.6)
+            prof_nodes = dev.dump_ui_nodes(tmp_xml)
+            plus_anchor = find_node(prof_nodes, "Кабинет AniPulse Plus")
+            plus_open_btn = find_node_near(prof_nodes, plus_anchor, "Открыть") if plus_anchor else None
+
+        # Открываем Кабинет AniPulse Plus и проходим все 4 вкладки
+        plus_tabs_ok = 0
+        if plus_open_btn:
+            dev.tap(*plus_open_btn.center)
+            time.sleep(1.8)
+            hub_nodes = dev.dump_ui_nodes(tmp_xml)
+            dev.screencap(sc_dir / "06_plus_hub_style.png")
+            for tab_lbl in ("Оформление", "Telegram и профили", "Аналитика и списки", "Голосование"):
+                t_node = find_node(hub_nodes, tab_lbl)
+                if t_node:
+                    dev.tap(*t_node.center)
+                    time.sleep(0.9)
+                    plus_tabs_ok += 1
+                    hub_nodes = dev.dump_ui_nodes(tmp_xml)
+            dev.screencap(sc_dir / "06b_plus_hub_votes.png")
+            dev.key("KEYCODE_BACK")
+            time.sleep(1.0)
+            prof_nodes = dev.dump_ui_nodes(tmp_xml)
+
+        # 5Б. Прокручиваем ниже к строке «Аккаунт» и открываем AuthDialog
         auth_checked = False
-        if login_btn:
-            dev.tap(*login_btn.center)
+        pwd_toggle_ok = False
+        account_row = find_node(prof_nodes, "Аккаунт", exact=True)
+        for _ in range(3):
+            if account_row and account_row.bounds[3] <= height - 110:
+                break
+            dev.swipe(width // 2, int(height * 0.78), width // 2, int(height * 0.25), 320)
+            time.sleep(0.8)
+            prof_nodes = dev.dump_ui_nodes(tmp_xml)
+            account_row = find_node(prof_nodes, "Аккаунт", exact=True)
+        if account_row:
+            dev.tap(*account_row.center)
             time.sleep(1.5)
-            dev.screencap(sc_dir / "05b_auth_dialog.png")
-            auth_checked = True
+            auth_nodes = dev.dump_ui_nodes(tmp_xml)
+            if find_node(auth_nodes, "Войти", "Вход", "Показать"):
+                auth_checked = True
+                show_pwd = find_node(auth_nodes, "Показать", exact=True)
+                if show_pwd:
+                    dev.tap(*show_pwd.center)
+                    time.sleep(0.4)
+                    after_toggle = dev.dump_ui_nodes(tmp_xml)
+                    pwd_toggle_ok = bool(find_node(after_toggle, "Скрыть", exact=True))
+                dev.screencap(sc_dir / "05b_auth_dialog.png")
             dev.key("KEYCODE_BACK")
-            time.sleep(1.0)
-
-        plus_opened = False
-        if plus_btn:
-            dev.tap(*plus_btn.center)
-            time.sleep(2.0)
-            dev.screencap(sc_dir / "06_plus_hub.png")
-            plus_opened = True
-            dev.key("KEYCODE_BACK")
-            time.sleep(1.0)
+            time.sleep(0.8)
 
         if not dev.is_app_alive():
-            raise RuntimeError("Краш в Профиле / Auth / Plus")
+            raise RuntimeError("Краш в Профиле / AuthDialog / PlusHub")
+        if plus_tabs_ok < 3:
+            raise RuntimeError(f"PlusHub не открылся полностью (вкладок пройдено: {plus_tabs_ok}/4)")
         return {
-            "detail": f"профиль ок, AuthDialog={'проверен' if auth_checked else 'пропуск (уже вошли)'}, PlusHub={'открыт' if plus_opened else 'ниже сгиба'}",
-            "screenshot": str(shot_profile),
+            "detail": f"PlusHub={plus_tabs_ok}/4 вкладок, AuthDialog={'ok' if auth_checked else 'гость не обнаружен'}, Показать/Скрыть={'ok' if pwd_toggle_ok else 'n/a'}",
+            "screenshot": str(sc_dir / "06_plus_hub_style.png"),
         }
 
-    record("Профиль, AuthDialog и PlusHub", step_profile_auth_plus)
+    record("Профиль, AuthDialog и PlusHub (4 вкладки)", step_profile_auth_plus)
 
-    # 6. Карточка тайтла и Плеер (открываем первый тайтл прямо из сетки «Каталога»)
+    # 6. Карточка тайтла (офлайн-загрузки) и глубокая проверка Плеера (OSD, Вместе, Комментарии, Настройки + Приглушённый)
     def step_title_and_player():
         nodes = dev.dump_ui_nodes(tmp_xml)
         cat_tab = find_node(nodes, "Каталог")
         if cat_tab:
             dev.tap(*cat_tab.center)
-            time.sleep(2.5)
+            time.sleep(2.2)
             nodes = dev.dump_ui_nodes(tmp_xml)
 
-        # Ищем кликабельную карточку аниме в сетке Каталога (ниже шапки/чипов фильтров)
         card_node = None
         min_top = int(height * 0.25)
         max_bottom = height - 110
@@ -430,40 +517,114 @@ def run_touch_profile(
                     break
 
         if not card_node:
-            # Фолбэк: тап в верхнюю левую карточку сетки Каталога
             dev.tap(int(width * 0.28), int(height * 0.50))
         else:
             dev.tap(*card_node.center)
-        time.sleep(3.5)
+        time.sleep(3.0)
         title_nodes = dev.dump_ui_nodes(tmp_xml)
         shot_title = sc_dir / "07_title.png"
         dev.screencap(shot_title)
         if not dev.is_app_alive():
             raise RuntimeError("Краш на карточке тайтла")
 
-        watch_btn = find_node(title_nodes, "Смотреть", "Продолжить")
-        player_opened = False
-        if watch_btn:
-            dev.tap(*watch_btn.center)
-            time.sleep(4.5)
-            dev.screencap(sc_dir / "08_player.png")
-            player_opened = True
-            # Одиночный тап по сцене плеера + безопасный выход (проверка EGL / ExoPlayer release)
-            dev.tap(width // 2, height // 2)
-            time.sleep(1.0)
-            dev.key("KEYCODE_BACK")
+        # 6А. Проверяем диалог офлайн-загрузки серий (EpisodeDownloadsDialog)
+        dl_btn = find_node(title_nodes, "Скачать серии")
+        dl_ok = False
+        if dl_btn:
+            dev.tap(*dl_btn.center)
             time.sleep(1.5)
+            dev.screencap(sc_dir / "07b_downloads_dialog.png")
+            dl_ok = dev.is_app_alive()
             dev.key("KEYCODE_BACK")
-            time.sleep(1.0)
+            time.sleep(0.8)
+            title_nodes = dev.dump_ui_nodes(tmp_xml)
+
+        # 6Б. Открываем Плеер и прокликиваем OSD: Вместе (Watch Party), Комментарии, Настройки + Приглушённый
+        watch_btn = find_node(title_nodes, "Смотреть", "Продолжить")
+        if not watch_btn:
+            raise RuntimeError("Кнопка «Смотреть» на карточке тайтла не найдена")
+
+        dev.tap(*watch_btn.center)
+        time.sleep(4.5)
+
+        pw, ph = width, height
+        if profile_name == "phone":
+            pw, ph = max(width, height), min(width, height)
+
+        # Будим OSD тапом в верхнюю левую свободную зону, затем тапаем центральную кнопку Pause (pw/2, ph/2):
+        # на паузе OSD не скрывается, а ExoPlayer перестаёт обновлять SurfaceView и uiautomator dump отвечает за 0.3 с.
+        dev.tap(int(pw * 0.25), int(ph * 0.30))
+        time.sleep(0.4)
+        dev.tap(pw // 2, ph // 2)
+        time.sleep(0.7)
+        osd_nodes = dev.dump_ui_nodes(tmp_xml, retries=2)
+        if not find_node(osd_nodes, "Настройки", "Вместе"):
+            dev.tap(int(pw * 0.25), int(ph * 0.30))
+            time.sleep(0.5)
+            osd_nodes = dev.dump_ui_nodes(tmp_xml, retries=2)
+        dev.screencap(sc_dir / "08_player_osd.png")
+
+        wp_ok = False
+        wp_btn = find_node(osd_nodes, "Вместе")
+        if wp_btn:
+            dev.tap(*wp_btn.center)
+            time.sleep(1.4)
+            wp_nodes = dev.dump_ui_nodes(tmp_xml)
+            dev.screencap(sc_dir / "08b_watch_party.png")
+            wp_ok = bool(find_node(wp_nodes, "Смотреть вместе", "Создать", "Подключиться", "код"))
+            dev.key("KEYCODE_BACK")
+            time.sleep(0.9)
+
+        # Открываем «Настройки» плеера и проверяем новый ночной пресет «Приглушённый» (dim)
+        settings_ok = False
+        dim_ok = False
+        osd_nodes = dev.dump_ui_nodes(tmp_xml)
+        if not find_node(osd_nodes, "Настройки"):
+            dev.tap(pw // 2, ph // 2)
+            time.sleep(0.8)
+            osd_nodes = dev.dump_ui_nodes(tmp_xml)
+        set_btn = find_node(osd_nodes, "Настройки", exact=True)
+        if set_btn:
+            dev.tap(*set_btn.center)
+            time.sleep(1.2)
+            set_nodes = dev.dump_ui_nodes(tmp_xml)
+            dev.screencap(sc_dir / "08c_player_settings.png")
+            settings_ok = bool(find_node(set_nodes, "Настройки плеера", "Автопропуск", "Anime4K"))
+            dim_btn = find_node(set_nodes, "Приглушённый")
+            if not dim_btn:
+                dev.swipe(pw // 2, int(ph * 0.78), pw // 2, int(ph * 0.25), 250)
+                time.sleep(0.7)
+                set_nodes = dev.dump_ui_nodes(tmp_xml)
+                dim_btn = find_node(set_nodes, "Приглушённый")
+            if dim_btn:
+                dev.tap(*dim_btn.center)
+                time.sleep(0.5)
+                dim_ok = True
+                norm_btn = find_node(set_nodes, "Обычный")
+                if norm_btn:
+                    dev.tap(*norm_btn.center)
+                    time.sleep(0.4)
+            close_set = find_node(set_nodes, "Закрыть настройки")
+            if close_set:
+                dev.tap(*close_set.center)
+            else:
+                dev.key("KEYCODE_BACK")
+            time.sleep(0.8)
+
+        # Безопасный выход из плеера (проверка EGL / Media3 release без краша)
+        dev.key("KEYCODE_BACK")
+        time.sleep(1.5)
+        dev.key("KEYCODE_BACK")
+        time.sleep(1.0)
 
         if not dev.is_app_alive():
             raise RuntimeError("Краш в плеере или при выходе из плеера")
         return {
-            "detail": f"карточка открыта, плеер={'открыт и закрыт без краша' if player_opened else 'кнопка Смотреть не найдена'}",
-            "screenshot": str(sc_dir / ("08_player.png" if player_opened else "07_title.png")),
+            "detail": f"загрузки={'ok' if dl_ok else 'n/a'}, плеер=ok, WatchParty={'ok' if wp_ok else 'пропуск'}, Настройки={'ok' if settings_ok else 'пропуск'}, dim={'ok' if dim_ok else 'пропуск'}",
+            "screenshot": str(sc_dir / "08c_player_settings.png"),
         }
 
-    record("Карточка тайтла и Плеер", step_title_and_player)
+    record("Карточка, Загрузки и Плеер (WatchParty + Настройки + dim)", step_title_and_player)
 
     # 7. Финальная проверка logcat на краши и ANR
     crashes = dev.collect_crashes()
