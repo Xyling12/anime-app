@@ -60,6 +60,9 @@ Thumbs.db
 # релиз и живут только локально. Иконка для RuStore лежит в store-assets/.
 screenshots/
 store_screenshots/
+qa-report/
+.qa-sandbox/
+android-qa-artifacts/
 install_hon_ru_pack.ps1
 
 # ---------------------------------------------------------------

@@ -67,3 +67,22 @@ description: >-
    - Navigate exclusively via `adb shell input keyevent` (`KEYCODE_DPAD_UP/DOWN/LEFT/RIGHT`, `KEYCODE_DPAD_CENTER`, `KEYCODE_BACK`).
    - Verify visible `tvFocusHighlight` border on rails, filter chips, episode cards, offline download dialog (`EpisodeDownloadsDialog.kt`), QR donation sheet, and player OSD buttons (`SkipNext`, dubs, quality, speed, Anime4K).
    - Check `adb -s <tv-serial> logcat -d AndroidRuntime:E *:S` -> must have `0` crashes.
+
+## 5. Global QA Pipeline, Sandbox & Canary Standards
+
+See full specification in `docs/GLOBAL_QA_SPEC.md`. Always uphold these guardrails when running or extending Global QA:
+
+1. **Package Manager Lockfile Discipline (`anipulse-web`)**:
+   - `anipulse-web` uses `pnpm` (`pnpm-lock.yaml`, enforced by `pnpm install --frozen-lockfile` in `ci.yml` and `docker-publish.yml`). Always install Playwright / dev packages with `pnpm add -D ...` — never generate a competing `package-lock.json`.
+   - Keep `e2e/`, `playwright.config.ts`, `playwright-report/`, `test-results/`, and `qa-report/` excluded from `.dockerignore` and test artifacts ignored in `.gitignore` & `eslint.config.mjs`.
+2. **Isolated Local Gateway Sandbox (Zero Prod Pollution)**:
+   - Never run stateful/mutating E2E tests (registration, login/logout, Plus appearance, family profiles, moments, Watch Party, history deletion, comments, bug reports) against production `anipulsetv.ru`.
+   - Always launch `anime-app/server/gateway.js` on a local port (`ANIPULSE_PORT=8099`, `ANIPULSE_DEV_CORS=1`, `ANIPULSE_SYNC_WRITE_DELAY_MS=0`) with `ANIPULSE_DATA_DIR` inside `os.tmpdir()` (strictly outside Git).
+   - Ephemeral test fixture passwords `>= 12` chars must either be generated at runtime or carry `// gitleaks:allow` so `.githooks/pre-commit` and CI Gitleaks stay green.
+3. **5-Viewport Web Layout Matrix & Invariants**:
+   - Verify across `360x800` (Chromium touch), `390x844` (WebKit/Safari touch), `768x1024`, `1280x860`, and `1920x1080` in Dark, Light, and OLED themes.
+   - Enforce automatic invariants: `scrollWidth <= innerWidth + 1`, zero `pageerror`/`console.error`/hydration warnings, zero unexpected `/alapi/*` `4xx`/`5xx`, zero broken visible images (`naturalWidth === 0`), zero clipped/overlapping navigation or player toolbar controls, zero native `<select>`, zero hardcoded `anipulsetv.ru/alapi/` requests.
+4. **Live Read-Only Canary (`qa-canary.mjs`)**:
+   - Read-only checks against live `https://anipulsetv.ru` and `https://anipulsetv.duckdns.org:8443`: reference titles (ongoing, completed, multi-season donghua `56524`, Tokyo Ghoul), live HLS streams (`200`/`206`), MSK schedule, search, `/alapi/donate/config`, `/alapi/auth/tv-code`, and NL signed `/hls/` (`200` valid / `403` tampered).
+5. **Sequential Windows Execution**:
+   - Run `preflight.ps1 -RunSecurity -RunTests`, Playwright, Gradle builds, and BlueStacks automated Phone (`720x1520`) / Tablet (`1920x1080`) walkthroughs strictly **sequentially** (stopping Gradle daemon via `.\gradlew.bat --stop` and resetting BlueStacks `wm size/density` in `finally`).

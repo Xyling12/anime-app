@@ -10,7 +10,7 @@
 
 | Репозиторий | Назначение | Основная ветка | Автотесты и локальный гейт | CI / Security в GitHub Actions | Профильные скиллы |
 |---|---|---|---|---|---|
-| [`anime-app`](../README.md) | Android / Планшеты / Android TV / Яндекс ТВ (`app/`) + API-шлюз `/alapi/*` и HLS-ретранслятор (`server/`) | `main` | `node --test "server/tests/*.test.js"` (112 тестов), `./gradlew testDirectDebugUnitTest` | `ci.yml`, `security.yml` (Gitleaks, Semgrep Kotlin/Android/JS, NPM Audit, Trivy Gradle lock) | `anipulse-qa-devices`, `anipulse-release-deploy`, `anipulse-security` |
+| [`anime-app`](../README.md) | Android / Планшеты / Android TV / Яндекс ТВ (`app/`) + API-шлюз `/alapi/*` и HLS-ретранслятор (`server/`) | `main` | `node --test "server/tests/*.test.js"` (116 тестов), `./gradlew testDirectDebugUnitTest`, спецификация глобального QA [`docs/GLOBAL_QA_SPEC.md`](GLOBAL_QA_SPEC.md) | `ci.yml`, `security.yml` (Gitleaks, Semgrep Kotlin/Android/JS, NPM Audit, Trivy Gradle lock) | `anipulse-qa-devices`, `anipulse-release-deploy`, `anipulse-security` |
 | `../anipulse-web` | Боевой сайт `https://anipulsetv.ru` и зеркало `:8443` (Next.js 16.4, React 19, Tailwind CSS 4, `hls.js`) | `master` | `npm run check` (`eslint --max-warnings=0 && tsc --noEmit`), `npm run build`, `npm run check:site` | `ci.yml`, `docker-publish.yml` (BuildKit GHA cache), `deploy.yml` (`check-site` + `IndexNow`), `security.yml` | `anipulse-parity` |
 | `../AnimuPuls_TG` | Telegram Forum-бот (5 топиков), VK-контур (`vk.ru/anipulsetv_ru`: 24/7 бот, карточки, клипы) и YouTube Shorts / TikTok | `main` | `scripts\preflight.ps1 -StrictUx -StrictVk` (`462` pytest + `53` TG UX + `37` VK strict) и `scripts\deploy_nl_vps.ps1` | `ci.yml` (Python 3.12/3.13 + LF/bash + `--strict-ux` + `--strict-vk`), `security.yml` (Gitleaks, Semgrep Python, Trivy) | `anipulse-tg-ops` |
 
@@ -78,6 +78,11 @@ python e:\project\project\anime-app\scripts\rustore_publish.py --list
 
 ## 3. Приоритетный план следующих шагов (точка продолжения)
 
+0. **Глобальный QA-конвейер экосистемы (подготовлена база и спецификация [`docs/GLOBAL_QA_SPEC.md`](GLOBAL_QA_SPEC.md))**:
+   - **Волна 1:** изолированная локальная песочница шлюза (`scripts/qa-sandbox-gateway.mjs`) + живая read-only канарейка видеопотоков/расписания/зеркала (`scripts/qa-canary.mjs`).
+   - **Волна 2:** Web Playwright на 5 экранах (`360×800`, `390×844` WebKit, `768×1024`, `1280×860`, `1920×1080`) × 3 темы + автоинварианты вёрстки и 7 E2E-наборов (плеер, авторизация/TV QR, Plus, библиотека/история, каталог/поиск/эфир, крайние случаи).
+   - **Волна 3:** Android BlueStacks автопрогон (`scripts/android_qa_runner.py` — телефон `720×1520` + планшет `1920×1080`, `uiautomator` + `logcat`) и единый раннер `scripts/global-qa.ps1`.
+   - **Волна 4 (отложена):** прогон на физическом Mi TV Stick (`--tv-serial`), опционально `Robolectric/Roborazzi` (после одобрения правки `app/build.gradle.kts`) и таймер канарейки на VPS.
 1. **Контроль охватов обновлённого VK через 3–4 дня (~24–25.12.2026, опционально Волна 4)**:
    - Проверить статистику новых автоматических карточек и клипов с кодами в `vk.ru/anipulsetv_ru`: если у `video.save` всё ещё будет `views == local_views` (`3–5` просмотров), провести тест ручных клипов (3 ролика из `build_manual_shorts_pack.py`) / перевести автозалив на `shortVideo.create` и подготовить анонс паблика в `@anipulsetv`.
 2. **Подключение СБП через ЮKassa (самозанятый)**:
