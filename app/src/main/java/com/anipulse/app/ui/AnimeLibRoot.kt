@@ -425,8 +425,7 @@ fun AnimeLibRoot(
                             navController.getBackStackEntry("profile").savedStateHandle["homeRankings"] = achievements
                         },
                         onManageSupport = {
-                            navController.switchTabToRoot("profile")
-                            navController.getBackStackEntry("profile").savedStateHandle["openSupportSettings"] = true
+                            navController.navigate("plus_hub?tab=style&openSupport=true")
                         },
                         onShowAll = { section ->
                             if (section == com.anipulse.app.ui.home.HomeSection.CONTINUE) {
@@ -490,6 +489,24 @@ fun AnimeLibRoot(
                         onConsumeRequestedRankings = { entry.savedStateHandle["homeRankings"] = null as Boolean? },
                         requestedSupportSettings = requestedSupportSettings,
                         onConsumeRequestedSupportSettings = { entry.savedStateHandle["openSupportSettings"] = false },
+                        onOpenPlusHub = { tab, openSupport ->
+                            navController.navigate("plus_hub?tab=$tab&openSupport=$openSupport")
+                        },
+                    )
+                }
+                composable(
+                    route = "plus_hub?tab={tab}&openSupport={openSupport}",
+                    arguments = listOf(
+                        navArgument("tab") { type = NavType.StringType; defaultValue = "style" },
+                        navArgument("openSupport") { type = NavType.BoolType; defaultValue = false },
+                    ),
+                ) { entry ->
+                    val initialTab = entry.arguments?.getString("tab") ?: "style"
+                    val openSupport = entry.arguments?.getBoolean("openSupport") ?: false
+                    com.anipulse.app.ui.profile.PlusHubScreen(
+                        initialTab = initialTab,
+                        openSupportSettings = openSupport,
+                        onBack = { navController.popBackStack() },
                     )
                 }
 

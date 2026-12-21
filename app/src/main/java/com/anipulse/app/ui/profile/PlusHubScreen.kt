@@ -1,0 +1,280 @@
+package com.anipulse.app.ui.profile
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import com.anipulse.app.BuildConfig
+import com.anipulse.app.ui.common.DonateSupportCard
+import com.anipulse.app.ui.common.PillChip
+import com.anipulse.app.ui.common.SupporterBadge
+import com.anipulse.app.ui.common.rememberIsTv
+import com.anipulse.app.ui.common.topSafePadding
+import com.anipulse.app.ui.common.tvFocusHighlight
+
+private val PLUS_HUB_TABS = listOf(
+    "style" to "Оформление",
+    "telegram" to "Telegram и профили",
+    "analytics" to "Аналитика и списки",
+    "votes" to "Голосование",
+)
+
+@Composable
+fun PlusHubScreen(
+    initialTab: String = "style",
+    openSupportSettings: Boolean = false,
+    onBack: () -> Unit,
+    viewModel: ProfileViewModel = hiltViewModel(),
+) {
+    val state by viewModel.state.collectAsState()
+    val isTv = rememberIsTv()
+    var activeTab by remember(initialTab) {
+        mutableStateOf(if (PLUS_HUB_TABS.any { it.first == initialTab }) initialTab else "style")
+    }
+    var supportOpenRequested by remember(openSupportSettings) { mutableStateOf(openSupportSettings) }
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshMe()
+        viewModel.refreshWave3Data()
+    }
+
+    val screenTitle = if (BuildConfig.ENABLE_OTA) "Кабинет AniPulse Plus" else "Кабинет сообщества"
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 760.dp)
+                    .fillMaxSize()
+                    .topSafePadding()
+                    .navigationBarsPadding(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.tvFocusHighlight(CircleShape),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Назад",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = screenTitle,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "Оформление, Telegram, профили, аналитика и голосование",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (state.supporter?.active == true) {
+                        SupporterBadge(supporter = state.supporter, compact = true)
+                    }
+                }
+
+                // 4 вкладки кабинета
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PLUS_HUB_TABS.forEach { (id, label) ->
+                        PillChip(
+                            selected = activeTab == id,
+                            onClick = { activeTab = id },
+                            label = label,
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (state.nick == null && (activeTab == "telegram" || activeTab == "analytics")) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                        ) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Войдите в аккаунт в «Профиле»",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = "Привязка Telegram, семейные профили, аналитика, свои подборки и импорт с Shikimori сохраняются на вашем аккаунте AniPulse.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+
+                    when (activeTab) {
+                        "style" -> {
+                            DonateSupportCard(
+                                userId = state.userId,
+                                nick = state.nick,
+                                supporter = state.supporter,
+                                avatarId = state.avatarId,
+                                avatarRev = state.avatarRev,
+                                openRequested = supportOpenRequested,
+                                onConsumeOpenRequest = { supportOpenRequested = false },
+                                saveBusy = state.supporterSaveBusy,
+                                saveMessage = state.supporterSaveMessage,
+                                onUpdateSupporter = { f, h -> viewModel.updateSupporterSettings(frame = f, hideName = h) },
+                            )
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            ) {
+                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    AccentPaletteSection(
+                                        isPlus = state.supporter?.plusActive == true,
+                                        isSignedIn = state.nick != null,
+                                        onSelectAccent = { accent -> viewModel.updateSupporterSettings(accentTheme = accent) },
+                                    )
+                                    BannerPresetSection(
+                                        supporter = state.supporter,
+                                        onSelectBanner = { preset -> viewModel.updateSupporterSettings(bannerPreset = preset) },
+                                    )
+                                }
+                            }
+                        }
+
+                        "telegram" -> {
+                            if (state.nick != null) {
+                                TelegramLinkProfileCard(
+                                    supporter = state.supporter,
+                                    deepLink = state.tgDeepLink,
+                                    busy = state.tgLinkBusy,
+                                    message = state.tgLinkMessage,
+                                    onRequestLink = { viewModel.requestTelegramLink(openImmediately = !isTv) },
+                                    onUnlink = viewModel::unlinkTelegram,
+                                    onTestPush = viewModel::sendTelegramTestPush,
+                                    onSavePush = { en, dub ->
+                                        viewModel.updateSupporterSettings(tgPushEnabled = en, tgDubFilter = dub)
+                                    },
+                                )
+                                FamilyProfilesProfileCard(
+                                    profiles = state.familyProfiles.ifEmpty {
+                                        listOf(
+                                            com.anipulse.app.data.FamilyProfileDto(
+                                                id = "main",
+                                                name = state.nick.orEmpty().ifBlank { "Основной" },
+                                                isDefault = true,
+                                            ),
+                                        )
+                                    },
+                                    activeProfileId = state.activeProfileId,
+                                    isPlus = state.supporter?.plusActive == true,
+                                    busy = state.familyProfileBusy,
+                                    message = state.familyProfileMessage,
+                                    onSwitch = viewModel::switchFamilyProfile,
+                                    onCreate = viewModel::createFamilyProfile,
+                                    onDelete = viewModel::deleteFamilyProfile,
+                                )
+                            }
+                        }
+
+                        "analytics" -> {
+                            if (state.nick != null) {
+                                DeepAnalyticsProfileCard(analytics = state.profileAnalytics)
+                                CustomListsProfileCard(
+                                    nick = state.nick,
+                                    lists = state.customLists,
+                                    isPlus = state.supporter?.plusActive == true,
+                                    busy = state.customListBusy,
+                                    message = state.customListMessage,
+                                    onCreate = viewModel::createCustomList,
+                                    onDelete = viewModel::deleteCustomList,
+                                )
+                                ShikimoriImportProfileCard(
+                                    isPlus = state.supporter?.plusActive == true,
+                                    busy = state.shikiImportBusy,
+                                    message = state.shikiImportMessage,
+                                    onImport = viewModel::importFromShikimori,
+                                )
+                                SavedMomentsProfileCard(
+                                    moments = state.moments,
+                                    onDelete = viewModel::deleteMoment,
+                                )
+                            }
+                        }
+
+                        "votes" -> {
+                            FeatureVotingProfileCard(
+                                votes = state.featureVotes,
+                                isLoggedIn = state.nick != null,
+                                busy = state.featureVoteBusy,
+                                message = state.featureVoteMessage,
+                                onToggleVote = viewModel::toggleFeatureVote,
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+                }
+            }
+        }
+    }
+}

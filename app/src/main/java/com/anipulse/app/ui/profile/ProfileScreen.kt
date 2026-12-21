@@ -110,6 +110,7 @@ fun ProfileScreen(
     onConsumeRequestedRankings: () -> Unit = {},
     requestedSupportSettings: Boolean = false,
     onConsumeRequestedSupportSettings: () -> Unit = {},
+    onOpenPlusHub: (tab: String, openSupport: Boolean) -> Unit = { _, _ -> },
     viewModel: ProfileViewModel = androidx.hilt.navigation.compose.hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
@@ -119,6 +120,12 @@ fun ProfileScreen(
             showAchievementsFirst = it
             viewModel.toggleLeaderboard(true, period = "week")
             onConsumeRequestedRankings()
+        }
+    }
+    LaunchedEffect(requestedSupportSettings) {
+        if (requestedSupportSettings) {
+            onConsumeRequestedSupportSettings()
+            onOpenPlusHub("style", true)
         }
     }
 
@@ -157,8 +164,7 @@ fun ProfileScreen(
         viewModel = viewModel,
         showAchievementsFirst = showAchievementsFirst,
         onRankingsDismissed = { showAchievementsFirst = false },
-        requestedSupportSettings = requestedSupportSettings,
-        onConsumeRequestedSupportSettings = onConsumeRequestedSupportSettings,
+        onOpenPlusHub = onOpenPlusHub,
     )
 }
 
@@ -170,8 +176,7 @@ private fun ProfileRedesign(
     viewModel: ProfileViewModel,
     showAchievementsFirst: Boolean,
     onRankingsDismissed: () -> Unit,
-    requestedSupportSettings: Boolean,
-    onConsumeRequestedSupportSettings: () -> Unit,
+    onOpenPlusHub: (tab: String, openSupport: Boolean) -> Unit,
 ) {
     var authMode by remember { mutableStateOf<String?>(null) }
     var playerExpanded by remember { mutableStateOf(false) }
@@ -725,78 +730,10 @@ private fun ProfileRedesign(
             )
         }
 
-        // Блок добровольной поддержки проекта
-        com.anipulse.app.ui.common.DonateSupportCard(
-            userId = state.userId,
-            nick = state.nick,
+        // Компактный вход в отдельное меню «Кабинет AniPulse Plus»
+        PlusHubLauncherCard(
             supporter = state.supporter,
-            avatarId = state.avatarId,
-            avatarRev = state.avatarRev,
-            openRequested = requestedSupportSettings,
-            onConsumeOpenRequest = onConsumeRequestedSupportSettings,
-            saveBusy = state.supporterSaveBusy,
-            saveMessage = state.supporterSaveMessage,
-            onUpdateSupporter = { f, h -> viewModel.updateSupporterSettings(frame = f, hideName = h) },
-        )
-
-        if (state.nick != null) {
-            TelegramLinkProfileCard(
-                supporter = state.supporter,
-                deepLink = state.tgDeepLink,
-                busy = state.tgLinkBusy,
-                message = state.tgLinkMessage,
-                onRequestLink = { viewModel.requestTelegramLink(openImmediately = !isTv) },
-                onUnlink = viewModel::unlinkTelegram,
-                onTestPush = viewModel::sendTelegramTestPush,
-                onSavePush = { en, dub ->
-                    viewModel.updateSupporterSettings(tgPushEnabled = en, tgDubFilter = dub)
-                },
-            )
-            ShikimoriImportProfileCard(
-                isPlus = state.supporter?.plusActive == true,
-                busy = state.shikiImportBusy,
-                message = state.shikiImportMessage,
-                onImport = viewModel::importFromShikimori,
-            )
-            SavedMomentsProfileCard(
-                moments = state.moments,
-                onDelete = viewModel::deleteMoment,
-            )
-            FamilyProfilesProfileCard(
-                profiles = state.familyProfiles.ifEmpty {
-                    listOf(
-                        com.anipulse.app.data.FamilyProfileDto(
-                            id = "main",
-                            name = state.nick.orEmpty().ifBlank { "Основной" },
-                            isDefault = true,
-                        ),
-                    )
-                },
-                activeProfileId = state.activeProfileId,
-                isPlus = state.supporter?.plusActive == true,
-                busy = state.familyProfileBusy,
-                message = state.familyProfileMessage,
-                onSwitch = viewModel::switchFamilyProfile,
-                onCreate = viewModel::createFamilyProfile,
-                onDelete = viewModel::deleteFamilyProfile,
-            )
-            DeepAnalyticsProfileCard(analytics = state.profileAnalytics)
-            CustomListsProfileCard(
-                nick = state.nick,
-                lists = state.customLists,
-                isPlus = state.supporter?.plusActive == true,
-                busy = state.customListBusy,
-                message = state.customListMessage,
-                onCreate = viewModel::createCustomList,
-                onDelete = viewModel::deleteCustomList,
-            )
-        }
-        FeatureVotingProfileCard(
-            votes = state.featureVotes,
-            isLoggedIn = state.nick != null,
-            busy = state.featureVoteBusy,
-            message = state.featureVoteMessage,
-            onToggleVote = viewModel::toggleFeatureVote,
+            onOpenTab = { tab -> onOpenPlusHub(tab, false) },
         )
 
         // Блок сообщества Telegram
@@ -902,10 +839,7 @@ private fun ProfileRedesign(
         ThemeSelectorCard(
             isDarkTheme = isDarkTheme,
             onThemeToggle = onThemeToggle,
-            supporter = state.supporter,
-            isSignedIn = state.nick != null,
-            onSelectAccent = { accent -> viewModel.updateSupporterSettings(accentTheme = accent) },
-            onSelectBanner = { preset -> viewModel.updateSupporterSettings(bannerPreset = preset) },
+            onOpenPlusStyle = { onOpenPlusHub("style", false) },
         )
 
         ReferenceGroup {
@@ -1359,14 +1293,80 @@ private fun SecureDialogWindow() {
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun PlusHubLauncherCard(
+    supporter: com.anipulse.app.data.SupporterInfoDto?,
+    onOpenTab: (String) -> Unit,
+) {
+    val isPlus = supporter?.plusActive == true
+    val isPatron = supporter?.patronActive == true
+    val title = if (com.anipulse.app.BuildConfig.ENABLE_OTA) "Кабинет AniPulse Plus" else "Кабинет сообщества"
+    val subtitle = when {
+        isPlus -> "Активен · все разделы открыты"
+        isPatron -> "Хранитель серверов"
+        com.anipulse.app.BuildConfig.ENABLE_OTA -> "Отдельное меню: оформление, Telegram, аналитика, списки и голосование"
+        else -> "Оформление, Telegram, семейные профили, аналитика и голосование"
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Button(
+                    onClick = { onOpenTab("style") },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1f),
+                ) {
+                    Text("Открыть", fontWeight = FontWeight.Bold)
+                }
+            }
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf(
+                    "style" to "Оформление и OLED",
+                    "telegram" to "Telegram и профили",
+                    "analytics" to "Аналитика и списки",
+                    "votes" to "Голосование",
+                ).forEach { (tabId, label) ->
+                    com.anipulse.app.ui.common.PillChip(
+                        selected = false,
+                        onClick = { onOpenTab(tabId) },
+                        label = label,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ThemeSelectorCard(
     isDarkTheme: Boolean,
     onThemeToggle: () -> Unit,
-    supporter: com.anipulse.app.data.SupporterInfoDto? = null,
-    isSignedIn: Boolean = false,
-    onSelectAccent: (String) -> Unit = {},
-    onSelectBanner: (String) -> Unit = {},
+    onOpenPlusStyle: () -> Unit = {},
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -1470,15 +1470,19 @@ private fun ThemeSelectorCard(
                     }
                 }
             }
-            AccentPaletteSection(
-                isPlus = supporter?.plusActive == true,
-                isSignedIn = isSignedIn,
-                onSelectAccent = onSelectAccent,
-            )
-            BannerPresetSection(
-                supporter = supporter,
-                onSelectBanner = onSelectBanner,
-            )
+            TextButton(
+                onClick = onOpenPlusStyle,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .tvFocusHighlight(RoundedCornerShape(10.dp), scaleFocused = 1f),
+            ) {
+                Text(
+                    text = "6 палитр, OLED Black и обложка → в кабинете Plus",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
         }
     }
 }
