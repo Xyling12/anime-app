@@ -196,8 +196,13 @@ if ($RunTests) {
       & $tgPython -m compileall -q bot parsers shorts scripts tests
       if ($LASTEXITCODE -ne 0) { throw "compileall вернул $LASTEXITCODE" }
       & $tgPython -m pytest tests -m "not network" -q
-      if ($LASTEXITCODE -ne 0) { Write-Fail "AnimuPuls_TG: pytest завершился с ошибкой" }
-      else { Write-Ok "AnimuPuls_TG: compileall и офлайн-тесты pytest пройдены" }
+      if ($LASTEXITCODE -ne 0) {
+        Write-Fail "AnimuPuls_TG: pytest завершился с ошибкой"
+      } else {
+        & $tgPython scripts\local_bot_check.py --strict-ux
+        if ($LASTEXITCODE -ne 0) { Write-Fail "AnimuPuls_TG: local_bot_check.py --strict-ux завершился с ошибкой" }
+        else { Write-Ok "AnimuPuls_TG: compileall, pytest и строгий UX-симулятор пройдены" }
+      }
     } catch {
       Write-Fail "AnimuPuls_TG: $($_.Exception.Message)"
     } finally {

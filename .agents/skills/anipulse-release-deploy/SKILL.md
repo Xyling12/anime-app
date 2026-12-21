@@ -78,7 +78,7 @@ Never edit files directly on production servers — commit to Git first, roll ou
    - Manual live check: `npm run check:site` in `e:\project\project\anipulse-web`.
 4. **Community & Shorts Bot (`AnimuPuls_TG` on NL VPS)**:
    - `/opt/anipulse/AnimuPuls_TG` (`anipulse:anipulse`, venv `/opt/anipulse/AnimuPuls_TG/venv`, secrets `/etc/anipulse/secrets/` `0600`).
-   - Roll out via `scp` -> `install -o anipulse -g anipulse` -> `py_compile` -> `systemctl restart anipulse-bot.service`, verifying `xray`, `caddy`, `anipulse-hls-relay`, `anipulse-bot`, and all 4 `anipulse-*.timer` units remain `active`.
+   - Roll out via `powershell -ExecutionPolicy Bypass -File e:\project\project\AnimuPuls_TG\scripts\deploy_nl_vps.ps1` (runs local `preflight.ps1 -StrictUx`, excludes `data/` and `logs/` on `tar` extraction to prevent SQLite `readonly` ownership bugs, verifies server `compileall` + `--strict-ux`, restarts ONLY `anipulse-bot.service`, asserts `anipulse-bot`, `xray`, `caddy`, `anipulse-hls-relay` are all `active`, checks journal for zero tracebacks, and verifies NL mirror `HTTP 200`).
 5. **Mandatory Drift Verification**:
    - Run `check-deploy-drift.sh` against both Moscow (`HOST=anipulsetv.ru`) and NL (`NL_HOST=<NL_HOST>`) — must report `Проверено: 24, расхождений: 0`.
 
