@@ -42,6 +42,8 @@ import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LightMode
@@ -197,6 +199,7 @@ private fun ProfileRedesign(
     var cropBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var selectedLeaderboardNick by remember { mutableStateOf<String?>(null) }
     var aboutExpanded by remember { mutableStateOf(false) }
+    var legalExpanded by remember { mutableStateOf(false) }
     var bioDraft by remember(state.bio) { mutableStateOf(state.bio) }
     var genreDraft by remember(state.favoriteGenre) { mutableStateOf(state.favoriteGenre) }
     var verifyCode by remember { mutableStateOf("") }
@@ -307,7 +310,44 @@ private fun ProfileRedesign(
                     Spacer(Modifier.height(12.dp))
                     Text(state.nick.orEmpty(), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Text(state.email.orEmpty(), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(22.dp))
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        "Сервисы входа",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("yandex" to "Яндекс", "vk" to "VK").forEach { (provider, label) ->
+                            val isLinked = provider in state.linked
+                            OutlinedButton(
+                                onClick = {
+                                    profileDialog = null
+                                    if (!isLinked) {
+                                        viewModel.createOAuthLinkCode {
+                                            openOAuth(context, provider, it, onStart = viewModel::markOAuthStarted)
+                                        }
+                                    } else {
+                                        unlinkPassword = ""
+                                        viewModel.clearAuthError()
+                                        unlinkProvider = provider
+                                    }
+                                },
+                                modifier = Modifier.weight(1f).height(42.dp).tvFocusHighlight(RoundedCornerShape(10.dp)),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text(
+                                    if (isLinked) "Отвязать $label" else "Привязать $label",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(18.dp))
                     OutlinedButton(
                         onClick = { viewModel.logout(); profileDialog = null },
                         modifier = Modifier.fillMaxWidth().height(48.dp).tvFocusHighlight(RoundedCornerShape(12.dp)),
@@ -857,7 +897,12 @@ private fun ProfileRedesign(
         )
 
         ReferenceGroup {
-            ReferenceRow(Icons.Outlined.Settings, "Настройки плеера", onClick = { playerExpanded = !playerExpanded })
+            ReferenceRow(
+                Icons.Outlined.Settings,
+                "Настройки плеера",
+                expanded = playerExpanded,
+                onClick = { playerExpanded = !playerExpanded },
+            )
             if (playerExpanded) {
                 CompactToggle("Автопропуск опенинга", state.autoSkipOpening, viewModel::setAutoSkipOpening)
                 CompactToggle("Автопропуск повтора", state.autoSkipRecap, viewModel::setAutoSkipRecap)
@@ -894,24 +939,29 @@ private fun ProfileRedesign(
                     }
                 }
             }
-        }
-        ReferenceGroup {
             ReferenceRow(Icons.Outlined.Person, "Аккаунт", onClick = { if (state.nick == null) authMode = "login" else profileDialog = "account" })
             if (state.nick != null) {
-                ReferenceRow(Icons.Outlined.Person, "О себе и любимый жанр", onClick = { aboutExpanded = !aboutExpanded })
+                ReferenceRow(
+                    Icons.Outlined.Person,
+                    "О себе и любимый жанр",
+                    expanded = aboutExpanded,
+                    onClick = { aboutExpanded = !aboutExpanded },
+                )
                 if (aboutExpanded) {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedTextField(
                             value = bioDraft,
                             onValueChange = { bioDraft = it.take(200) },
-                            label = { Text("О себе (до 200 символов)") },
+                            label = { Text("О себе", maxLines = 1) },
+                            placeholder = { Text("До 200 символов") },
                             maxLines = 3,
                             modifier = Modifier.fillMaxWidth(),
                         )
                         OutlinedTextField(
                             value = genreDraft,
                             onValueChange = { genreDraft = it.take(40) },
-                            label = { Text("Любимый жанр (например: Сёнен, Фэнтези)") },
+                            label = { Text("Любимый жанр", maxLines = 1) },
+                            placeholder = { Text("Например: Сёнен, Фэнтези") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -931,43 +981,38 @@ private fun ProfileRedesign(
                         }
                     }
                 }
-                if ("yandex" !in state.linked) ReferenceRow(Icons.Outlined.Person, "Привязать Яндекс", onClick = {
-                    viewModel.createOAuthLinkCode { openOAuth(context, "yandex", it, onStart = viewModel::markOAuthStarted) }
-                }) else ReferenceRow(Icons.Outlined.Person, "Отвязать Яндекс", onClick = {
-                    unlinkPassword = ""
-                    viewModel.clearAuthError()
-                    unlinkProvider = "yandex"
-                })
-                if ("vk" !in state.linked) ReferenceRow(Icons.Outlined.Person, "Привязать VK", onClick = {
-                    viewModel.createOAuthLinkCode { openOAuth(context, "vk", it, onStart = viewModel::markOAuthStarted) }
-                }) else ReferenceRow(Icons.Outlined.Person, "Отвязать VK", onClick = {
-                    unlinkPassword = ""
-                    viewModel.clearAuthError()
-                    unlinkProvider = "vk"
-                })
             }
-            ReferenceRow(Icons.Outlined.Security, "Конфиденциальность", onClick = {
-                openUrl(context, "${com.anipulse.app.data.Api.activeOrigin()}/privacy")
-            })
-            ReferenceRow(Icons.Outlined.Security, "Согласие на обработку персональных данных", onClick = {
-                openUrl(context, "${com.anipulse.app.data.Api.activeOrigin()}/personal-data-consent")
-            })
-            ReferenceRow(Icons.Outlined.Info, "Пользовательское соглашение", onClick = {
-                openUrl(context, "${com.anipulse.app.data.Api.activeOrigin()}/terms")
-            })
-            ReferenceRow(Icons.Outlined.Info, "Правила рекомендаций", onClick = {
-                openUrl(context, "${com.anipulse.app.data.Api.activeOrigin()}/recommendations-rules")
-            })
-            ReferenceRow(Icons.Outlined.Security, "Правила сообщества", onClick = {
-                openUrl(context, "${com.anipulse.app.data.Api.activeOrigin()}/community-rules")
-            })
-            ReferenceRow(Icons.AutoMirrored.Outlined.HelpOutline, "Справка и поддержка", onClick = { profileDialog = "help" })
-            ReferenceRow(Icons.Outlined.BugReport, "Сообщить о баге", onClick = { bugReportOpen = true })
-            ReferenceRow(Icons.Outlined.Security, "Правообладателям", onClick = {
-                openUrl(context, "${com.anipulse.app.data.Api.activeOrigin()}/rightholders")
-            })
         }
         ReferenceGroup {
+            ReferenceRow(Icons.Outlined.BugReport, "Сообщить о баге", onClick = { bugReportOpen = true })
+            ReferenceRow(Icons.AutoMirrored.Outlined.HelpOutline, "Справка и поддержка", onClick = { profileDialog = "help" })
+            ReferenceRow(
+                Icons.Outlined.Security,
+                "Документы и правила",
+                trailing = "6",
+                expanded = legalExpanded,
+                onClick = { legalExpanded = !legalExpanded },
+            )
+            if (legalExpanded) {
+                ReferenceRow(Icons.Outlined.Security, "Конфиденциальность", indented = true, onClick = {
+                    openUrl(context, "${com.anipulse.app.data.Api.activeOrigin()}/privacy")
+                })
+                ReferenceRow(Icons.Outlined.Security, "Согласие на обработку ПДн", indented = true, onClick = {
+                    openUrl(context, "${com.anipulse.app.data.Api.activeOrigin()}/personal-data-consent")
+                })
+                ReferenceRow(Icons.Outlined.Info, "Пользовательское соглашение", indented = true, onClick = {
+                    openUrl(context, "${com.anipulse.app.data.Api.activeOrigin()}/terms")
+                })
+                ReferenceRow(Icons.Outlined.Info, "Правила рекомендаций", indented = true, onClick = {
+                    openUrl(context, "${com.anipulse.app.data.Api.activeOrigin()}/recommendations-rules")
+                })
+                ReferenceRow(Icons.Outlined.Security, "Правила сообщества", indented = true, onClick = {
+                    openUrl(context, "${com.anipulse.app.data.Api.activeOrigin()}/community-rules")
+                })
+                ReferenceRow(Icons.Outlined.Security, "Правообладателям", indented = true, onClick = {
+                    openUrl(context, "${com.anipulse.app.data.Api.activeOrigin()}/rightholders")
+                })
+            }
             if (com.anipulse.app.store.StoreReviewHelper.showRateInStoreAction) {
                 TextButton(onClick = { com.anipulse.app.ui.common.openExternalUrl(context, com.anipulse.app.store.StoreReviewHelper.storeListingUrl) },
                     modifier = Modifier.fillMaxWidth().tvFocusHighlight(RoundedCornerShape(8.dp))) {
@@ -1147,21 +1192,37 @@ private fun decodeSampledBitmap(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     trailing: String? = null,
+    expanded: Boolean? = null,
+    indented: Boolean = false,
     onClick: () -> Unit = {},
 ) {
     Row(
         Modifier
             .fillMaxWidth()
-            .height(48.dp)
+            .height(if (indented) 42.dp else 48.dp)
             .tvFocusHighlight(RoundedCornerShape(10.dp), scaleFocused = 1.01f)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp),
+            .padding(start = if (indented) 26.dp else 12.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(label, Modifier.padding(start = 10.dp).weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Icon(icon, null, Modifier.size(if (indented) 16.dp else 18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            label,
+            Modifier.padding(start = 10.dp).weight(1f),
+            style = if (indented) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
+        )
         trailing?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        if (trailing == null) Icon(Icons.Outlined.ChevronRight, null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (expanded != null) {
+            if (trailing != null) Spacer(Modifier.width(4.dp))
+            Icon(
+                if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                null,
+                Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else if (trailing == null) {
+            Icon(Icons.Outlined.ChevronRight, null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 
