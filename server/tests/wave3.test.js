@@ -312,3 +312,111 @@ test('Feature voting enforces weights (x3 / 3 votes for Plus, x1 / 1 vote for Fr
   assert.equal(unvote.status, 200);
   assert.equal(unvote.body.myVotes.length, 2);
 });
+
+test('Saved moments isolate cleanly per family profile and export matches active slot', async () => {
+  const listRes = await api('/alapi/profiles', 'GET', undefined, tokenPlus);
+  assert.equal(listRes.status, 200);
+  let kidsProfile = (listRes.body.profiles || []).find(p => !p.isDefault);
+  if (!kidsProfile) {
+    const cr = await api('/alapi/profiles', 'POST', { action: 'create', name: 'Гостиная', avatar: 'cat', color: '#38bdf8' }, tokenPlus);
+    assert.equal(cr.status, 200);
+    kidsProfile = cr.body.profile;
+  }
+
+  // Сохраняем момент в основной профиль и отдельный момент в семейный профиль
+  const mMain = await api('/alapi/moments', 'POST', {
+    animeId: 52991,
+    animeTitle: 'Фрирен',
+    episode: 3,
+    timeSec: 420,
+    note: 'Основной',
+  }, tokenPlus);
+  assert.equal(mMain.status, 200);
+  assert.equal(mMain.body.profileId, 'main');
+
+  const mKids = await api('/alapi/moments', 'POST', {
+    profileId: kidsProfile.id,
+    animeId: 56524,
+    animeTitle: 'Пожиратель звёзд 4',
+    episode: 10,
+    timeSec: 777,
+    note: 'Гостиная',
+  }, tokenPlus);
+  assert.equal(mKids.status, 200);
+  assert.equal(mKids.body.profileId, kidsProfile.id);
+
+  const gotMain = await api('/alapi/moments', 'GET', undefined, tokenPlus);
+  assert.equal(gotMain.status, 200);
+  assert.equal(gotMain.body.moments.some(m => m.id === mMain.body.moment.id), true);
+  assert.equal(gotMain.body.moments.some(m => m.id === mKids.body.moment.id), false);
+
+  const gotKids = await api(`/alapi/moments?profileId=${encodeURIComponent(kidsProfile.id)}`, 'GET', undefined, tokenPlus);
+  assert.equal(gotKids.status, 200);
+  assert.equal(gotKids.body.moments.some(m => m.id === mKids.body.moment.id), true);
+  assert.equal(gotKids.body.moments.some(m => m.id === mMain.body.moment.id), false);
+
+  const expKids = await api(`/alapi/profile/export?profileId=${encodeURIComponent(kidsProfile.id)}`, 'GET', undefined, tokenPlus);
+  assert.equal(expKids.status, 200);
+  assert.equal(expKids.body.moments.some(m => m.id === mKids.body.moment.id), true);
+
+  // Удаление по profileId чистит только нужный профиль
+  const delKids = await api(`/alapi/moments?id=${encodeURIComponent(mKids.body.moment.id)}&profileId=${encodeURIComponent(kidsProfile.id)}`, 'DELETE', undefined, tokenPlus);
+  assert.equal(delKids.status, 200);
+  const gotKidsAfter = await api(`/alapi/moments?profileId=${encodeURIComponent(kidsProfile.id)}`, 'GET', undefined, tokenPlus);
+  assert.equal(gotKidsAfter.body.moments.length, 0);
+});
+
+test('TV QR login: device code issue -> poll pending -> authenticated approve -> single-use token exchange', async () => {
+  const issued = await api('/alapi/auth/tv-code', 'POST', {});
+  assert.equal(issued.status, 200);
+  assert.equal(issued.body.ok, true);
+  assert.match(issued.body.code, /^[A-Z0-9]{6}$/);
+  assert.match(issued.body.pollSecret, /^[a-f0-9]{64}$/);
+  assert.ok(issued.body.verifyUrl.includes(`/tv?code=${issued.body.code}`));
+
+  // Чужой pollSecret отклоняется
+  const badPoll = await api('/alapi/auth/tv-poll', 'POST', {
+    code: issued.body.code,
+    pollSecret: '0'.repeat(64),
+  });
+  assert.equal(badPoll.status, 403);
+
+  // До подтверждения — pending
+  const pending = await api('/alapi/auth/tv-poll', 'POST', {
+    code: issued.body.code,
+    pollSecret: issued.body.pollSecret,
+  });
+  assert.equal(pending.status, 200);
+  assert.equal(pending.body.status, 'pending');
+
+  // Без авторизации подтвердить нельзя
+  const guestApprove = await api('/alapi/auth/tv-approve', 'POST', { code: issued.body.code });
+  assert.equal(guestApprove.status, 401);
+
+  // Авторизованный пользователь подтверждает код
+  const approved = await api('/alapi/auth/tv-approve', 'POST', { code: issued.body.code }, tokenPlus);
+  assert.equal(approved.status, 200);
+  assert.equal(approved.body.nick, 'PlusHost');
+
+  // ТВ получает рабочий токен (одноразово)
+  const exchanged = await api('/alapi/auth/tv-poll', 'POST', {
+    code: issued.body.code,
+    pollSecret: issued.body.pollSecret,
+  });
+  assert.equal(exchanged.status, 200);
+  assert.equal(exchanged.body.status, 'approved');
+  assert.equal(exchanged.body.nick, 'PlusHost');
+  assert.ok(exchanged.body.token);
+
+  // Повторный опрос — код уже удалён (410 expired)
+  const replay = await api('/alapi/auth/tv-poll', 'POST', {
+    code: issued.body.code,
+    pollSecret: issued.body.pollSecret,
+  });
+  assert.equal(replay.status, 410);
+
+  // Выданный ТВ-токен реально работает для /alapi/auth/me
+  const me = await api('/alapi/auth/me', 'GET', undefined, exchanged.body.token);
+  assert.equal(me.status, 200);
+  assert.equal(me.body.nick, 'PlusHost');
+});

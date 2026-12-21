@@ -581,8 +581,10 @@ fun CustomListsProfileCard(
     message: String?,
     onCreate: (title: String, description: String, isPublic: Boolean) -> Unit,
     onDelete: (String) -> Unit,
+    onExport: ((format: String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val isTv = rememberIsTv()
     var title by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var isPublic by remember { mutableStateOf(true) }
@@ -705,6 +707,24 @@ fun CustomListsProfileCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+
+            if (!isTv && onExport != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { onExport("json") },
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Экспорт JSON") }
+                    OutlinedButton(
+                        onClick = { onExport("csv") },
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Экспорт CSV") }
+                }
             }
 
             message?.let { msg ->

@@ -65,6 +65,7 @@ fun PlusHubScreen(
     initialTab: String = "style",
     openSupportSettings: Boolean = false,
     onBack: () -> Unit,
+    onOpenPlayer: () -> Unit = {},
     viewModel: ProfileViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
@@ -124,12 +125,19 @@ fun PlusHubScreen(
             busy = state.authBusy,
             error = state.authError,
             resetCodeSent = state.resetCodeSent,
-            onDismiss = { authMode = null; viewModel.clearAuthError() },
+            onDismiss = { authMode = null; viewModel.cancelTvQrLogin(); viewModel.clearAuthError() },
             onLogin = viewModel::login,
             onRegister = viewModel::register,
             onForgot = viewModel::forgotPassword,
             onReset = viewModel::resetPassword,
             onOAuthStart = viewModel::markOAuthStarted,
+            tvQrCode = state.tvQrCode,
+            tvQrUrl = state.tvQrUrl,
+            tvQrBusy = state.tvQrBusy,
+            tvQrError = state.tvQrError,
+            onStartTvQr = viewModel::startTvQrLogin,
+            onCancelTvQr = viewModel::cancelTvQrLogin,
+            onClearError = viewModel::clearAuthError,
         )
     }
 
@@ -270,6 +278,8 @@ fun PlusHubScreen(
                                     BannerPresetSection(
                                         supporter = state.supporter,
                                         onSelectBanner = { preset -> viewModel.updateSupporterSettings(bannerPreset = preset) },
+                                        onUploadBanner = viewModel::uploadBanner,
+                                        uploadBusy = state.supporterSaveBusy,
                                     )
                                 }
                             }
@@ -321,6 +331,7 @@ fun PlusHubScreen(
                                     message = state.customListMessage,
                                     onCreate = viewModel::createCustomList,
                                     onDelete = viewModel::deleteCustomList,
+                                    onExport = { fmt -> viewModel.exportCollection(context, fmt) },
                                 )
                                 ShikimoriImportProfileCard(
                                     isPlus = state.supporter?.plusActive == true,
@@ -330,6 +341,10 @@ fun PlusHubScreen(
                                 )
                                 SavedMomentsProfileCard(
                                     moments = state.moments,
+                                    onOpen = { m ->
+                                        viewModel.prepareMomentPlayback(m)
+                                        onOpenPlayer()
+                                    },
                                     onDelete = viewModel::deleteMoment,
                                 )
                             }

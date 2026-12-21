@@ -38,4 +38,15 @@ class PlayerUiPrefsTest {
             ),
         )
     }
+
+    @Test
+    fun normalizeVideoGrade_acceptsDimAndResetsLegacyVivid() {
+        assertEquals("none", PlayerUiPrefs.normalizeVideoGrade(null))
+        assertEquals("none", PlayerUiPrefs.normalizeVideoGrade(""))
+        assertEquals("none", PlayerUiPrefs.normalizeVideoGrade("vivid"))
+        assertEquals("none", PlayerUiPrefs.normalizeVideoGrade("unknown"))
+        assertEquals("night", PlayerUiPrefs.normalizeVideoGrade("NIGHT"))
+        assertEquals("cinema", PlayerUiPrefs.normalizeVideoGrade(" cinema "))
+        assertEquals("dim", PlayerUiPrefs.normalizeVideoGrade("dim"))
+    }
 }

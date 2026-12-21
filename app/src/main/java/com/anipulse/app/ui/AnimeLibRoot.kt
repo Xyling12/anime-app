@@ -507,6 +507,7 @@ fun AnimeLibRoot(
                         initialTab = initialTab,
                         openSupportSettings = openSupport,
                         onBack = { navController.popBackStack() },
+                        onOpenPlayer = { navController.navigate("player") },
                     )
                 }
 

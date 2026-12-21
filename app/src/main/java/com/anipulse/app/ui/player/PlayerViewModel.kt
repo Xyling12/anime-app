@@ -60,6 +60,7 @@ data class PlayerUiState(
 
 @HiltViewModel
 class PlayerViewModel @Inject constructor(
+    @dagger.hilt.android.qualifiers.ApplicationContext private val context: android.content.Context,
     private val savedStateHandle: SavedStateHandle,
     private val repo: AnimeRepository,
     private val session: PlaybackSession,
@@ -159,6 +160,8 @@ class PlayerViewModel @Inject constructor(
             return
         }
         val safeSec = timeSec.coerceIn(0, 86_400)
+        val activeProfileId = com.anipulse.app.data.PlayerUiPrefs.getActiveProfileId(context)
+            .takeIf { it != "main" }
         viewModelScope.launch {
             runSuspendCatching {
                 gateway.createMoment(
@@ -169,6 +172,7 @@ class PlayerViewModel @Inject constructor(
                         episode = st.episode,
                         timeSec = safeSec,
                         dub = st.selectedDub?.title.orEmpty(),
+                        profileId = activeProfileId,
                     ),
                 )
             }.onSuccess { res ->
@@ -354,8 +358,14 @@ class PlayerViewModel @Inject constructor(
             } else null
             if (localFile != null && localFile.exists() && localFile.length() > 0) {
                 val startOver = session.startOver && s.episode == session.episode
+                val explicitStartMs = session.startPositionMs?.takeIf { s.episode == session.episode }
                 session.startOver = false
-                val saved = if (startOver) null else runSuspendCatching { progressDao.get(animeId, s.episode) }.getOrNull()
+                session.startPositionMs = null
+                val saved = if (startOver || explicitStartMs != null) {
+                    null
+                } else {
+                    runSuspendCatching { progressDao.get(animeId, s.episode) }.getOrNull()
+                }
                 ensureActive()
                 if (generation != loadGeneration) return@launch
                 val localStream = EpisodeStream(
@@ -367,17 +377,18 @@ class PlayerViewModel @Inject constructor(
                         loading = false,
                         stream = localStream,
                         skipTimes = com.anipulse.app.data.video.SkipTimes(),
-                        resumePositionMs = saved?.takeIf { p -> !p.watched }?.positionMs ?: 0,
+                        resumePositionMs = explicitStartMs?.coerceAtLeast(0L)
+                            ?: (saved?.takeIf { p -> !p.watched }?.positionMs ?: 0L),
                     )
                 }
                 return@launch
             }
 
-            // После process death восстанавливаем метаданные тайтла, если они пропали из памяти.
-            if (s.title.isBlank()) {
+            // Восстанавливаем метаданные тайтла после process death или при прямом переходе к сохранённому моменту.
+            if (s.title.isBlank() || s.totalEpisodes <= 0) {
                 val details = runSuspendCatching { repo.details(animeId) }.getOrNull()
                 if (details != null) {
-                    val restoredTitle = details.russian?.ifBlank { null } ?: details.name
+                    val restoredTitle = details.russian?.ifBlank { null } ?: details.name.ifBlank { s.title }
                     val restoredTotal = details.episodes.takeIf { it > 0 } ?: details.episodesAired
                     session.animeId = animeId
                     session.title = restoredTitle
@@ -414,7 +425,12 @@ class PlayerViewModel @Inject constructor(
             }
 
             val startOver = session.startOver && s.episode == session.episode
-            val saved = if (startOver) null else runSuspendCatching { progressDao.get(animeId, s.episode) }.getOrNull()
+            val explicitStartMs = session.startPositionMs?.takeIf { s.episode == session.episode }
+            val saved = if (startOver || explicitStartMs != null) {
+                null
+            } else {
+                runSuspendCatching { progressDao.get(animeId, s.episode) }.getOrNull()
+            }
             session.startOver = false
             var missingEpMsg: String? = null
             var stream = try {
@@ -433,6 +449,9 @@ class PlayerViewModel @Inject constructor(
             ensureActive()
             if (generation != loadGeneration) return@launch
             val finalStream = stream
+            if (finalStream != null) {
+                session.startPositionMs = null
+            }
             _state.update {
                 if (finalStream == null) it.copy(loading = false, error = missingEpMsg ?: "Не удалось получить видео")
                 else it.copy(
@@ -443,7 +462,8 @@ class PlayerViewModel @Inject constructor(
                         ending = finalStream.ending,
                         recap = finalStream.recap,
                     ),
-                    resumePositionMs = saved?.takeIf { p -> !p.watched }?.positionMs ?: 0,
+                    resumePositionMs = explicitStartMs?.coerceAtLeast(0L)
+                        ?: (saved?.takeIf { p -> !p.watched }?.positionMs ?: 0L),
                 )
             }
         }
@@ -591,6 +611,7 @@ class PlayerViewModel @Inject constructor(
         if (episode < 1) return
         savedStateHandle["episode"] = episode
         session.episode = episode
+        session.startPositionMs = null
         if (startOver) session.startOver = true
         _state.update {
             it.copy(

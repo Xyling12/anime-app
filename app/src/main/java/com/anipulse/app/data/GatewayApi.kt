@@ -179,6 +179,7 @@ data class DonateConfigResponse(
 data class ShikimoriImportRequest(
     val nickname: String,
     val includeHold: Boolean = false,
+    val profileId: String? = null,
 )
 
 @Serializable
@@ -216,6 +217,7 @@ data class CreateMomentRequest(
     val timeSec: Int,
     val dub: String = "",
     val note: String = "",
+    val profileId: String? = null,
 )
 
 @Serializable
@@ -237,6 +239,33 @@ data class TgLinkCodeResponse(
     val botUsername: String = "anipulsetv_bot",
     val deepLink: String = "",
     val expiresAt: Long = 0,
+    val error: String? = null,
+)
+
+/** Вход на Android TV по QR-коду с телефона. */
+@Serializable
+data class TvLoginCodeResponse(
+    val ok: Boolean = false,
+    val code: String = "",
+    val pollSecret: String = "",
+    val verifyUrl: String = "",
+    val expiresInSec: Int = 300,
+    val error: String? = null,
+)
+
+@Serializable
+data class TvLoginPollRequest(
+    val code: String,
+    val pollSecret: String,
+)
+
+@Serializable
+data class TvLoginPollResponse(
+    val status: String = "",
+    val expiresInSec: Int? = null,
+    val token: String? = null,
+    val nick: String? = null,
+    val email: String? = null,
     val error: String? = null,
 )
 
@@ -849,6 +878,18 @@ interface GatewayApi {
         @retrofit2.http.Body body: SupporterUpdateRequest,
     ): SupporterUpdateResponse
 
+    @retrofit2.http.POST("banner-upload")
+    suspend fun uploadBanner(
+        @retrofit2.http.Header("Authorization") bearer: String,
+        @retrofit2.http.Body body: AvatarUploadRequest,
+    ): SupporterUpdateResponse
+
+    @GET("profile/export")
+    suspend fun exportProfile(
+        @retrofit2.http.Header("Authorization") bearer: String,
+        @retrofit2.http.Query("profileId") profileId: String? = null,
+    ): okhttp3.ResponseBody
+
     @retrofit2.http.POST("import/shikimori")
     suspend fun importShikimori(
         @retrofit2.http.Header("Authorization") bearer: String,
@@ -859,6 +900,7 @@ interface GatewayApi {
     suspend fun moments(
         @retrofit2.http.Header("Authorization") bearer: String,
         @retrofit2.http.Query("animeId") animeId: Long? = null,
+        @retrofit2.http.Query("profileId") profileId: String? = null,
     ): MomentsResponse
 
     @retrofit2.http.POST("moments")
@@ -871,6 +913,7 @@ interface GatewayApi {
     suspend fun deleteMoment(
         @retrofit2.http.Header("Authorization") bearer: String,
         @retrofit2.http.Query("id") id: String,
+        @retrofit2.http.Query("profileId") profileId: String? = null,
     ): MomentDeleteResponse
 
     @retrofit2.http.POST("auth/tg-link-code")
@@ -975,6 +1018,12 @@ interface GatewayApi {
 
     @retrofit2.http.POST("auth/login")
     suspend fun login(@retrofit2.http.Body body: LoginRequest): AuthResponse
+
+    @retrofit2.http.POST("auth/tv-code")
+    suspend fun requestTvLoginCode(): TvLoginCodeResponse
+
+    @retrofit2.http.POST("auth/tv-poll")
+    suspend fun pollTvLogin(@retrofit2.http.Body body: TvLoginPollRequest): TvLoginPollResponse
 
     @retrofit2.http.POST("auth/exchange")
     suspend fun exchangeOAuthCode(@retrofit2.http.Body body: OAuthCodeRequest): AuthResponse

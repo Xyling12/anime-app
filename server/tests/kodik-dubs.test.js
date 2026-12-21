@@ -8,6 +8,9 @@ const {
   parseKodikPlayerDubs,
   parseKodikSearchDubs,
   mergeKodikDubs,
+  appendKodikEpisodeOffset,
+  extractKodikEpisodeOffset,
+  applyKodikEpisodeOffsetToDubs,
 } = require('../kodik-dubs');
 
 test('kodikSelectedEpisode and kodikMaxEpisode detect silent fallback to last episode', () => {
@@ -109,4 +112,56 @@ test('mergeKodikDubs falls back cleanly to searchDubs if playerDubs is empty', (
   assert.equal(merged.length, 1);
   assert.equal(merged[0].title, 'Studio Band');
   assert.equal(merged[0].episodesCount, 8);
+});
+
+test('appendKodikEpisodeOffset and extractKodikEpisodeOffset strip internal offset cleanly', () => {
+  const base = '//kodikplayer.com/serial/39807/95d4ed63a5b536521286c59d3c2d21e6/720p';
+  const withOff = appendKodikEpisodeOffset(base, 59);
+  assert.equal(withOff, `${base}?ap_ep_offset=59`);
+  assert.deepEqual(extractKodikEpisodeOffset(withOff), {
+    cleanLink: base,
+    episodeOffset: 59,
+  });
+  // Некорректные или нулевые смещения игнорируются
+  assert.deepEqual(extractKodikEpisodeOffset(`${base}?ap_ep_offset=-5&foo=1`), {
+    cleanLink: `${base}?foo=1`,
+    episodeOffset: 0,
+  });
+  assert.deepEqual(extractKodikEpisodeOffset(`${base}?ap_ep_offset=99999`), {
+    cleanLink: base,
+    episodeOffset: 0,
+  });
+});
+
+test('applyKodikEpisodeOffsetToDubs maps merged multi-season donghua accurately without false positives', () => {
+  const season2MergedDubs = [
+    { title: 'AniStar', type: 'voice', link: '//kodikplayer.com/serial/39807/aaa/720p', episodesCount: 228 },
+    { title: 'FAN', type: 'voice', link: '//kodikplayer.com/serial/39808/bbb/720p', episodesCount: 182 },
+    { title: 'ShortDub', type: 'voice', link: '//kodikplayer.com/serial/39809/ccc/720p', episodesCount: 26 },
+    { title: 'UnknownDub', type: 'voice', link: '//kodikplayer.com/serial/39810/ddd/720p', episodesCount: 0 },
+  ];
+
+  // Пожиратель звёзд 4 (сдвиг 26 + 33 = 59, всего запланировано 175)
+  const s4 = applyKodikEpisodeOffsetToDubs(season2MergedDubs, 59, 175);
+  assert.deepEqual(
+    s4.map((d) => [d.title, d.episodesCount, extractKodikEpisodeOffset(d.link).episodeOffset]),
+    [
+      ['AniStar', 169, 59],
+      ['FAN', 123, 59],
+    ],
+  );
+
+  // Пожиратель звёзд 3 (сдвиг 26, ровно 33 серии в 3-м сезоне)
+  const s3 = applyKodikEpisodeOffsetToDubs(season2MergedDubs, 26, 33);
+  assert.deepEqual(
+    s3.map((d) => [d.title, d.episodesCount, extractKodikEpisodeOffset(d.link).episodeOffset]),
+    [
+      ['AniStar', 33, 26],
+      ['FAN', 33, 26],
+    ],
+  );
+
+  // Обычный сиквел, который ещё не озвучен (приквел 12 серий == offset 12) -> пустой список
+  const normalS1 = [{ title: 'AniLibria', type: 'voice', link: '//kodikplayer.com/serial/1/a/720p', episodesCount: 12 }];
+  assert.deepEqual(applyKodikEpisodeOffsetToDubs(normalS1, 12, 12), []);
 });

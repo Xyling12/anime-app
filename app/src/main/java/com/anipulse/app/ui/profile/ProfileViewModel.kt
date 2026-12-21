@@ -18,6 +18,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import javax.inject.Inject
 
 data class ProfileState(
@@ -65,6 +70,10 @@ data class ProfileState(
     val authBusy: Boolean = false,
     val authError: String? = null,
     val resetCodeSent: Boolean = false,
+    val tvQrCode: String? = null,
+    val tvQrUrl: String? = null,
+    val tvQrBusy: Boolean = false,
+    val tvQrError: String? = null,
     val bugReportBusy: Boolean = false,
     val bugReportError: String? = null,
     val bugReportSent: Boolean = false,
@@ -119,6 +128,7 @@ class ProfileViewModel @Inject constructor(
     private val gateway: GatewayApi,
     private val syncRepository: com.anipulse.app.data.SyncRepository,
     private val okHttpClient: okhttp3.OkHttpClient,
+    private val playbackSession: com.anipulse.app.data.video.PlaybackSession,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(
@@ -159,6 +169,28 @@ class ProfileViewModel @Inject constructor(
     }
 
     private var lastResumeRefreshAtMs: Long = 0L
+    private var tvQrPollJob: kotlinx.coroutines.Job? = null
+
+    private fun activeProfileQuery(): String? =
+        com.anipulse.app.data.PlayerUiPrefs.getActiveProfileId(context).takeIf { it != "main" }
+
+    private fun extractHttpError(e: Throwable): String? =
+        (e as? retrofit2.HttpException)?.response()?.errorBody()?.string()
+            ?.let { body -> Regex("\"error\":\"([^\"]+)\"").find(body)?.groupValues?.get(1) }
+
+    fun prepareMomentPlayback(m: com.anipulse.app.data.MomentItemDto) {
+        playbackSession.start(
+            animeId = m.animeId,
+            title = m.animeTitle,
+            posterId = m.animeId,
+            dubs = emptyList(),
+            selectedDubId = m.dub.ifBlank { null },
+            episode = m.episode.coerceAtLeast(1),
+            totalEpisodes = 0,
+            startOver = false,
+            startPositionMs = m.timeSec.coerceAtLeast(0) * 1000L,
+        )
+    }
 
     private fun notifyAuthChanged() {
         runCatching {
@@ -300,6 +332,8 @@ class ProfileViewModel @Inject constructor(
 
     fun logout() {
         val oldToken = settings.authToken
+        tvQrPollJob?.cancel()
+        tvQrPollJob = null
         rankings.cancel()
         settings.clearAuth()
         settings.avatarId = 0
@@ -348,6 +382,11 @@ class ProfileViewModel @Inject constructor(
                 admin = false,
                 analytics = null,
                 supporter = null,
+                moments = emptyList(),
+                tvQrCode = null,
+                tvQrUrl = null,
+                tvQrBusy = false,
+                tvQrError = null,
             )
         }
     }
@@ -459,6 +498,97 @@ class ProfileViewModel @Inject constructor(
     }
 
     fun clearAuthError() = _state.update { it.copy(authError = null, resetCodeSent = false) }
+
+    fun startTvQrLogin() {
+        tvQrPollJob?.cancel()
+        _state.update { it.copy(tvQrBusy = true, tvQrError = null, tvQrCode = null, tvQrUrl = null) }
+        tvQrPollJob = viewModelScope.launch {
+            val res = runCatching { gateway.requestTvLoginCode() }.getOrElse { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                _state.update { it.copy(tvQrBusy = false, tvQrError = extractHttpError(e) ?: "Не удалось получить QR-код") }
+                return@launch
+            }
+            if (!res.ok || res.code.isBlank() || res.pollSecret.isBlank()) {
+                _state.update { it.copy(tvQrBusy = false, tvQrError = res.error ?: "Не удалось создать код входа") }
+                return@launch
+            }
+            val verifyUrl = res.verifyUrl.ifBlank { "${com.anipulse.app.data.Api.activeOrigin()}/tv?code=${res.code}" }
+            _state.update {
+                it.copy(
+                    tvQrCode = res.code,
+                    tvQrUrl = verifyUrl,
+                    tvQrBusy = false,
+                    tvQrError = null,
+                )
+            }
+            val deadlineMs = System.currentTimeMillis() + res.expiresInSec.coerceIn(30, 600) * 1000L
+            while (System.currentTimeMillis() < deadlineMs) {
+                kotlinx.coroutines.delay(2500L)
+                val poll = try {
+                    gateway.pollTvLogin(com.anipulse.app.data.TvLoginPollRequest(res.code, res.pollSecret))
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val httpCode = (e as? retrofit2.HttpException)?.code()
+                    val msg = extractHttpError(e)
+                    when (httpCode) {
+                        410 -> {
+                            _state.update { it.copy(tvQrError = msg ?: "Срок действия кода истёк — обновите QR") }
+                            return@launch
+                        }
+                        400, 403 -> {
+                            _state.update { it.copy(tvQrError = msg ?: "Код недействителен — обновите QR") }
+                            return@launch
+                        }
+                        else -> continue
+                    }
+                }
+                when (poll.status) {
+                    "approved" -> {
+                        val token = poll.token
+                        if (!token.isNullOrBlank()) {
+                            settings.authToken = token
+                            settings.authNick = poll.nick
+                            settings.authEmail = poll.email
+                            _state.update {
+                                it.copy(
+                                    nick = poll.nick,
+                                    email = poll.email,
+                                    tvQrCode = null,
+                                    tvQrUrl = null,
+                                    tvQrBusy = false,
+                                    tvQrError = null,
+                                    authError = null,
+                                )
+                            }
+                            runCatching { syncRepository.syncAll() }
+                            refreshLocalStatsNow()
+                            refreshStatsAndLeaderboard()
+                            refreshMe()
+                            refreshWave3Data()
+                            notifyAuthChanged()
+                            return@launch
+                        }
+                    }
+                    "expired" -> {
+                        _state.update { it.copy(tvQrError = poll.error ?: "Срок действия кода истёк — обновите QR") }
+                        return@launch
+                    }
+                    "denied", "forbidden", "invalid" -> {
+                        _state.update { it.copy(tvQrError = poll.error ?: "Вход отклонён") }
+                        return@launch
+                    }
+                }
+            }
+            _state.update { it.copy(tvQrError = "Срок действия кода истёк — обновите QR") }
+        }
+    }
+
+    fun cancelTvQrLogin() {
+        tvQrPollJob?.cancel()
+        tvQrPollJob = null
+        _state.update { it.copy(tvQrCode = null, tvQrUrl = null, tvQrBusy = false, tvQrError = null) }
+    }
 
     fun sendBugReport(text: String, contact: String) {
         if (text.isBlank()) {
@@ -930,6 +1060,93 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
+    fun uploadBanner(bytes: ByteArray) {
+        val token = settings.authToken ?: return
+        _state.update { it.copy(supporterSaveBusy = true, supporterSaveMessage = null) }
+        viewModelScope.launch {
+            val b64 = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+            }
+            runCatching {
+                gateway.uploadBanner("Bearer $token", com.anipulse.app.data.AvatarUploadRequest(b64))
+            }.onSuccess { res ->
+                _state.update {
+                    it.copy(
+                        supporter = res.supporter ?: it.supporter,
+                        supporterSaveBusy = false,
+                        supporterSaveMessage = if (res.ok) "Обложка профиля обновлена" else (res.error ?: "Не удалось загрузить обложку"),
+                    )
+                }
+                if (res.ok) notifyAuthChanged()
+            }.onFailure { e ->
+                _state.update {
+                    it.copy(
+                        supporterSaveBusy = false,
+                        supporterSaveMessage = extractHttpError(e) ?: "Не удалось загрузить обложку",
+                    )
+                }
+            }
+        }
+    }
+
+    fun exportCollection(context: Context, format: String) {
+        val token = settings.authToken ?: return
+        val appCtx = context.applicationContext
+        val isCsv = format.equals("csv", ignoreCase = true)
+        val ext = if (isCsv) "csv" else "json"
+        val mime = if (isCsv) "text/csv" else "application/json"
+        _state.update { it.copy(customListBusy = true, customListMessage = null) }
+        viewModelScope.launch {
+            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val rawJson = gateway.exportProfile("Bearer $token", activeProfileQuery()).use { it.string() }
+                    val payloadText = if (isCsv) exportJsonToCsv(rawJson) else rawJson
+                    val contentBytes = payloadText.toByteArray(Charsets.UTF_8)
+                    val dateStr = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+                    val safeNick = (_state.value.nick ?: "profile")
+                        .replace(Regex("[^A-Za-z0-9_-]"), "_")
+                        .take(24)
+                        .ifBlank { "profile" }
+                    val fileName = "anipulse-${safeNick}-${dateStr}.${ext}"
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                        val values = android.content.ContentValues().apply {
+                            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime)
+                            put(
+                                android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                                android.os.Environment.DIRECTORY_DOWNLOADS + "/AniPulse",
+                            )
+                        }
+                        val uri = appCtx.contentResolver.insert(
+                            android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                            values,
+                        ) ?: error("Не удалось создать файл")
+                        appCtx.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(contentBytes)
+                        } ?: error("Не удалось записать файл")
+                        "Загрузки/AniPulse/$fileName"
+                    } else {
+                        val baseDir = appCtx.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS)
+                            ?: error("Хранилище недоступно")
+                        val dir = java.io.File(baseDir, "AniPulse").apply { mkdirs() }
+                        val file = java.io.File(dir, fileName)
+                        file.writeBytes(contentBytes)
+                        "AniPulse/$fileName"
+                    }
+                }
+            }
+            result.onSuccess { savedPath ->
+                val msg = "Сохранено: $savedPath"
+                _state.update { it.copy(customListBusy = false, customListMessage = msg) }
+                android.widget.Toast.makeText(appCtx, msg, android.widget.Toast.LENGTH_SHORT).show()
+            }.onFailure { e ->
+                val msg = extractHttpError(e) ?: "Не удалось экспортировать коллекцию"
+                _state.update { it.copy(customListBusy = false, customListMessage = msg) }
+                android.widget.Toast.makeText(appCtx, msg, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     fun importFromShikimori(nickname: String, includeHold: Boolean) {
         val token = settings.authToken ?: return
         val clean = nickname.trim()
@@ -942,7 +1159,11 @@ class ProfileViewModel @Inject constructor(
             runCatching {
                 gateway.importShikimori(
                     "Bearer $token",
-                    com.anipulse.app.data.ShikimoriImportRequest(nickname = clean, includeHold = includeHold),
+                    com.anipulse.app.data.ShikimoriImportRequest(
+                        nickname = clean,
+                        includeHold = includeHold,
+                        profileId = activeProfileQuery(),
+                    ),
                 )
             }.onSuccess { res ->
                 if (res.ok) {
@@ -962,7 +1183,7 @@ class ProfileViewModel @Inject constructor(
                 }
             }.onFailure { e ->
                 _state.update {
-                    it.copy(shikiImportBusy = false, shikiImportMessage = e.message ?: "Ошибка импорта")
+                    it.copy(shikiImportBusy = false, shikiImportMessage = extractHttpError(e) ?: e.message ?: "Ошибка импорта")
                 }
             }
         }
@@ -971,7 +1192,7 @@ class ProfileViewModel @Inject constructor(
     fun refreshMoments() {
         val token = settings.authToken ?: return
         viewModelScope.launch {
-            runCatching { gateway.moments("Bearer $token") }.onSuccess { res ->
+            runCatching { gateway.moments("Bearer $token", profileId = activeProfileQuery()) }.onSuccess { res ->
                 _state.update { it.copy(moments = res.moments) }
             }
         }
@@ -981,7 +1202,7 @@ class ProfileViewModel @Inject constructor(
         val token = settings.authToken ?: return
         _state.update { it.copy(moments = it.moments.filterNot { m -> m.id == id }) }
         viewModelScope.launch {
-            runCatching { gateway.deleteMoment("Bearer $token", id) }
+            runCatching { gateway.deleteMoment("Bearer $token", id, profileId = activeProfileQuery()) }
         }
     }
 
@@ -1027,6 +1248,7 @@ class ProfileViewModel @Inject constructor(
                     )
                 }
                 refreshWave3Data()
+                refreshMoments()
                 notifyAuthChanged()
             }.onFailure { e ->
                 _state.update { it.copy(familyProfileBusy = false, familyProfileMessage = e.message ?: "Не удалось переключить профиль") }
@@ -1069,6 +1291,7 @@ class ProfileViewModel @Inject constructor(
             if (_state.value.activeProfileId == id) {
                 runCatching { syncRepository.switchFamilyProfile("main") }
                 refreshLocalStatsNow()
+                refreshMoments()
                 notifyAuthChanged()
             }
             runCatching {
@@ -1163,4 +1386,34 @@ class ProfileViewModel @Inject constructor(
             }
         }
     }
+
+    override fun onCleared() {
+        tvQrPollJob?.cancel()
+        super.onCleared()
+    }
+}
+
+/** Преобразование JSON-экспорта коллекции в CSV (формат совпадает с веб-версией). */
+internal fun exportJsonToCsv(rawJson: String): String {
+    fun esc(value: String): String = "\"" + value.replace("\"", "\"\"") + "\""
+    val root = runCatching { Json.parseToJsonElement(rawJson) as? JsonObject }.getOrNull()
+    val favorites = (root?.get("favorites") as? JsonArray).orEmpty()
+    val dateFmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply {
+        timeZone = java.util.TimeZone.getTimeZone("UTC")
+    }
+    val rows = ArrayList<String>(favorites.size + 1)
+    rows.add(listOf("Anime ID", "Название", "Статус", "Оценка", "Обновлено").joinToString(",") { esc(it) })
+    favorites.forEach { el ->
+        val obj = el as? JsonObject ?: return@forEach
+        val animeId = (obj["animeId"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val title = (obj["title"] as? JsonPrimitive)?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+            ?: if (animeId.isNotBlank()) "Аниме #$animeId" else ""
+        val status = (obj["status"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val score = (obj["score"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val updatedMs = (obj["updatedAt"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+        val updatedStr = if (updatedMs != null && updatedMs > 0L) dateFmt.format(java.util.Date(updatedMs)) else ""
+        rows.add(listOf(animeId, title, status, score, updatedStr).joinToString(",") { esc(it) })
+    }
+    return "\uFEFF" + rows.joinToString("\r\n")
 }

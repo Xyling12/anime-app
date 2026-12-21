@@ -210,11 +210,85 @@ function mergeKodikDubs(playerDubs, searchDubs) {
   return merged;
 }
 
+const MAX_KODIK_EPISODE_OFFSET = 5000;
+
+/**
+ * Добавляет служебный сдвиг серии (`ap_ep_offset`) в ссылку Kodik для склеенных
+ * многосезонных релизов (например, онгоинг-донхуа, где Kodik держит 2–4 сезоны в одном сериале).
+ */
+function appendKodikEpisodeOffset(link, offset) {
+  const clean = normalizeKodikLink(link);
+  const off = positiveInt(offset);
+  if (!clean || !off || off > MAX_KODIK_EPISODE_OFFSET) return clean;
+  const { cleanLink } = extractKodikEpisodeOffset(clean);
+  const sep = cleanLink.includes('?') ? '&' : '?';
+  return `${cleanLink}${sep}ap_ep_offset=${off}`;
+}
+
+/**
+ * Извлекает и вырезает служебный параметр `ap_ep_offset` перед запросом к kodikplayer.com,
+ * чтобы внешний сервер получал только чистый URL.
+ */
+function extractKodikEpisodeOffset(link) {
+  const raw = String(link || '').trim();
+  if (!raw) return { cleanLink: '', episodeOffset: 0 };
+  const isProtoRelative = raw.startsWith('//');
+  const parseTarget = isProtoRelative ? 'https:' + raw : raw;
+  try {
+    const u = new URL(parseTarget);
+    const rawOff = u.searchParams.get('ap_ep_offset');
+    let episodeOffset = 0;
+    if (rawOff !== null) {
+      const n = Number(rawOff);
+      if (Number.isInteger(n) && n > 0 && n <= MAX_KODIK_EPISODE_OFFSET) {
+        episodeOffset = n;
+      }
+      u.searchParams.delete('ap_ep_offset');
+    }
+    const cleanFull = u.toString();
+    const cleanLink = isProtoRelative && cleanFull.startsWith('https://')
+      ? '//' + cleanFull.slice('https://'.length)
+      : cleanFull;
+    return { cleanLink, episodeOffset };
+  } catch {
+    return { cleanLink: raw, episodeOffset: 0 };
+  }
+}
+
+/**
+ * Проецирует озвучки приквела (со сквозной нумерацией серий в Kodik) на целевой сезон.
+ * Отбирает только озвучки, у которых серий строго больше `offset` — исключает ложные совпадения
+ * на обычных сиквелах, которые ещё не озвучены.
+ */
+function applyKodikEpisodeOffsetToDubs(dubs, offset, targetEpisodes = 0) {
+  const off = positiveInt(offset);
+  if (!off || off > MAX_KODIK_EPISODE_OFFSET || !Array.isArray(dubs)) return [];
+  const cap = positiveInt(targetEpisodes);
+  const out = [];
+  for (const d of dubs) {
+    if (!d || !d.link) continue;
+    const total = positiveInt(d.episodesCount);
+    if (total <= off) continue;
+    const rem = total - off;
+    out.push({
+      title: d.title,
+      type: normalizeTranslationType(d.type),
+      link: appendKodikEpisodeOffset(d.link, off),
+      episodesCount: cap > 0 ? Math.min(cap, rem) : rem,
+    });
+  }
+  return out;
+}
+
 module.exports = {
+  MAX_KODIK_EPISODE_OFFSET,
   decodeHtmlEntities,
   kodikSelectedEpisode,
   kodikMaxEpisode,
   parseKodikPlayerDubs,
   parseKodikSearchDubs,
   mergeKodikDubs,
+  appendKodikEpisodeOffset,
+  extractKodikEpisodeOffset,
+  applyKodikEpisodeOffsetToDubs,
 };

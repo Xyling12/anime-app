@@ -18,6 +18,8 @@ class PlaybackSession @Inject constructor() {
     var totalEpisodes: Int = 0
     /** true — начать серию с начала, игнорируя сохранённую позицию. */
     var startOver: Boolean = false
+    /** Одноразовая стартовая позиция в мс (например, переход к сохранённому моменту). */
+    var startPositionMs: Long? = null
     var rating: String? = null
 
     fun start(
@@ -30,6 +32,7 @@ class PlaybackSession @Inject constructor() {
         totalEpisodes: Int,
         startOver: Boolean,
         rating: String? = null,
+        startPositionMs: Long? = null,
     ) {
         this.animeId = animeId
         this.title = title
@@ -40,6 +43,7 @@ class PlaybackSession @Inject constructor() {
         this.totalEpisodes = totalEpisodes
         this.startOver = startOver
         this.rating = rating
+        this.startPositionMs = startPositionMs
     }
 
     fun selectedDub(): Dub? = dubs.firstOrNull { it.id == selectedDubId } ?: dubs.firstOrNull()

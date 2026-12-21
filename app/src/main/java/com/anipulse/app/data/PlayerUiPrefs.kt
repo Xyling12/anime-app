@@ -56,13 +56,19 @@ object PlayerUiPrefs {
         accentThemeFlow.value = safe
     }
 
+    fun normalizeVideoGrade(raw: String?): String = when (raw?.trim()?.lowercase()) {
+        "night" -> "night"
+        "cinema" -> "cinema"
+        "dim" -> "dim"
+        // Устаревший пресет "vivid" (полупрозрачная белая вуаль) мягко сбрасываем на "none".
+        else -> "none"
+    }
+
     fun getVideoGrade(context: Context): String =
-        prefs(context).getString(KEY_VIDEO_GRADE, "none").orEmpty().ifBlank { "none" }
+        normalizeVideoGrade(prefs(context).getString(KEY_VIDEO_GRADE, "none"))
 
     fun setVideoGrade(context: Context, grade: String) {
-        val safe = grade.trim().lowercase().takeIf {
-            it in setOf("none", "night", "vivid", "cinema")
-        } ?: "none"
+        val safe = normalizeVideoGrade(grade)
         prefs(context).edit().putString(KEY_VIDEO_GRADE, safe).apply()
     }
 

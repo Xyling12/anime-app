@@ -4,6 +4,7 @@ import com.anipulse.app.ui.common.tvFocusHighlight
 
 import android.view.WindowManager
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -83,7 +84,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -93,7 +96,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
@@ -220,12 +225,19 @@ private fun ProfileRedesign(
             busy = state.authBusy,
             error = state.authError,
             resetCodeSent = state.resetCodeSent,
-            onDismiss = { authMode = null; viewModel.clearAuthError() },
+            onDismiss = { authMode = null; viewModel.cancelTvQrLogin(); viewModel.clearAuthError() },
             onLogin = viewModel::login,
             onRegister = viewModel::register,
             onForgot = viewModel::forgotPassword,
             onReset = viewModel::resetPassword,
             onOAuthStart = viewModel::markOAuthStarted,
+            tvQrCode = state.tvQrCode,
+            tvQrUrl = state.tvQrUrl,
+            tvQrBusy = state.tvQrBusy,
+            tvQrError = state.tvQrError,
+            onStartTvQr = viewModel::startTvQrLogin,
+            onCancelTvQr = viewModel::cancelTvQrLogin,
+            onClearError = viewModel::clearAuthError,
         )
     }
     LaunchedEffect(state.nick) { if (state.nick != null) authMode = null }
@@ -1697,6 +1709,13 @@ internal fun AuthDialog(
     onForgot: (String) -> Unit,
     onReset: (String, String, String) -> Unit,
     onOAuthStart: () -> Unit,
+    tvQrCode: String? = null,
+    tvQrUrl: String? = null,
+    tvQrBusy: Boolean = false,
+    tvQrError: String? = null,
+    onStartTvQr: () -> Unit = {},
+    onCancelTvQr: () -> Unit = {},
+    onClearError: () -> Unit = {},
 ) {
     var nick by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
@@ -1704,17 +1723,44 @@ internal fun AuthDialog(
     var pw by remember { mutableStateOf("") }
     var pw2 by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    var showPassword2 by remember { mutableStateOf(false) }
     var acceptedTerms by remember { mutableStateOf(false) }
     var privacyConsent by remember { mutableStateOf(false) }
-    var step by remember { mutableStateOf(mode) } // "login" | "register" | "forgot"
+    var step by remember(mode) { mutableStateOf(mode) } // "login" | "register" | "forgot"
+    var tvQrMode by remember { mutableStateOf(false) }
     val isRegister = step == "register"
     val isForgot = step == "forgot"
 
     val context = androidx.compose.ui.platform.LocalContext.current
+    val focusManager = LocalFocusManager.current
     val isTv = com.anipulse.app.ui.common.rememberIsTv()
     val scrollState = rememberScrollState()
+
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { onCancelTvQr() }
+    }
+
+    val dismissDialog: () -> Unit = {
+        onCancelTvQr()
+        onDismiss()
+    }
+
+    val submitPrimary: () -> Unit = {
+        if (!busy) {
+            when {
+                isForgot && !resetCodeSent -> if (email.isNotBlank()) onForgot(email)
+                isForgot -> if (code.isNotBlank() && pw.isNotBlank()) onReset(email, code, pw)
+                isRegister -> if (acceptedTerms && privacyConsent && nick.isNotBlank() && email.isNotBlank() && pw.isNotBlank() && pw2.isNotBlank()) {
+                    onRegister(nick, email, pw, pw2)
+                }
+                else -> if (login.isNotBlank() && pw.isNotBlank()) onLogin(login, pw)
+            }
+        }
+    }
+
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = dismissDialog,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         SecureDialogWindow()
@@ -1726,7 +1772,7 @@ internal fun AuthDialog(
                 .imePadding(),
         ) {
             IconButton(
-                onClick = onDismiss,
+                onClick = dismissDialog,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -1763,11 +1809,119 @@ internal fun AuthDialog(
                         modifier = Modifier.size(64.dp).clip(RoundedCornerShape(18.dp)),
                     )
                 }
+                if (isTv && !isForgot && tvQrMode) {
+                    Text(
+                        text = "Вход на ТВ по QR",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Отсканируйте QR телефоном или откройте anipulsetv.ru/tv — там доступен вход через Яндекс, VK и почту.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    if (tvQrBusy) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(vertical = 16.dp),
+                        ) {
+                            CircularProgressIndicator(Modifier.size(20.dp))
+                            Text("Создаём код входа…", style = MaterialTheme.typography.bodySmall)
+                        }
+                    } else if (!tvQrUrl.isNullOrBlank() && !tvQrCode.isNullOrBlank()) {
+                        com.anipulse.app.ui.common.QrCodeImage(content = tvQrUrl, size = 168.dp)
+                        val spacedCode = if (tvQrCode.length == 6) {
+                            "${tvQrCode.substring(0, 3)} ${tvQrCode.substring(3)}"
+                        } else {
+                            tvQrCode
+                        }
+                        Text(
+                            text = spacedCode,
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            letterSpacing = 4.sp,
+                        )
+                        Text(
+                            text = "anipulsetv.ru/tv",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    tvQrError?.let { err ->
+                        Text(
+                            text = err,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Button(
+                            onClick = onStartTvQr,
+                            enabled = !tvQrBusy,
+                            modifier = Modifier
+                                .weight(1f)
+                                .tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1.02f),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                        ) { Text("Обновить код", fontWeight = FontWeight.Bold) }
+                        OutlinedButton(
+                            onClick = {
+                                tvQrMode = false
+                                onCancelTvQr()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1.02f),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Text(
+                                text = "Ввести почту и пароль",
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    TextButton(
+                        onClick = dismissDialog,
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp), scaleFocused = 1f),
+                    ) { Text("Отмена") }
+                } else {
                 Text(
                     if (isRegister) "Создать аккаунт" else if (isForgot) "Восстановление пароля" else "Вход",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                 )
+                if (isTv && !isForgot) {
+                    OutlinedButton(
+                        onClick = {
+                            tvQrMode = true
+                            onClearError()
+                            onStartTvQr()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1.02f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
+                    ) {
+                        Text(
+                            text = "Войти по QR с телефона (Яндекс / VK)",
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
                 if (isForgot) {
                     OutlinedTextField(
                         value = email,
@@ -1776,7 +1930,14 @@ internal fun AuthDialog(
                         label = { Text("Почта аккаунта") },
                         singleLine = true,
                         enabled = !resetCodeSent,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Email,
+                            imeAction = if (resetCodeSent) ImeAction.Next else ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onNext = { focusManager.moveFocus(FocusDirection.Down) },
+                            onDone = { submitPrimary() },
+                        ),
                         shape = RoundedCornerShape(12.dp),
                     )
                     if (resetCodeSent) {
@@ -1788,6 +1949,7 @@ internal fun AuthDialog(
                             label = { Text("Код из письма") },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false, imeAction = ImeAction.Next),
+                            keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                             shape = RoundedCornerShape(12.dp),
                         )
                         OutlinedTextField(
@@ -1797,8 +1959,18 @@ internal fun AuthDialog(
                             label = { Text("Новый пароль") },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
-                            visualTransformation = PasswordVisualTransformation(),
+                            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                TextButton(
+                                    onClick = { showPassword = !showPassword },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp), scaleFocused = 1f),
+                                ) {
+                                    Text(if (showPassword) "Скрыть" else "Показать", style = MaterialTheme.typography.labelSmall)
+                                }
+                            },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { submitPrimary() }),
                         )
                     }
                 } else if (isRegister) {
@@ -1809,6 +1981,7 @@ internal fun AuthDialog(
                         label = { Text("Ник") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                         shape = RoundedCornerShape(12.dp),
                     )
                     OutlinedTextField(
@@ -1818,6 +1991,7 @@ internal fun AuthDialog(
                         label = { Text("Почта") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
+                        keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                         shape = RoundedCornerShape(12.dp),
                     )
                 } else {
@@ -1828,6 +2002,7 @@ internal fun AuthDialog(
                         label = { Text("Ник или почта") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                         shape = RoundedCornerShape(12.dp),
                     )
                 }
@@ -1839,11 +2014,24 @@ internal fun AuthDialog(
                         label = { Text("Пароль") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
-                        visualTransformation = PasswordVisualTransformation(),
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            TextButton(
+                                onClick = { showPassword = !showPassword },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp), scaleFocused = 1f),
+                            ) {
+                                Text(if (showPassword) "Скрыть" else "Показать", style = MaterialTheme.typography.labelSmall)
+                            }
+                        },
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Password,
                             autoCorrectEnabled = false,
                             imeAction = if (isRegister) ImeAction.Next else ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onNext = { focusManager.moveFocus(FocusDirection.Down) },
+                            onDone = { submitPrimary() },
                         ),
                     )
                 }
@@ -1855,8 +2043,18 @@ internal fun AuthDialog(
                         label = { Text("Подтверждение пароля") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
-                        visualTransformation = PasswordVisualTransformation(),
+                        visualTransformation = if (showPassword2) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            TextButton(
+                                onClick = { showPassword2 = !showPassword2 },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp), scaleFocused = 1f),
+                            ) {
+                                Text(if (showPassword2) "Скрыть" else "Показать", style = MaterialTheme.typography.labelSmall)
+                            }
+                        },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { submitPrimary() }),
                     )
                     Row(
                         Modifier
@@ -1917,7 +2115,12 @@ internal fun AuthDialog(
                         modifier = Modifier
                             .tvFocusHighlight(RoundedCornerShape(8.dp), scaleFocused = 1f)
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { step = "forgot"; pw = "" }
+                            .clickable {
+                                step = "forgot"
+                                pw = ""
+                                showPassword = false
+                                onClearError()
+                            }
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                     if (!isTv) {
@@ -1999,6 +2202,30 @@ internal fun AuthDialog(
                         }
                     },
                 ) { Text(if (isRegister) "Зарегистрироваться" else if (isForgot) { if (resetCodeSent) "Сменить пароль" else "Отправить код" } else "Войти", fontWeight = FontWeight.Bold) }
+                if (isForgot) {
+                    TextButton(
+                        onClick = {
+                            step = "login"
+                            code = ""
+                            pw = ""
+                            showPassword = false
+                            onClearError()
+                        },
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp), scaleFocused = 1f),
+                    ) { Text("← Ко входу") }
+                } else {
+                    TextButton(
+                        onClick = {
+                            step = if (isRegister) "login" else "register"
+                            pw2 = ""
+                            showPassword2 = false
+                            onClearError()
+                        },
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp), scaleFocused = 1f),
+                    ) {
+                        Text(if (isRegister) "Уже есть аккаунт? Войти" else "Нет аккаунта? Регистрация")
+                    }
+                }
                 if (!isForgot && !isTv) {
                     Text("или войти через", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2022,16 +2249,17 @@ internal fun AuthDialog(
                     }
                 } else if (!isForgot && isTv) {
                     Text(
-                        "На ТВ используйте вход или регистрацию по почте и паролю (Яндекс/VK доступны на сайте и телефоне). Документы: anipulsetv.ru/terms",
+                        "Вход через Яндекс и VK доступен по QR с телефона. Документы: anipulsetv.ru/terms",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )
                 }
                 TextButton(
-                    onClick = onDismiss,
+                    onClick = dismissDialog,
                     modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp), scaleFocused = 1f),
                 ) { Text("Отмена") }
+                }
             }
         }
         }

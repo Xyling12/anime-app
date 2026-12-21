@@ -30,8 +30,26 @@ class PlaybackSessionTest {
         assertEquals("d2", session.selectedDub()?.id)
         assertEquals("pg_13", session.rating)
         assertTrue(session.startOver)
+        assertNull(session.startPositionMs)
+
+        session.start(
+            animeId = 42L,
+            title = "Тестовый тайтл",
+            posterId = 777L,
+            dubs = emptyList(),
+            selectedDubId = "AniLibria",
+            episode = 5,
+            totalEpisodes = 0,
+            startOver = false,
+            startPositionMs = 123_000L,
+        )
+        assertEquals(123_000L, session.startPositionMs)
+        assertFalse(session.startOver)
 
         session.selectedDubId = "unknown"
+        assertNull(session.selectedDub())
+
+        session.dubs = listOf(dub1, dub2)
         assertEquals("d1", session.selectedDub()?.id)
 
         session.dubs = emptyList()

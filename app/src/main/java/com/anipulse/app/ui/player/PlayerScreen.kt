@@ -611,7 +611,11 @@ private fun NativePlayer(
             videoGradePreviewing = false
         }
     }
-    val effectiveVideoGrade = if (state.supporter?.plusActive == true || videoGradePreviewing) videoGrade else "none"
+    val effectiveVideoGrade = if (state.supporter?.plusActive == true || videoGradePreviewing) {
+        com.anipulse.app.data.PlayerUiPrefs.normalizeVideoGrade(videoGrade)
+    } else {
+        "none"
+    }
     var videoSize by remember { mutableStateOf(1280 to 720) }
     DisposableEffect(lifecycleOwner, a4kViewRef) {
         val view = a4kViewRef ?: return@DisposableEffect onDispose {}
@@ -823,7 +827,7 @@ private fun NativePlayer(
         exo.setMediaSource(videoCache.mediaSourceFactory(isLocal).createMediaSource(MediaItem.fromUri(mediaUri)))
         exo.prepare()
         exo.setPlaybackSpeed(currentState.playbackSpeed)
-        if (resumeAt > 1000) exo.seekTo(resumeAt)
+        if (resumeAt > 0L) exo.seekTo(resumeAt)
         if (
             com.anipulse.app.ui.common.AppVisibility.foreground.value &&
             lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
@@ -1329,11 +1333,11 @@ private fun NativePlayer(
             )
         }
 
-        // Ночной тёплый / кино-фильтр поверх кадра (AniPulse Plus — работает с PlayerView и Anime4K)
+        // Ночной тёплый / кино / приглушённый фильтр поверх кадра (AniPulse Plus — работает с PlayerView и Anime4K)
         when (effectiveVideoGrade) {
             "night" -> Box(Modifier.fillMaxSize().background(Color(0x2EFF9E44)))
-            "cinema" -> Box(Modifier.fillMaxSize().background(Color(0x18000018)))
-            "vivid" -> Box(Modifier.fillMaxSize().background(Color(0x0DFFFFFF)))
+            "cinema" -> Box(Modifier.fillMaxSize().background(Color(0x20080818)))
+            "dim" -> Box(Modifier.fillMaxSize().background(Color(0x33000000)))
         }
 
         if (buffering) CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
@@ -2120,7 +2124,7 @@ private fun NativePlayer(
                         "none" to "Обычный",
                         "night" to "Ночной тёплый",
                         "cinema" to "Кино",
-                        "vivid" to "Мягкий свет",
+                        "dim" to "Приглушённый",
                     ).forEach { (id, lbl) ->
                         FilterChip(
                             selected = effectiveVideoGrade == id,

@@ -370,6 +370,8 @@ const {
   parseKodikPlayerDubs,
   parseKodikSearchDubs,
   mergeKodikDubs,
+  extractKodikEpisodeOffset,
+  applyKodikEpisodeOffsetToDubs,
 } = require('./kodik-dubs');
 // Обход недоступного входного узла CDN — в kodik-redirect.js.
 const { resolveBlockedFront, normalizeProxy } = require('./kodik-redirect');
@@ -551,12 +553,151 @@ function runKodikCached(key, ttlMs, loader) {
   return pending;
 }
 
+const MERGED_PREQUEL_KINDS = new Set(['tv', 'ona', 'ova', 'tv_special']);
+
+async function fetchKodikDirectDubs(id) {
+  const [playerApiRes, searchApiRes] = await Promise.allSettled([
+    fetchKodikApi(`${KODIK_API}/get-player?shikimoriID=${id}&token=${KODIK_TOKEN}&title=x`),
+    fetchKodikApi(`${KODIK_API}/search?shikimori_id=${id}&token=${KODIK_TOKEN}&with_episodes=false`),
+  ]);
+
+  let searchDubs = [];
+  if (searchApiRes.status === 'fulfilled') {
+    try {
+      searchDubs = parseKodikSearchDubs(JSON.parse(searchApiRes.value.body.toString()));
+    } catch {}
+  }
+
+  let playerDubs = [];
+  if (playerApiRes.status === 'fulfilled') {
+    const j = JSON.parse(playerApiRes.value.body.toString());
+    if (j.found && j.link) {
+      const pageUrl = j.link.startsWith('//') ? 'https:' + j.link : j.link;
+      const pageHost = assertSafeHttpsUrl(pageUrl).hostname;
+      if (!isAllowedKodikHost(pageHost)) throw new Error('unexpected Kodik player host');
+      const page = (await fetchFollow(pageUrl, {
+        maxBytes: 2 * 1024 * 1024,
+        redirectAllowed: (_from, to) => isAllowedKodikHost(to.hostname),
+      })).body.toString();
+      playerDubs = parseKodikPlayerDubs(page, j);
+    }
+  } else if (searchDubs.length === 0) {
+    throw playerApiRes.reason;
+  }
+
+  return mergeKodikDubs(playerDubs, searchDubs);
+}
+
+/**
+ * Фолбэк для многосезонных онгоингов/донхуа (например, «Пожиратель звёзд 3–4»),
+ * у которых Kodik хранит все последующие сезоны внутри одного сериала по shikimori_id приквела.
+ * Проходит до 4 звеньев Prequel в Shikimori и подхватывает озвучки только если число серий
+ * в Kodik строго превышает суммарный сдвиг предыдущих сезонов.
+ */
+async function resolveMergedPrequelKodikDubs(targetId) {
+  const startId = Number(targetId);
+  if (!Number.isSafeInteger(startId) || startId <= 0 || BLOCKED_ANIME_IDS.has(startId)) return [];
+  try {
+    const { body } = await runKodikCached(`prequel-dubs:${startId}`, 30 * 60 * 1000, async () => {
+      let targetEpisodes = 0;
+      try {
+        if (await shikiTurn()) {
+          const metaResp = await fetchFollow(`${UPSTREAMS.shikimori}/api/animes/${startId}`, {
+            headers: { Accept: 'application/json' },
+            maxBytes: 256 * 1024,
+            deadlineAt: Date.now() + 6000,
+          });
+          if (metaResp.status === 200) {
+            const meta = JSON.parse(metaResp.body.toString('utf8'));
+            const kind = String(meta && meta.kind || '').toLowerCase();
+            if (kind && !MERGED_PREQUEL_KINDS.has(kind)) {
+              return Buffer.from('[]');
+            }
+            const eps = Number(meta && meta.episodes);
+            if (Number.isInteger(eps) && eps > 0) targetEpisodes = eps;
+          }
+        }
+      } catch {}
+
+      const visited = new Set([startId]);
+      let curId = startId;
+      let offset = 0;
+
+      for (let hop = 0; hop < 4; hop++) {
+        if (!(await shikiTurn())) break;
+        let related;
+        try {
+          const relResp = await fetchFollow(`${UPSTREAMS.shikimori}/api/animes/${curId}/related`, {
+            headers: { Accept: 'application/json' },
+            maxBytes: 512 * 1024,
+            deadlineAt: Date.now() + 6000,
+          });
+          if (relResp.status !== 200) break;
+          related = JSON.parse(relResp.body.toString('utf8'));
+        } catch {
+          break;
+        }
+        if (!Array.isArray(related)) break;
+        const prequelEntry = related.find(
+          (r) => r && String(r.relation || '').toLowerCase() === 'prequel' && r.anime && Number(r.anime.id) > 0,
+        );
+        if (!prequelEntry || !prequelEntry.anime) break;
+
+        const prev = prequelEntry.anime;
+        const prevId = Math.trunc(Number(prev.id));
+        if (!Number.isSafeInteger(prevId) || prevId <= 0 || visited.has(prevId) || BLOCKED_ANIME_IDS.has(prevId)) break;
+        const prevKind = String(prev.kind || '').toLowerCase();
+        if (prevKind && !MERGED_PREQUEL_KINDS.has(prevKind)) break;
+        const prevEps = Math.trunc(Number(prev.episodes));
+        if (!Number.isInteger(prevEps) || prevEps <= 0) break;
+
+        visited.add(prevId);
+        offset += prevEps;
+
+        let prevDubs = [];
+        try {
+          prevDubs = await fetchKodikDirectDubs(prevId);
+        } catch {
+          prevDubs = [];
+        }
+
+        const mapped = applyKodikEpisodeOffsetToDubs(prevDubs, offset, targetEpisodes);
+        if (mapped.length > 0) {
+          return Buffer.from(JSON.stringify(mapped));
+        }
+        // Если приквел есть в Kodik, но серий <= offset, значит сезоны не склеены — дальше не идём.
+        if (prevDubs.length > 0) break;
+        curId = prevId;
+      }
+
+      return Buffer.from('[]');
+    });
+    const parsed = JSON.parse(body.toString('utf8'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 // /alapi/kodik-find?shikimoriId=X -> {link, translation, quality} (маппинг по shikimori_id)
 async function handleKodikFind(id, res) {
   try {
     const { body, cacheHit } = await runKodikCached(`find:${id}`, 5 * 60 * 1000, async () => {
       const r = await fetchKodikApi(`${KODIK_API}/get-player?shikimoriID=${id}&token=${KODIK_TOKEN}&title=x`);
       const parsed = JSON.parse(r.body.toString());
+      if (!parsed.found) {
+        const mergedFallback = await resolveMergedPrequelKodikDubs(id);
+        if (mergedFallback.length > 0) {
+          const best = mergedFallback[0];
+          return Buffer.from(JSON.stringify({
+            found: true,
+            allowed: 1,
+            quality: '720p',
+            translation: best.title,
+            link: best.link,
+          }));
+        }
+      }
       return Buffer.from(JSON.stringify(parsed));
     });
     res.writeHead(200, { 'Content-Type': 'application/json', ...(cacheHit ? { 'X-Cache': 'HIT' } : {}) });
@@ -572,36 +713,10 @@ async function handleKodikFind(id, res) {
 async function handleKodikDubs(id, res) {
   try {
     const { body, cacheHit } = await runKodikCached(`dubs:${id}`, 5 * 60 * 1000, async () => {
-      const [playerApiRes, searchApiRes] = await Promise.allSettled([
-        fetchKodikApi(`${KODIK_API}/get-player?shikimoriID=${id}&token=${KODIK_TOKEN}&title=x`),
-        fetchKodikApi(`${KODIK_API}/search?shikimori_id=${id}&token=${KODIK_TOKEN}&with_episodes=false`),
-      ]);
-
-      let searchDubs = [];
-      if (searchApiRes.status === 'fulfilled') {
-        try {
-          searchDubs = parseKodikSearchDubs(JSON.parse(searchApiRes.value.body.toString()));
-        } catch {}
+      let merged = await fetchKodikDirectDubs(id);
+      if (merged.length === 0) {
+        merged = await resolveMergedPrequelKodikDubs(id);
       }
-
-      let playerDubs = [];
-      if (playerApiRes.status === 'fulfilled') {
-        const j = JSON.parse(playerApiRes.value.body.toString());
-        if (j.found && j.link) {
-          const pageUrl = j.link.startsWith('//') ? 'https:' + j.link : j.link;
-          const pageHost = assertSafeHttpsUrl(pageUrl).hostname;
-          if (!isAllowedKodikHost(pageHost)) throw new Error('unexpected Kodik player host');
-          const page = (await fetchFollow(pageUrl, {
-            maxBytes: 2 * 1024 * 1024,
-            redirectAllowed: (_from, to) => isAllowedKodikHost(to.hostname),
-          })).body.toString();
-          playerDubs = parseKodikPlayerDubs(page, j);
-        }
-      } else if (searchDubs.length === 0) {
-        throw playerApiRes.reason;
-      }
-
-      const merged = mergeKodikDubs(playerDubs, searchDubs);
       return Buffer.from(JSON.stringify(merged));
     });
     res.writeHead(200, { 'Content-Type': 'application/json', ...(cacheHit ? { 'X-Cache': 'HIT' } : {}) });
@@ -620,12 +735,19 @@ function isAllowedKodikHost(host) {
 }
 async function handleKodik(link, episode, res, req) {
   try {
-    let pageUrl = link.startsWith('//') ? 'https:' + link : link;
+    const { cleanLink, episodeOffset } = extractKodikEpisodeOffset(link);
+    let pageUrl = cleanLink.startsWith('//') ? 'https:' + cleanLink : cleanLink;
     const parsedPage = assertSafeHttpsUrl(pageUrl);
     if (!isAllowedKodikHost(parsedPage.hostname)) { res.writeHead(400); return res.end('kodik error: недопустимый хост'); }
-    if (episode) {
+    const requestedEpisode = episode ? Number(episode) : 0;
+    const effectiveEpisode = requestedEpisode > 0 ? requestedEpisode + episodeOffset : 0;
+    if (episode && (!Number.isInteger(effectiveEpisode) || effectiveEpisode < 1)) {
+      res.writeHead(400);
+      return res.end('kodik error: некорректный номер серии');
+    }
+    if (effectiveEpisode > 0) {
       const sep = pageUrl.includes('?') ? '&' : '?';
-      pageUrl += `${sep}season=1&episode=${episode}`;
+      pageUrl += `${sep}season=1&episode=${effectiveEpisode}`;
     }
     const cacheKey = `kodik:${pageUrl}`;
     const { body, cacheHit } = await runKodikCached(cacheKey, 2 * 60 * 1000, async () => {
@@ -634,12 +756,12 @@ async function handleKodik(link, episode, res, req) {
         maxBytes: 2 * 1024 * 1024,
         redirectAllowed: (_from, to) => isAllowedKodikHost(to.hostname),
       })).body.toString();
-      if (episode) {
+      if (effectiveEpisode > 0) {
         const selected = kodikSelectedEpisode(page);
-        if (selected != null && selected !== Number(episode)) {
+        if (selected != null && selected !== effectiveEpisode) {
           const err = new Error('episode not found');
           err.statusCode = 404;
-          err.lastEpisode = selected;
+          err.lastEpisode = Math.max(0, selected - episodeOffset);
           throw err;
         }
       }
@@ -4865,9 +4987,12 @@ async function handleImportShikimori(req, res) {
     ...(includeHold ? { on_hold: 'planned' } : {}),
   };
   const nowMs = Date.now();
+  const fullUser = loadUsersReadOnly()._byId.get(user.id) || user;
+  const { profileId, slotKey } = resolveSyncSlotKey(fullUser, b && b.profileId);
+  const isMainProfile = profileId === 'main';
   const all = loadJson(SYNC_FILE, { users: {} });
   all.users = all.users || {};
-  const entry = all.users[user.id] || { progress: {}, favorites: {}, hiddenContinue: {} };
+  const entry = all.users[slotKey] || { progress: {}, favorites: {}, hiddenContinue: {} };
   entry.progress = entry.progress || {};
   entry.favorites = entry.favorites || {};
   entry.hiddenContinue = entry.hiddenContinue || {};
@@ -4906,27 +5031,30 @@ async function handleImportShikimori(req, res) {
     imported++;
   }
   pruneObjectByTimestamp(entry.favorites, 2000, v => Number(v && v.updatedAt) || 0);
-  all.users[user.id] = entry;
+  all.users[slotKey] = entry;
   saveJson(SYNC_FILE, all);
   flushSyncStore();
 
-  const computed = calculateUserStats(user.id, entry, { nowMs });
-  await withUsersLock(() => {
-    const db = loadUsers();
-    const u = db.users.find(x => x.id === user.id);
-    if (u) {
-      u.stats = {
-        watchedEpisodes: computed.episodesWatched,
-        watchMinutes: computed.watchMinutes,
-        startedTitles: computed.startedTitles,
-        favoritesCount: computed.favoritesCount,
-      };
-      saveUsers(db);
-    }
-  });
-  clearLeaderboardCache();
+  if (isMainProfile) {
+    const computed = calculateUserStats(user.id, entry, { nowMs });
+    await withUsersLock(() => {
+      const db = loadUsers();
+      const u = db.users.find(x => x.id === user.id);
+      if (u) {
+        u.stats = {
+          watchedEpisodes: computed.episodesWatched,
+          watchMinutes: computed.watchMinutes,
+          startedTitles: computed.startedTitles,
+          favoritesCount: computed.favoritesCount,
+        };
+        saveUsers(db);
+      }
+    });
+    clearLeaderboardCache();
+  }
   return jsonRes(res, 200, {
     ok: true,
+    profileId,
     nick: sanitizeText(shikiUser.nickname || rawNick, 60),
     imported,
     skipped,
@@ -4939,21 +5067,24 @@ async function handleMoments(req, res) {
   if (!user) return jsonRes(res, 401, { error: 'Не авторизован' });
   if (isBanned(user)) return jsonRes(res, 403, { error: banMessage(user) });
   const parsedUrl = new URL(req.url, 'http://local');
+  const fullUser = loadUsersReadOnly()._byId.get(user.id) || user;
 
   if (req.method === 'GET') {
     const filterAnimeId = Number(parsedUrl.searchParams.get('animeId') || '0');
+    const { profileId, slotKey } = resolveSyncSlotKey(fullUser, parsedUrl.searchParams.get('profileId'));
     const all = loadJson(SYNC_FILE, { users: {} });
-    const list = Array.isArray(all.users?.[user.id]?.moments) ? all.users[user.id].moments : [];
+    const list = Array.isArray(all.users?.[slotKey]?.moments) ? all.users[slotKey].moments : [];
     const filtered = Number.isSafeInteger(filterAnimeId) && filterAnimeId > 0
       ? list.filter(m => m && m.animeId === filterAnimeId)
       : list;
     return jsonRes(res, 200, {
+      profileId,
       moments: filtered.slice().sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0)),
     });
   }
 
   if (req.method === 'POST') {
-    if (!supporterPublicInfo(user).plusActive) {
+    if (!supporterPublicInfo(fullUser).plusActive) {
       return jsonRes(res, 403, { error: 'Закладки любимых моментов доступны в AniPulse Plus' });
     }
     if (tooMany(userActionHits, 'moments:' + user.id, 30, 60 * 1000)) {
@@ -4969,6 +5100,7 @@ async function handleMoments(req, res) {
     if (!Number.isSafeInteger(timeSec) || timeSec < 0 || timeSec > 86400) {
       return jsonRes(res, 400, { error: 'Некорректный таймкод' });
     }
+    const { profileId, slotKey } = resolveSyncSlotKey(fullUser, (b && b.profileId) || parsedUrl.searchParams.get('profileId'));
     const moment = {
       id: crypto.randomBytes(6).toString('hex'),
       animeId,
@@ -4981,14 +5113,14 @@ async function handleMoments(req, res) {
     };
     const all = loadJson(SYNC_FILE, { users: {} });
     all.users = all.users || {};
-    const entry = all.users[user.id] || { progress: {}, favorites: {}, hiddenContinue: {} };
+    const entry = all.users[slotKey] || { progress: {}, favorites: {}, hiddenContinue: {} };
     entry.moments = Array.isArray(entry.moments) ? entry.moments : [];
     entry.moments.push(moment);
     if (entry.moments.length > 200) entry.moments = entry.moments.slice(-200);
-    all.users[user.id] = entry;
+    all.users[slotKey] = entry;
     saveJson(SYNC_FILE, all);
     flushSyncStore();
-    return jsonRes(res, 200, { ok: true, moment });
+    return jsonRes(res, 200, { ok: true, profileId, moment });
   }
 
   if (req.method === 'DELETE') {
@@ -4998,17 +5130,136 @@ async function handleMoments(req, res) {
     if (!/^[a-f0-9]{6,24}$/.test(targetId)) {
       return jsonRes(res, 400, { error: 'Укажите ID момента' });
     }
+    const { profileId, slotKey } = resolveSyncSlotKey(fullUser, parsedUrl.searchParams.get('profileId') || (b && b.profileId));
     const all = loadJson(SYNC_FILE, { users: {} });
-    const entry = all.users && all.users[user.id];
+    const entry = all.users && all.users[slotKey];
     if (entry && Array.isArray(entry.moments)) {
       entry.moments = entry.moments.filter(m => m && m.id !== targetId);
       saveJson(SYNC_FILE, all);
       flushSyncStore();
     }
-    return jsonRes(res, 200, { ok: true });
+    return jsonRes(res, 200, { ok: true, profileId });
   }
 
   return jsonRes(res, 405, { error: 'method' });
+}
+
+const TV_AUTH_TTL_MS = 5 * 60 * 1000;
+const TV_AUTH_MAX_CODES = 500;
+const TV_AUTH_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const tvAuthCodes = new Map();
+
+function pruneTvAuthCodes(nowMs = Date.now()) {
+  for (const [code, entry] of tvAuthCodes) {
+    if (!entry || entry.expiresAt <= nowMs) tvAuthCodes.delete(code);
+  }
+  while (tvAuthCodes.size > TV_AUTH_MAX_CODES) {
+    const oldest = tvAuthCodes.keys().next().value;
+    if (!oldest) break;
+    tvAuthCodes.delete(oldest);
+  }
+}
+
+function normalizeTvCode(raw) {
+  return String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+}
+
+function generateTvCode() {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const bytes = crypto.randomBytes(6);
+    let out = '';
+    for (let i = 0; i < 6; i++) out += TV_AUTH_ALPHABET[bytes[i] % TV_AUTH_ALPHABET.length];
+    if (!tvAuthCodes.has(out)) return out;
+  }
+  return crypto.randomBytes(3).toString('hex').toUpperCase();
+}
+
+async function handleTvLoginCode(req, res) {
+  if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
+  if (tooMany(authIpHits, 'tv-code:' + clientIp(req), 12, 10 * 60 * 1000)) {
+    return jsonRes(res, 429, { error: 'Слишком много запросов QR-кода, подождите немного' });
+  }
+  const nowMs = Date.now();
+  pruneTvAuthCodes(nowMs);
+  const code = generateTvCode();
+  const pollSecret = crypto.randomBytes(32).toString('hex');
+  tvAuthCodes.set(code, {
+    code,
+    pollSecret,
+    createdAt: nowMs,
+    expiresAt: nowMs + TV_AUTH_TTL_MS,
+    approvedUserId: null,
+  });
+  const base = (process.env.ANIPULSE_PUBLIC_URL || 'https://anipulsetv.ru').replace(/\/+$/, '');
+  return jsonRes(res, 200, {
+    ok: true,
+    code,
+    pollSecret,
+    verifyUrl: `${base}/tv?code=${code}`,
+    expiresInSec: Math.round(TV_AUTH_TTL_MS / 1000),
+  });
+}
+
+async function handleTvLoginPoll(req, res) {
+  if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
+  if (tooMany(authIpHits, 'tv-poll:' + clientIp(req), 240, 10 * 60 * 1000)) {
+    return jsonRes(res, 429, { error: 'rate limit' });
+  }
+  const b = await readBody(req, 2048);
+  const code = normalizeTvCode(b && b.code);
+  const pollSecret = String(b && b.pollSecret || '').trim().toLowerCase();
+  if (code.length !== 6 || !/^[a-f0-9]{64}$/.test(pollSecret)) {
+    return jsonRes(res, 400, { status: 'invalid', error: 'Некорректные параметры кода' });
+  }
+  const nowMs = Date.now();
+  pruneTvAuthCodes(nowMs);
+  const entry = tvAuthCodes.get(code);
+  if (!entry || entry.expiresAt <= nowMs) {
+    tvAuthCodes.delete(code);
+    return jsonRes(res, 410, { status: 'expired', error: 'Срок действия QR-кода истёк' });
+  }
+  const a = Buffer.from(pollSecret, 'hex');
+  const expected = Buffer.from(entry.pollSecret, 'hex');
+  if (a.length !== expected.length || !crypto.timingSafeEqual(a, expected)) {
+    return jsonRes(res, 403, { status: 'forbidden', error: 'Неверный ключ сессии' });
+  }
+  if (!entry.approvedUserId) {
+    return jsonRes(res, 200, { status: 'pending', expiresInSec: Math.max(1, Math.round((entry.expiresAt - nowMs) / 1000)) });
+  }
+  const user = loadUsersReadOnly()._byId.get(entry.approvedUserId);
+  tvAuthCodes.delete(code);
+  if (!user || isBanned(user)) {
+    return jsonRes(res, 403, { status: 'denied', error: 'Аккаунт недоступен' });
+  }
+  const token = makeToken(user.id);
+  return jsonRes(res, 200, { status: 'approved', token, nick: user.nick, email: user.email });
+}
+
+async function handleTvLoginApprove(req, res) {
+  if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
+  const user = authUser(req);
+  if (!user) return jsonRes(res, 401, { error: 'Войдите в аккаунт, чтобы подтвердить вход на ТВ' });
+  if (isBanned(user)) return jsonRes(res, 403, { error: banMessage(user) });
+  if (tooMany(userActionHits, 'tv-approve:' + user.id, 15, 10 * 60 * 1000)) {
+    return jsonRes(res, 429, { error: 'Слишком много попыток, подождите пару минут' });
+  }
+  const b = await readBody(req, 2048);
+  const code = normalizeTvCode(b && b.code);
+  if (code.length !== 6) {
+    return jsonRes(res, 400, { error: 'Введите 6-значный код с экрана телевизора' });
+  }
+  const nowMs = Date.now();
+  pruneTvAuthCodes(nowMs);
+  const entry = tvAuthCodes.get(code);
+  if (!entry || entry.expiresAt <= nowMs) {
+    tvAuthCodes.delete(code);
+    return jsonRes(res, 404, { error: 'Код не найден или уже истёк — обновите QR на телевизоре' });
+  }
+  if (entry.approvedUserId && entry.approvedUserId !== user.id) {
+    return jsonRes(res, 409, { error: 'Код уже подтверждён другим аккаунтом' });
+  }
+  entry.approvedUserId = user.id;
+  return jsonRes(res, 200, { ok: true, nick: user.nick });
 }
 
 const TG_BOT_USERNAME = (process.env.ANIPULSE_TG_BOT_USERNAME || 'anipulsetv_bot').replace(/^@/, '');
@@ -6129,6 +6380,9 @@ async function route(req, res) {
   if (req.url.startsWith('/alapi/moments')) return handleMoments(req, res);
   if (req.url.startsWith('/alapi/banner-upload')) return handleBannerUpload(req, res);
   if (req.url.startsWith('/alapi/banner-img')) return handleBannerImg(req, res);
+  if (req.url.startsWith('/alapi/auth/tv-code')) return handleTvLoginCode(req, res);
+  if (req.url.startsWith('/alapi/auth/tv-poll')) return handleTvLoginPoll(req, res);
+  if (req.url.startsWith('/alapi/auth/tv-approve')) return handleTvLoginApprove(req, res);
   if (req.url.startsWith('/alapi/auth/tg-link-code')) return handleTgLinkCode(req, res);
   if (req.url.startsWith('/alapi/auth/tg-unlink')) return handleTgUnlink(req, res);
   if (req.url.startsWith('/alapi/auth/tg-test')) return handleTgTestPush(req, res);

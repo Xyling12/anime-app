@@ -1,6 +1,13 @@
 package com.anipulse.app.ui.profile
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -38,6 +47,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -63,7 +73,11 @@ import com.anipulse.app.ui.common.QrCodeImage
 import com.anipulse.app.ui.common.openExternalUrl
 import com.anipulse.app.ui.common.rememberIsTv
 import com.anipulse.app.ui.common.tvFocusHighlight
+import java.io.ByteArrayOutputStream
 import java.net.URLEncoder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class AccentPaletteMeta(
     val id: String,
@@ -222,22 +236,128 @@ fun AccentPaletteSection(
     }
 }
 
+/** Подготовка обложки профиля: центр-кроп 3:1 (960×320) и сжатие JPEG до <= 235 КБ. */
+private fun prepareBannerJpegBytes(context: Context, uri: Uri): ByteArray? = runCatching {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    context.contentResolver.openInputStream(uri)?.use {
+        BitmapFactory.decodeStream(it, null, bounds)
+    }
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    var w = bounds.outWidth
+    var h = bounds.outHeight
+    while (w / 2 >= 1920 && h / 2 >= 1920) {
+        sample *= 2
+        w /= 2
+        h /= 2
+    }
+    val decoded = context.contentResolver.openInputStream(uri)?.use {
+        BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+    } ?: return null
+    val srcW = decoded.width
+    val srcH = decoded.height
+    if (srcW <= 0 || srcH <= 0) {
+        decoded.recycle()
+        return null
+    }
+    val targetAspect = 3f // 960 / 320
+    val srcAspect = srcW.toFloat() / srcH.toFloat()
+    val cropW: Int
+    val cropH: Int
+    if (srcAspect > targetAspect) {
+        cropH = srcH
+        cropW = (srcH * targetAspect).toInt().coerceIn(1, srcW)
+    } else {
+        cropW = srcW
+        cropH = (srcW / targetAspect).toInt().coerceIn(1, srcH)
+    }
+    val left = ((srcW - cropW) / 2).coerceAtLeast(0)
+    val top = ((srcH - cropH) / 2).coerceAtLeast(0)
+    val cropped = Bitmap.createBitmap(decoded, left, top, cropW, cropH)
+    val scaled = try {
+        Bitmap.createScaledBitmap(cropped, 960, 320, true)
+    } finally {
+        if (cropped !== decoded) cropped.recycle()
+    }
+    if (decoded !== scaled) decoded.recycle()
+    val maxBytes = 235 * 1024
+    var best: ByteArray? = null
+    try {
+        for (q in intArrayOf(84, 70, 56, 44)) {
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, q, out)
+            val candidate = out.toByteArray()
+            best = candidate
+            if (candidate.size <= maxBytes) break
+        }
+    } finally {
+        scaled.recycle()
+    }
+    best?.takeIf { it.size <= maxBytes }
+}.getOrNull()
+
 /** Выбор обложки профиля для активных подписчиков AniPulse Plus. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BannerPresetSection(
     supporter: SupporterInfoDto?,
     onSelectBanner: (String) -> Unit,
+    onUploadBanner: ((ByteArray) -> Unit)? = null,
+    uploadBusy: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     if (supporter?.plusActive != true) return
     val current = supporter.banner
+    val isTv = rememberIsTv()
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var preparing by remember { mutableStateOf(false) }
+    val bannerPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null && onUploadBanner != null) {
+            preparing = true
+            scope.launch(Dispatchers.IO) {
+                val bytes = prepareBannerJpegBytes(ctx, uri)
+                withContext(Dispatchers.Main) {
+                    preparing = false
+                    if (bytes != null) {
+                        onUploadBanner(bytes)
+                    } else {
+                        Toast.makeText(ctx, "Не удалось подготовить обложку (нужен JPEG до 235 КБ)", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+    }
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = "Обложка профиля (PULSE+)",
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (current == "custom") "Обложка профиля (своя)" else "Обложка профиля (PULSE+)",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            if (!isTv && onUploadBanner != null) {
+                OutlinedButton(
+                    onClick = {
+                        bannerPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                    enabled = !uploadBusy && !preparing,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text(
+                        text = if (uploadBusy || preparing) "Загрузка…" else "Загрузить свою",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+        }
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -538,6 +658,7 @@ fun ShikimoriImportProfileCard(
 @Composable
 fun SavedMomentsProfileCard(
     moments: List<MomentItemDto>,
+    onOpen: (MomentItemDto) -> Unit,
     onDelete: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -561,11 +682,20 @@ fun SavedMomentsProfileCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .tvFocusHighlight(RoundedCornerShape(10.dp), scaleFocused = 1f)
                         .clip(RoundedCornerShape(10.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                        .clickable { onOpen(m) }
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = "Открыть момент",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
                     Column(Modifier.weight(1f)) {
                         Text(
                             text = "${m.animeTitle.ifBlank { "Аниме #${m.animeId}" }} · ${m.episode} с. · $ts",
@@ -584,7 +714,10 @@ fun SavedMomentsProfileCard(
                             )
                         }
                     }
-                    IconButton(onClick = { onDelete(m.id) }, modifier = Modifier.size(30.dp)) {
+                    IconButton(
+                        onClick = { onDelete(m.id) },
+                        modifier = Modifier.size(30.dp).tvFocusHighlight(CircleShape),
+                    ) {
                         Icon(Icons.Filled.Close, contentDescription = "Удалить момент", modifier = Modifier.size(16.dp))
                     }
                 }
