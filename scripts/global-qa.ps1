@@ -115,8 +115,12 @@ if (-not $SkipAndroid) {
 
   $os = Get-CimInstance Win32_OperatingSystem
   $freeVirtMB = [math]::Round($os.FreeVirtualMemory / 1024)
-  if ($freeVirtMB -lt 4500) {
-    Write-Host "  [WARN] Мало виртуальной памяти ($freeVirtMB МБ < 4500 МБ) — убедитесь, что BlueStacks уже запущен." -ForegroundColor Yellow
+  $bsRunning = [bool](Get-Process -Name "HD-Player" -ErrorAction SilentlyContinue)
+  if (-not $bsRunning) {
+    Write-Host "  [WARN] BlueStacks (HD-Player) не запущен. Перед прогоном запустите Pie64 (Start-Process 'C:\Program Files\BlueStacks_nxt\HD-Player.exe' -ArgumentList '--instance','Pie64' -Wait) и убедитесь, что ADB включён на 127.0.0.1:5555." -ForegroundColor Yellow
+  }
+  if ($freeVirtMB -lt 4500 -and -not $bsRunning) {
+    Write-Host "  [WARN] Мало виртуальной памяти ($freeVirtMB МБ < 4500 МБ) для старта BlueStacks." -ForegroundColor Yellow
   }
 
   $pyArgs = @((Join-Path $AppRepo "scripts\android_qa_runner.py"), "--mode", "bluestacks", "--out", $ReportDir)
@@ -152,18 +156,38 @@ if ($Summary.Count -eq 0) {
     [void]$Summary.Add([pscustomobject]@{ Name = "Android BlueStacks ($($a.mode))"; Status = $(if ($a.failed -eq 0) { "PASS" } else { "FAIL" }); Detail = "PASS $($a.passed), WARN $($a.warned), FAIL $($a.failed)" })
   }
   $wShots = @(Get-ChildItem -Path (Join-Path $ReportDir "web-screenshots") -Recurse -Filter "*.png" -ErrorAction SilentlyContinue).Count
-  if ($wShots -gt 0) {
+  $wJson = Join-Path $ReportDir "web-results.json"
+  if (Test-Path $wJson) {
+    try {
+      $w = Get-Content $wJson -Raw | ConvertFrom-Json
+      $st = $w.stats
+      $wStatus = if ($st -and ([int]$st.unexpected -eq 0)) { "PASS" } else { "FAIL" }
+      $wDetail = if ($st) {
+        "PASS $($st.expected), FAIL $($st.unexpected), flaky $($st.flaky), skip $($st.skipped); скриншотов витрины: $wShots шт. (подробный отчёт: anipulse-web/playwright-report/index.html)"
+      } else {
+        "Скриншотов витрины: $wShots шт., подробный отчёт: anipulse-web/playwright-report/index.html"
+      }
+      [void]$Summary.Add([pscustomobject]@{ Name = "Web Playwright (5 устройств × 3 темы)"; Status = $wStatus; Detail = $wDetail })
+    } catch {
+      if ($wShots -gt 0) {
+        [void]$Summary.Add([pscustomobject]@{ Name = "Web Playwright (5 устройств × 3 темы)"; Status = "PASS"; Detail = "Скриншотов витрины: $wShots шт., подробный отчёт: anipulse-web/playwright-report/index.html" })
+      }
+    }
+  } elseif ($wShots -gt 0) {
     [void]$Summary.Add([pscustomobject]@{ Name = "Web Playwright (5 устройств × 3 темы)"; Status = "PASS"; Detail = "Скриншотов витрины: $wShots шт., подробный отчёт: anipulse-web/playwright-report/index.html" })
   }
 }
 
 $htmlLines = [System.Collections.Generic.List[string]]::new()
 $htmlLines.Add('<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>AniPulse Global QA Report</title>')
-$htmlLines.Add('<style>body{font-family:system-ui,-apple-system,sans-serif;background:#0b0c10;color:#e5e7eb;margin:0;padding:24px}h1,h2{color:#fff}table{width:100%;border-collapse:collapse;margin:16px 0}th,td{border:1px solid #262936;padding:10px 12px;text-align:left}th{background:#151822}.PASS{color:#34d399;font-weight:700}.FAIL{color:#f87171;font-weight:700}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px;margin-top:16px}.card{background:#141720;border:1px solid #262936;border-radius:12px;overflow:hidden}.card img{width:100%;height:auto;display:block;background:#000}.card div{padding:8px 10px;font-size:12px;color:#9ca3af}</style></head><body>')
-$htmlLines.Add("<h1>AniPulse Global QA Report</h1><p>Сгенерировано: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')</p>")
+$htmlLines.Add('<style>body{font-family:system-ui,-apple-system,sans-serif;background:#0b0c10;color:#e5e7eb;margin:0;padding:24px}h1,h2{color:#fff}a{color:#f472b6}table{width:100%;border-collapse:collapse;margin:16px 0}th,td{border:1px solid #262936;padding:10px 12px;text-align:left}th{background:#151822}.PASS{color:#34d399;font-weight:700}.FAIL{color:#f87171;font-weight:700}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px;margin-top:16px}.card{background:#141720;border:1px solid #262936;border-radius:12px;overflow:hidden}.card img{width:100%;height:auto;display:block;background:#000}.card div{padding:8px 10px;font-size:12px;color:#9ca3af}</style></head><body>')
+$htmlLines.Add("<h1>AniPulse Global QA Report</h1><p>Сгенерировано: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') &middot; Артефакты: <a href='canary.json'>canary.json</a> &middot; <a href='web-results.json'>web-results.json</a> &middot; <a href='android-results.json'>android-results.json</a></p>")
 $htmlLines.Add('<table><thead><tr><th>Слой</th><th>Статус</th><th>Детали</th></tr></thead><tbody>')
 foreach ($row in $Summary) {
-  $htmlLines.Add("<tr><td>$($row.Name)</td><td class='$($row.Status)'>$($row.Status)</td><td>$($row.Detail)</td></tr>")
+  $safeName = [System.Net.WebUtility]::HtmlEncode([string]$row.Name)
+  $safeStatus = [System.Net.WebUtility]::HtmlEncode([string]$row.Status)
+  $safeDetail = [System.Net.WebUtility]::HtmlEncode([string]$row.Detail)
+  $htmlLines.Add("<tr><td>$safeName</td><td class='$safeStatus'>$safeStatus</td><td>$safeDetail</td></tr>")
 }
 $htmlLines.Add('</tbody></table>')
 

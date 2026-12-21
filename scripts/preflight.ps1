@@ -5,13 +5,15 @@
 .DESCRIPTION
   Проверяет:
     1. Свободную оперативную и виртуальную (commit) память Windows и тяжёлые фоновые процессы.
-    2. Состояние git (чистота, расхождение с origin), активный core.hooksPath=.githooks и LF-окончания
+    2. Состояние git (чистота, расхождение с origin), активный core.hooksPath=.githooks,
+       отсутствие конкурирующего package-lock.json в anipulse-web и LF-окончания
        всех хуков, shell-скриптов и systemd-юнитов во всех 3 репозиториях.
     3. Наличие всех 5 профильных скиллов экосистемы (.agents/skills/*/SKILL.md).
     4. Синхронизацию версий между app/build.gradle.kts, server/app-version.json,
        server/deploy/app-version.json и anipulse-web/src/lib/app-meta.ts.
     5. (По флагу -RunTests) Строго последовательный прогон автотестов и проверок:
-       Gateway (node:test) -> AnimuPuls_TG (pytest) -> Web (eslint + tsc) -> Android (JUnit + stop daemon).
+       Gateway (node:test) + синтаксис QA-скриптов -> AnimuPuls_TG (pytest + strict UX/VK) ->
+       Web (pnpm run check) -> Android (JUnit + stop daemon).
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\preflight.ps1
@@ -87,6 +89,17 @@ foreach ($entry in @(
     }
   } else {
     Write-Warn "${n}: незакоммиченных путей: $dirtyCount ($headLine)"
+  }
+
+  if ($n -eq "anipulse-web") {
+    $badNpmLock = Join-Path $p "package-lock.json"
+    if (Test-Path $badNpmLock) {
+      Write-Fail "anipulse-web: обнаружен конкурирующий package-lock.json (используется строго pnpm и pnpm-lock.yaml)"
+    } elseif (-not (Test-Path (Join-Path $p "pnpm-lock.yaml"))) {
+      Write-Fail "anipulse-web: отсутствует pnpm-lock.yaml"
+    } else {
+      Write-Ok "anipulse-web: дисциплина pnpm-lock.yaml соблюдена (package-lock.json отсутствует)"
+    }
   }
 
   $hooksPath = (git -C $p config --get core.hooksPath 2>$null)
@@ -179,9 +192,24 @@ if ($RunTests) {
       & node --check $_.FullName
       if ($LASTEXITCODE -ne 0) { throw "Ошибка синтаксиса в $($_.Name)" }
     }
+    foreach ($qaJs in @(
+      (Join-Path $AppRepo "scripts\qa-sandbox-gateway.mjs"),
+      (Join-Path $AppRepo "scripts\qa-canary.mjs"),
+      (Join-Path $WebRepo "scripts\qa-web-launcher.mjs")
+    )) {
+      if (Test-Path $qaJs) {
+        & node --check $qaJs
+        if ($LASTEXITCODE -ne 0) { throw "Ошибка синтаксиса в QA-скрипте $qaJs" }
+      }
+    }
+    $qaPy = Join-Path $AppRepo "scripts\android_qa_runner.py"
+    if (Test-Path $qaPy) {
+      & python -m py_compile $qaPy
+      if ($LASTEXITCODE -ne 0) { throw "Ошибка синтаксиса Python в $qaPy" }
+    }
     & node --test "server/tests/*.test.js"
     if ($LASTEXITCODE -ne 0) { Write-Fail "Тесты API-шлюза завершились с ошибкой" }
-    else { Write-Ok "API-шлюз: синтаксис и node:test пройдены" }
+    else { Write-Ok "API-шлюз и QA-скрипты: синтаксис и node:test пройдены" }
   } catch {
     Write-Fail "API-шлюз: $($_.Exception.Message)"
   } finally {
@@ -218,12 +246,12 @@ if ($RunTests) {
     Write-Warn "AnimuPuls_TG: виртуальное окружение $tgPython не найдено, пропуск pytest"
   }
 
-  # 4.3 Веб-клиент (eslint --max-warnings=0 + tsc --noEmit)
+  # 4.3 Веб-клиент (pnpm run check: eslint --max-warnings=0 + tsc --noEmit)
   Push-Location $WebRepo
   try {
-    & npm.cmd run check
-    if ($LASTEXITCODE -ne 0) { Write-Fail "anipulse-web: npm run check завершился с ошибкой" }
-    else { Write-Ok "anipulse-web: eslint (--max-warnings=0) и tsc --noEmit пройдены" }
+    & pnpm.cmd run check
+    if ($LASTEXITCODE -ne 0) { Write-Fail "anipulse-web: pnpm run check завершился с ошибкой" }
+    else { Write-Ok "anipulse-web: pnpm run check (eslint --max-warnings=0 и tsc --noEmit) пройден" }
   } finally {
     Pop-Location
   }

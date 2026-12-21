@@ -27,10 +27,14 @@ flowchart LR
      - `guest` — неавторизованный гость;
      - `qa_regular` — обычный авторизованный пользователь (для проверки ограничений, 15-сек тест-драйва тем, приглашения в Plus);
      - `qa_plus` — активный подписчик `AniPulse Plus` + статус «Хранитель», 2 семейных профиля, сохранённые моменты, история просмотра, кастомная подборка.
-   - Принимает на себя все мутирующие E2E-сценарии (регистрация, вход/выход, TV QR-код, смена палитр/рамок/баннера, создание/удаление моментов и комментов, Watch Party, удаление истории, баг-репорты) и бесследно удаляет временную папку после прогона.
+   - Дополнительно обеспечивает стабильный локальный прогон на Windows:
+     - RAM-кэш постеров и read-only прокси `/_next/image?url=...` (обходит FakeIP `198.18.0.x` от TUN VPN без ослабления боевого `next.config.ts`) с пулом на 6 параллельных запросов;
+     - SSE-стриминг (`text/event-stream` через `proxyRes.pipe(res)`) для комнат Watch Party;
+     - служебные QA-эндпоинты `/__qa/session?role=` (быстрое переключение cookie-ролей) и `/__qa/next-client` (ротация тестового `X-Forwarded-For` для сброса rate-limit `auth/login` между независимыми тестами).
+   - Принимает на себя все мутирующие E2E-сценарии (регистрация, вход/выход, TV QR-код, смена палитр/рамок/баннера, создание/удаление моментов и комментов, Watch Party, удаление истории, баг-репорты) и бесследно удаляет временную папку после прогона. Во всех Playwright-сценариях `mc.yandex.ru` блокируется, чтобы не загрязнять боевую Метрику.
 2. **Живая read-only канарейка (`qa-canary.mjs`)**:
    - Ходит только в режиме чтения по боевым `https://anipulsetv.ru` и `https://anipulsetv.duckdns.org:8443`.
-   - Проверяет реальные видеопотоки (AniLibria 1080p, Kodik, многосезонный дунхуа-offset), живое расписание МСК, поиск, `/alapi/donate/config`, `/alapi/auth/tv-code` и подпись NL HLS-релея (`200` валидная / `403` поддельная).
+   - Проверяет реальные видеопотоки (`52991` Фрирен `1080p`, `56524` Пожиратель звёзд 4 — многосезонный дунхуа-offset `ep1` и `ep169`, `5114` Стальной алхимик + постер, `32281` Твоё имя), комплаенс-фильтр РКН (`22319` скрыт из поиска и отдаёт `404` на `kodik-dubs`), живое расписание МСК, поиск, `/alapi/donate/config` (`no-store`), `/alapi/auth/tv-code -> tv-poll`, 9 маршрутов сайта и подпись NL HLS-релея (`200` валидная / `403` поддельная).
 
 ---
 
@@ -70,7 +74,7 @@ flowchart LR
 
 ### 2.4. Каталог, «Моё», История, Расписание, Карточка, Зеркало и крайние случаи
 - **«Моё» и История (`/my`, `LibraryScreen`, `/alapi/sync`)**: смена статусов (`Смотрю`, `В планах`, `Просмотрено`, `Брошено`), оценки `1–10`, группировка истории (`Сегодня`, `Вчера`, `На этой неделе`, `Ранее`), **удаление одной серии и очистка истории** (`deleted: true` tombstone переживает перезагрузку и повторный синк!), блок «Продолжить просмотр» на Главной.
-- **Поиск (`SearchAutocomplete`)**: кириллица и латиница («Токийский гуль», «Фрирен», «Пожиратель звёзд»), пустой запрос, дебаунс без дублей.
+- **Поиск (`SearchAutocomplete`)**: кириллица и латиница («Фрирен», «Пожиратель звёзд», «Стальной алхимик»), пустой запрос, дебаунс без дублей; комплаенс-скрытие `22319`.
 - **Каталог (`/catalog`, `CatalogScreen`)**: жанры (`SelectMenu`, ноль нативных `<select>`), год, тип, статус, сортировка, пагинация, сброс фильтров, SEO-разделы (`/ongoing`, `/relizy`, `/podborki`, `/catalog/zhanr/[slug]`).
 - **Эфир / Расписание (`/schedule`, `ScheduleScreen`)**: вкладки дней недели, время в `Europe/Moscow` (МСК), кликабельность тайтлов.
 - **Карточка тайтла (`/anime/[id]`, `TitleScreen`)**: постер + fallback `/alapi/poster/:id`, `AgeRatingBadge`, франшиза (связанные сезоны/фильмы), комментарии (загрузка, отправка, спойлер, удаление своего, жалоба), `OpenInAppLink`.
@@ -104,7 +108,7 @@ flowchart LR
 - **Смартфон**: `720×1520 @ 240dpi` (`BottomNavigationBar`).
 - **Планшет**: `1920×1080 @ 240dpi` (`NavigationRail`, ровно одна монограмма `AP`).
 - **Android TV (после получения доступа к Mi TV Stick)**: `1920×1080 @ 320dpi` (`960×540dp`, `leanback=true`, только `KEYCODE_DPAD_*`, **никогда** `wm size`/`wm density`/`adb uninstall`).
-- **Автоинварианты Android:** ноль `AndroidRuntime:E` / `FATAL EXCEPTION` / `ANR` в `logcat` (включая отсутствие `Placement happened before lookahead` и EGL-крашей), ключевые элементы в XML-дереве `uiautomator dump` находятся внутри границ экрана, автосброс `wm size reset` / `wm density reset` в `finally`.
+- **Автоинварианты Android:** ноль `AndroidRuntime:E` / `FATAL EXCEPTION` / `ANR` в `logcat` (включая отсутствие `Placement happened before lookahead` и EGL-крашей), ключевые элементы в XML-дереве `uiautomator dump` находятся внутри границ экрана, автосброс `wm size reset` / `wm density reset` и шкал анимаций (`animator_duration_scale` и др.) в `finally`. На время прогона BlueStacks временно ставит `animator_duration_scale 0` (чтобы бесконечная анимация `AnimeAvatarFrame` не вешала `uiautomator dump`), а в `PlayerScreen` будит OSD и ставит ExoPlayer на паузу для стабильного чтения дерева `Смотреть вместе` и `Настройки плеера`.
 
 ---
 
@@ -118,11 +122,11 @@ flowchart LR
 
 ---
 
-## 5. План реализации по волнам
+## 5. План реализации по волнам и фактический статус (21.12.2026)
 
-| Волна | Состав работ | Ключевые файлы | Критерий готовности |
-|---|---|---|---|
-| **Волна 1** | Изолированная песочница шлюза + живая канарейка видео/зеркала | `anime-app/scripts/qa-sandbox-gateway.mjs`, `anime-app/scripts/qa-canary.mjs` | Песочница поднимает `gateway.js` с 3 ролями в `os.tmpdir()`; канарейка проверяет 6–8 реальных тайтлов (включая `56524` и «Токийский гуль»), HLS, расписание МСК, RU + NL `:8443` |
-| **Волна 2** | Глобальный Playwright-контур на 5 экранах × 3 темы + CI | `anipulse-web/playwright.config.ts`, `anipulse-web/e2e/*.spec.ts` (7 наборов: вёрстка, каталог/поиск/эфир, плеер/WatchParty/моменты, auth/TV QR/профиль, Plus/поддержка, «Моё»/история/комменты, edge-cases/legal), обновление `ci.yml` | 100% зелёный локальный прогон всех 7 наборов на 5 экранах (Chromium + WebKit), `pnpm run check` (0 предупреждений), `pnpm build` ок, HTML-галерея скриншотов |
-| **Волна 3** | Автопрогон APK на BlueStacks (телефон + планшет) + единая кнопка `global-qa.ps1` | `anime-app/scripts/android_qa_runner.py`, `anime-app/scripts/global-qa.ps1` | Последовательная сборка `directDebug` + `rustoreDebug` проверка, автопроход Phone + Tablet на BlueStacks с `uiautomator` + `logcat` (0 крашей), сводный `qa-report/index.html` |
-| **Волна 4** *(отложена)* | **4А (при доступе к Mi TV Stick):** TV D-pad автопроход (`--tv-serial`). **4Б (по разрешению правки `build.gradle.kts`):** `Robolectric + Roborazzi` офлайн-скриншоты Compose (Phone/Tablet/TV `960×540dp` + `fontScale 1.3`). **4В (опц.):** `systemd.timer` канарейки на VPS с алертами в ТГ. | `android_qa_runner.py --tv-serial`, опц. `app/src/test/.../*ScreenshotTest.kt`, `server/deploy/anipulse-canary.timer` | 0 крашей на физическом ТВ, подтверждённый фокус D-pad и QR-логин; опц. скриншот-тесты в CI |
+| Волна | Статус | Состав работ | Ключевые файлы | Фактический результат |
+|---|---|---|---|---|
+| **Волна 1** | **DONE** | Изолированная песочница шлюза + живая канарейка видео/зеркала | `anime-app/scripts/qa-sandbox-gateway.mjs`, `anime-app/scripts/qa-canary.mjs` | Песочница поднимает `gateway.js` в `os.tmpdir()` с 3 ролями, SSE Watch Party и RAM-кэшем `/_next/image`; канарейка **24/24 PASS, 0 WARN, 0 FAIL** (включая `52991`, `56524` `ep1/ep169`, `5114`, `32281`, комплаенс `22319`, RU + NL `:8443` `200`/`403`) |
+| **Волна 2** | **DONE** | Глобальный Playwright-контур на 5 экранах × 3 темы + фиксы прода | `anipulse-web/playwright.config.ts`, `anipulse-web/scripts/qa-web-launcher.mjs`, `anipulse-web/e2e/01..07*.spec.ts` | **62/62 PASS** на 5 экранах (Chromium + WebKit/Safari) × 3 темы. Найдены и выложены в прод (`anipulse-web@5ad2591`) 2 реальных фикса: убрано переполнение `/my` `+51px` на планшете `768×1024` (`MyClient.tsx`) и добавлен `aria-label` для иконочного rail в `NavBar.tsx`. `ci.yml` намеренно оставлен быстрым (`lint + tsc + build`), так как кросс-репозиторный Playwright зависит от соседнего `anime-app/server/gateway.js` и запускается локально через `pnpm run test:e2e` / `global-qa.ps1` |
+| **Волна 3** | **DONE** | Глубокий автопрогон APK на BlueStacks (телефон + планшет) + единая кнопка `global-qa.ps1` | `anime-app/scripts/android_qa_runner.py`, `anime-app/scripts/global-qa.ps1` | **14/14 PASS, 0 WARN, 0 FAIL** (`anime-app@b38bffe`): Phone `720×1520` и Tablet `1920×1080` — `DonateSheet`, фильтры Каталога, Эфир, Моё + История, `AuthDialog` (`Показать`/`Скрыть`), все 4 вкладки `PlusHub`, `Скачать серии`, реальное видео в `PlayerScreen` (`WatchParty` + `Настройки плеера`), `0` крашей/ANR в `logcat`; единый отчёт `qa-report/index.html` |
+| **Волна 4** *(отложена)* | **PENDING** | **4А (при доступе к Mi TV Stick):** TV D-pad автопроход (`--mode tv --serial <IP:PORT>`). **4Б (по разрешению правки `build.gradle.kts`):** `Robolectric + Roborazzi` офлайн-скриншоты Compose (Phone/Tablet/TV `960×540dp` + `fontScale 1.3`). **4В (опц.):** `systemd.timer` канарейки на VPS с алертами в ТГ. | `android_qa_runner.py --mode tv --serial`, `global-qa.ps1 -TvSerial`, опц. `app/src/test/.../*ScreenshotTest.kt`, `server/deploy/anipulse-canary.timer` | Готово к запуску дома на физическом Android TV; `app/build.gradle.kts` не изменялся |

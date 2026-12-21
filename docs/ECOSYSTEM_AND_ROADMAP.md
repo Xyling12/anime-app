@@ -11,7 +11,7 @@
 | Репозиторий | Назначение | Основная ветка | Автотесты и локальный гейт | CI / Security в GitHub Actions | Профильные скиллы |
 |---|---|---|---|---|---|
 | [`anime-app`](../README.md) | Android / Планшеты / Android TV / Яндекс ТВ (`app/`) + API-шлюз `/alapi/*` и HLS-ретранслятор (`server/`) | `main` | `node --test "server/tests/*.test.js"` (116 тестов), `./gradlew testDirectDebugUnitTest`, спецификация глобального QA [`docs/GLOBAL_QA_SPEC.md`](GLOBAL_QA_SPEC.md) | `ci.yml`, `security.yml` (Gitleaks, Semgrep Kotlin/Android/JS, NPM Audit, Trivy Gradle lock) | `anipulse-qa-devices`, `anipulse-release-deploy`, `anipulse-security` |
-| `../anipulse-web` | Боевой сайт `https://anipulsetv.ru` и зеркало `:8443` (Next.js 16.4, React 19, Tailwind CSS 4, `hls.js`) | `master` | `npm run check` (`eslint --max-warnings=0 && tsc --noEmit`), `npm run build`, `npm run check:site` | `ci.yml`, `docker-publish.yml` (BuildKit GHA cache), `deploy.yml` (`check-site` + `IndexNow`), `security.yml` | `anipulse-parity` |
+| `../anipulse-web` | Боевой сайт `https://anipulsetv.ru` и зеркало `:8443` (Next.js 16.4, React 19, Tailwind CSS 4, `hls.js`, строго `pnpm`) | `master` | `pnpm run check` (`eslint --max-warnings=0 && tsc --noEmit`), `pnpm run build`, `pnpm run test:e2e` (62/62, 5 экранов), `pnpm run check:site` | `ci.yml`, `docker-publish.yml` (BuildKit GHA cache), `deploy.yml` (`check-site` + `IndexNow`), `security.yml` | `anipulse-parity` |
 | `../AnimuPuls_TG` | Telegram Forum-бот (5 топиков), VK-контур (`vk.ru/anipulsetv_ru`: 24/7 бот, карточки, клипы) и YouTube Shorts / TikTok | `main` | `scripts\preflight.ps1 -StrictUx -StrictVk` (`462` pytest + `53` TG UX + `37` VK strict) и `scripts\deploy_nl_vps.ps1` | `ci.yml` (Python 3.12/3.13 + LF/bash + `--strict-ux` + `--strict-vk`), `security.yml` (Gitleaks, Semgrep Python, Trivy) | `anipulse-tg-ops` |
 
 ### Боевые узлы (двухсерверная схема)
@@ -39,7 +39,16 @@ ssh -o BatchMode=yes root@anipulsetv.ru "node /opt/anipulse/bug-report-store.js 
 # 5. Read-only сверка отсутствия дрейфа между git и обоими серверами (28 файлов)
 & "C:\Program Files\Git\bin\bash.exe" -c "HOST=anipulsetv.ru NL_HOST=anipulsetv.duckdns.org ./server/deploy/check-deploy-drift.sh"
 
-# 6. Статусы и публикация в RuStore (с автоудалением старого черновика)
+# 6. Живая read-only канарейка потоков, расписания МСК и RU/NL зеркала (:8443)
+node e:\project\project\anime-app\scripts\qa-canary.mjs
+
+# 7. Единый глобальный QA (Preflight -> Канарейка -> Web Playwright 5 экранов -> BlueStacks -> HTML-отчёт)
+powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\global-qa.ps1
+
+# 8. Безопасный D-pad прогон физического Android TV (дома, по Wi-Fi ADB)
+python e:\project\project\anime-app\scripts\android_qa_runner.py --mode tv --serial <IP:PORT>
+
+# 9. Статусы и публикация в RuStore (с автоудалением старого черновика)
 python e:\project\project\anime-app\scripts\rustore_publish.py --list
 ```
 
@@ -57,7 +66,7 @@ python e:\project\project\anime-app\scripts\rustore_publish.py --list
 
 1. **Волна `AniPulse Plus` (`PULSE+`) + «Хранитель» + полировка экосистемы — все 3 волны и TV QR-вход готовы**:
    - **Шлюз (`anime-app/server`, Москва, 116/116 тестов, 0 drift)**: разделение статусов «Хранитель» (донат от `500 ₽` навсегда, «Старший Хранитель» от `1 000 ₽`) и `AniPulse Plus` (`100 ₽ / 30 дн.`, `270 ₽ / 90 дн.`, `990 ₽ / 365 дн.`), ступенчатые цели (`3 000 → 6 000 → 10 000 ₽`), ЮMoney Quickpay + HMAC-вебхук, авто-триал 3 дня за 7 дней стрика, API палитр/обложек/импорта Shikimori/закладок моментов (с изоляцией по семейным профилям), «Смотреть вместе» (`watch-party.js`), семейные профили, аналитика/подборки/голосование (`wave3.js`), привязка Telegram + тест пуша (`/alapi/auth/tg-test`), QR-вход для Android TV (`/alapi/auth/tv-code`, `tv-poll`, `tv-approve`), фолбэк многосезонных онгоингов/донхуа по цепочке приквелов Kodik (`ap_ep_offset`, например «Пожиратель звёзд 3–4»), миграция VK ID OAuth на `id.vk.ru`.
-   - **Сайт (`anipulse-web`, LIVE на `anipulsetv.ru` и `:8443`)**: единая студия оформления `PlusAppearanceEditor` в `/plus?tab=style#supporter-frames` (палитры + `OLED Black` с 15-с примеркой, обложка, рамки), облегчённая витрина оплаты `/support` без дублей настроек, разгруженная навигация (5 вкладок в мобильном баре, компактный сайдбар, футер без повторяющегося баннера на каждой странице), страница подтверждения QR-входа на ТВ (`/tv`), «Смотреть вместе», сторис-итоги `9:16`, история просмотра (`/my?tab=history`).
+   - **Сайт (`anipulse-web@5ad2591`, LIVE на `anipulsetv.ru` и `:8443`)**: единая студия оформления `PlusAppearanceEditor` в `/plus?tab=style#supporter-frames` (палитры + `OLED Black` с 15-с примеркой, обложка, рамки), облегчённая витрина оплаты `/support` без дублей настроек, разгруженная навигация (5 вкладок в мобильном баре, компактный сайдбар, `aria-label` для иконочного rail на планшете, фикс переполнения `/my` на `768px`, футер без повторяющегося баннера на каждой странице), страница подтверждения QR-входа на ТВ (`/tv`), «Смотреть вместе», сторис-итоги `9:16`, история просмотра (`/my?tab=history`), полный Playwright-контур (`62/62 PASS`, `check:site` — `0` ошибок).
    - **Android / Android TV (`anime-app`, готово к релизу `1.2.7`)**: `PlusHubScreen.kt` (4 вкладки `FlowRow`, `ON_RESUME`, кликабельные закладки моментов с прямым переходом на таймкод, загрузка своей обложки `960×320`, экспорт коллекции в JSON/CSV), честный ночной/приглушённый режим плеера (`dim`/`night`/`cinema`), QR-вход с телефона на Android TV (`Яндекс`/`VK`/почта) + `KeyboardActions` и показ пароля в `AuthDialog`, пакетная загрузка сезона, «Смотреть вместе», семейные профили, аналитика `9:16`, вкладка «История» и Волна 4 безопасности. У пользователей пока опубликован **`1.2.6 (42)`**.
 2. **Полная реформа Telegram (`AnimuPuls_TG@9f5ac11`, LIVE на NL VPS)**:
    - **Бот `@anipulsetv_bot`**: профиль (`AniPulse`, `About`, «Что умеет бот?`) и меню команд (`private=10`, `group=1`) синхронизируются автоматически при старте ([`bot/telegram_client.py`](../../AnimuPuls_TG/bot/telegram_client.py)); включён **inline-поиск** (`supports_inline_queries: True`); интерактивные `cb:*` меню, текстовый поиск в ЛС, живое `/schedule` по МСК, реальный `/top`, многосезонный выбор `/sub`, привязка `/link`, PNG-визитка `/card`, авто-теги `PULSE+` / `Хранитель`, личные пуши серий по озвучке, автоудаление предупреждений модерации через `15 с`.
@@ -81,8 +90,8 @@ python e:\project\project\anime-app\scripts\rustore_publish.py --list
 0. **Глобальный QA-конвейер экосистемы (Волны 1–3 реализованы и пройдены `21.12.2026`, спецификация [`docs/GLOBAL_QA_SPEC.md`](GLOBAL_QA_SPEC.md))**:
    - [x] **Волна 1:** изолированная локальная песочница шлюза (`scripts/qa-sandbox-gateway.mjs`, `os.tmpdir()`, RAM-кэш постеров + SSE Watch Party) и живая read-only канарейка (`scripts/qa-canary.mjs`, **24/24 PASS** по RU, NL `:8443`, реальным HLS-потокам и HMAC-подписи `200`/`403`).
    - [x] **Волна 2:** Web Playwright на 5 экранах (`360×800`, `390×844` WebKit/Safari, `768×1024`, `1280×860`, `1920×1080`) × 3 темы + 7 наборов E2E (**62/62 PASS**); по итогам первого прогона исправлен реальный баг горизонтального переполнения планшета `768px` на `/my` (`+51px`) и добавлен `aria-label` для иконок планшетного rail в `NavBar.tsx`.
-   - [x] **Волна 3:** Android BlueStacks автопрогон (`scripts/android_qa_runner.py` — смартфон `720×1520` + планшет `1920×1080`, **14/14 PASS, 0 крашей в `logcat`**) и единая кнопка `scripts/global-qa.ps1` со сводным HTML-отчётом `qa-report/index.html`.
-   - [ ] **Волна 4 (отложена):** прогон на физическом Mi TV Stick (`--tv-serial`), опционально `Robolectric/Roborazzi` (после одобрения правки `app/build.gradle.kts`) и таймер канарейки на VPS.
+   - [x] **Волна 3:** глубокий Android BlueStacks автопрогон (`scripts/android_qa_runner.py` — смартфон `720×1520` + планшет `1920×1080`, `DonateSheet`, фильтры каталога, `AuthDialog` с `Показать/Скрыть`, все 4 вкладки `PlusHub`, `Скачать серии`, живой плеер + `WatchParty` + `Настройки плеера`, **14/14 PASS, 0 крашей/ANR в `logcat`**; на планшете `1920×1080` кнопки `Яндекс/VK` в `AuthDialog` доступны внутренним скроллом карточки) и единая кнопка `scripts/global-qa.ps1` со сводным HTML-отчётом `qa-report/index.html`.
+   - [ ] **Волна 4 (отложена):** прогон на физическом Mi TV Stick (`python scripts/android_qa_runner.py --mode tv --serial <IP:PORT>` или `global-qa.ps1 -SkipUnit -SkipCanary -SkipWeb -SkipAndroid -TvSerial <IP:PORT>`), опционально `Robolectric/Roborazzi` (после одобрения правки `app/build.gradle.kts`) и таймер канарейки на VPS.
 1. **Контроль охватов обновлённого VK через 3–4 дня (~24–25.12.2026, опционально Волна 4)**:
    - Проверить статистику новых автоматических карточек и клипов с кодами в `vk.ru/anipulsetv_ru`: если у `video.save` всё ещё будет `views == local_views` (`3–5` просмотров), провести тест ручных клипов (3 ролика из `build_manual_shorts_pack.py`) / перевести автозалив на `shortVideo.create` и подготовить анонс паблика в `@anipulsetv`.
 2. **Подключение СБП через ЮKassa (самозанятый)**:
