@@ -669,6 +669,8 @@ fun DonateSupportDialog(
 
                     if (!canSaveFrame) frames()
 
+                    KeeperPerksCard()
+
                     if (isSupporter && onUpdateSupporter != null) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -696,6 +698,61 @@ fun DonateSupportDialog(
         }
         LaunchedEffect(isTv, canSaveFrame) {
             if (isTv) runCatching { (if (canSaveFrame) frameFocus else amountFocus).requestFocus() }
+        }
+    }
+}
+
+@Composable
+private fun KeeperPerksCard() {
+    val perks = remember {
+        listOf(
+            "«Смотреть вместе» — синхронные комнаты просмотра (друзья бесплатно)",
+            "До 3 семейных профилей на одном аккаунте",
+            "6 палитр + OLED Black, обложка профиля и анимированные рамки",
+            "Тег «Хранитель» в @anipulsetv, визитка /card, доска на Главной и пуши серий",
+            "Годовая аналитика, сторис 9:16, до 10 подборок и голос ×3",
+            "Импорт с Shikimori, ночной цветокор, закладки моментов и загрузка сезона",
+        )
+    }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xFFF59E0B).copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.30f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = "Что даёт статус «Хранитель»",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            perks.forEach { perk ->
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "•",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFF59E0B),
+                    )
+                    Text(
+                        text = perk,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Text(
+                text = "Базовый просмотр, 1080p и Anime4K всегда бесплатны и без рекламы.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+            )
         }
     }
 }

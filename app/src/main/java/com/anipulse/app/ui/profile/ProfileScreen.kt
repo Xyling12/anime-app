@@ -888,6 +888,14 @@ private fun ProfileRedesign(
                 onGrant = { nick, days -> viewModel.adminManageSupporter(nick, days, revoke = false) },
                 onRevoke = { nick -> viewModel.adminManageSupporter(nick, days = null, revoke = true) },
             )
+            AdminAnnouncementCard(
+                active = state.adminAnnActive,
+                busy = state.adminAnnBusy,
+                message = state.adminAnnMessage,
+                error = state.adminAnnError,
+                onPublish = viewModel::publishAdminAnnouncement,
+                onClear = viewModel::clearAdminAnnouncement,
+            )
         }
 
         ThemeSelectorCard(
@@ -1753,6 +1761,130 @@ private fun AdminSupporterCard(
             }
             message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Color(0xFF10B981)) }
             error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Color(0xFFEF4444)) }
+        }
+    }
+}
+
+@Composable
+private fun AdminAnnouncementCard(
+    active: com.anipulse.app.data.AnnouncementDto?,
+    busy: Boolean,
+    message: String?,
+    error: String?,
+    onPublish: (title: String, body: String, audience: String, action: String, actionLabel: String, actionUrl: String, sendPush: Boolean, ttlDays: Int) -> Unit,
+    onClear: () -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    var title by remember { mutableStateOf("") }
+    var body by remember { mutableStateOf("") }
+    var audience by remember { mutableStateOf("all") }
+    var action by remember { mutableStateOf("keeper_telegram") }
+    var actionLabel by remember { mutableStateOf("") }
+    var actionUrl by remember { mutableStateOf("") }
+    var sendPush by remember { mutableStateOf(true) }
+    var ttlDays by remember { mutableStateOf(7) }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.fillMaxWidth().clickable { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Объявления и пуши с VPS", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                    Text(
+                        active?.title?.let { "Активно: $it" } ?: "Нет активного объявления",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Icon(
+                    if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (expanded) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { if (it.length <= 120) title = it },
+                    label = { Text("Заголовок", maxLines = 1) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = body,
+                    onValueChange = { if (it.length <= 400) body = it },
+                    label = { Text("Текст объявления", maxLines = 1) },
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        "all" to "Всем",
+                        "keepers" to "Хранителям",
+                        "keepers_no_tg" to "Без TG",
+                        "non_keepers" to "Без статуса",
+                    ).forEach { (id, lbl) ->
+                        com.anipulse.app.ui.common.PillChip(selected = audience == id, onClick = { audience = id }, label = lbl)
+                    }
+                }
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        "none" to "Без кнопки",
+                        "keeper_hub" to "Кабинет",
+                        "keeper_telegram" to "Привязка TG",
+                        "support" to "Поддержка",
+                        "url" to "Ссылка",
+                    ).forEach { (id, lbl) ->
+                        com.anipulse.app.ui.common.PillChip(selected = action == id, onClick = { action = id }, label = lbl)
+                    }
+                }
+                if (action != "none") {
+                    OutlinedTextField(
+                        value = actionLabel,
+                        onValueChange = { if (it.length <= 40) actionLabel = it },
+                        label = { Text("Подпись кнопки (опц.)", maxLines = 1) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (action == "url") {
+                    OutlinedTextField(
+                        value = actionUrl,
+                        onValueChange = { if (it.length <= 240) actionUrl = it },
+                        label = { Text("HTTPS ссылка (anipulsetv.ru / t.me / vk.ru)", maxLines = 1) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(3, 7, 14, 30).forEach { d ->
+                        com.anipulse.app.ui.common.PillChip(selected = ttlDays == d, onClick = { ttlDays = d }, label = "$d дн.")
+                    }
+                }
+                CompactToggle("Пуш в шторку Android", sendPush, { sendPush = it })
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { onPublish(title, body, audience, action, actionLabel, actionUrl, sendPush, ttlDays) },
+                        enabled = !busy && title.trim().length >= 2 && body.trim().length >= 2,
+                        shape = RoundedCornerShape(10.dp),
+                    ) { Text("Опубликовать", fontWeight = FontWeight.Bold) }
+                    if (active != null) {
+                        OutlinedButton(
+                            onClick = onClear,
+                            enabled = !busy,
+                            shape = RoundedCornerShape(10.dp),
+                        ) { Text("Снять") }
+                    }
+                }
+                message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Color(0xFF10B981)) }
+                error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Color(0xFFEF4444)) }
+            }
         }
     }
 }

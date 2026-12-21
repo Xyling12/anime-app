@@ -32,6 +32,9 @@ class RootMenuViewModel @Inject constructor(
     /** Доступное обновление (versionCode на сервере больше нашего) или null. */
     val update = MutableStateFlow<AppVersion?>(null)
 
+    /** Активное объявление с VPS, если пользователь его ещё не закрывал. */
+    val activeAnnouncement = MutableStateFlow<com.anipulse.app.data.AnnouncementDto?>(null)
+
     fun toggleDarkTheme() {
         val newTheme = !isDarkTheme.value
         settings.isDarkTheme = newTheme
@@ -55,7 +58,25 @@ class RootMenuViewModel @Inject constructor(
                 }
             }
         }
+        com.anipulse.app.notify.AnnouncementWorker.ensureScheduled(context)
+        refreshAnnouncement()
         refreshAuth()
+    }
+
+    fun refreshAnnouncement() {
+        val token = settings.authToken
+        viewModelScope.launch {
+            runCatching { gateway.announcements(token?.let { "Bearer $it" }) }.onSuccess { res ->
+                val ann = res.announcement
+                val dismissed = com.anipulse.app.data.PlayerUiPrefs.getDismissedAnnouncementId(context)
+                activeAnnouncement.value = if (ann != null && ann.id.isNotBlank() && ann.id != dismissed) ann else null
+            }
+        }
+    }
+
+    fun dismissAnnouncement(id: String) {
+        com.anipulse.app.data.PlayerUiPrefs.dismissAnnouncement(context, id)
+        if (activeAnnouncement.value?.id == id) activeAnnouncement.value = null
     }
 
     /** Обновляет шапку/поддержку при входе, выходе или смене статуса «Хранитель». */
@@ -67,6 +88,7 @@ class RootMenuViewModel @Inject constructor(
             userId.value = 0L
             supporter.value = null
             com.anipulse.app.data.PlayerUiPrefs.setAccentTheme(context, "default")
+            refreshAnnouncement()
             return
         }
         nick.value = settings.authNick
@@ -88,6 +110,7 @@ class RootMenuViewModel @Inject constructor(
                         "default"
                     }
                     com.anipulse.app.data.PlayerUiPrefs.setAccentTheme(context, serverAccent)
+                    refreshAnnouncement()
                 }
             }
         }

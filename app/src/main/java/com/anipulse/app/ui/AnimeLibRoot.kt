@@ -38,6 +38,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Search
@@ -231,6 +232,7 @@ fun AnimeLibRoot(
             )
         }
 
+        val announcement by menuViewModel.activeAnnouncement.collectAsState()
         val adaptive = com.anipulse.app.ui.common.rememberAdaptiveLayout()
 
         Box(Modifier.fillMaxSize()) {
@@ -398,7 +400,45 @@ fun AnimeLibRoot(
                 }
             },
         ) { padding ->
-        Box(Modifier.fillMaxSize().padding(if (currentTab != null) padding else androidx.compose.foundation.layout.PaddingValues(0.dp))) {
+        Column(Modifier.fillMaxSize().padding(if (currentTab != null) padding else androidx.compose.foundation.layout.PaddingValues(0.dp))) {
+            if (currentTab?.route == "home") {
+                announcement?.let { ann ->
+                    AnnouncementBanner(
+                        ann = ann,
+                        onDismiss = { menuViewModel.dismissAnnouncement(ann.id) },
+                        onAction = {
+                            when (ann.action) {
+                                "keeper_hub" -> navController.navigate("plus_hub?tab=style&openSupport=false")
+                                "keeper_telegram" -> navController.navigate("plus_hub?tab=telegram&openSupport=false")
+                                "support" -> {
+                                    val openSup = com.anipulse.app.BuildConfig.ENABLE_OTA
+                                    navController.navigate("plus_hub?tab=style&openSupport=$openSup")
+                                }
+                                "url" -> {
+                                    val raw = ann.actionUrl.trim()
+                                    val uri = runCatching { android.net.Uri.parse(raw) }.getOrNull()
+                                    val host = uri?.host?.lowercase().orEmpty()
+                                    val path = uri?.path.orEmpty()
+                                    val allowed = uri != null &&
+                                        uri.scheme == "https" &&
+                                        uri.userInfo == null &&
+                                        (
+                                            host == "anipulsetv.ru" ||
+                                                host == "www.anipulsetv.ru" ||
+                                                (host == "t.me" && Regex("^/anipulsetv(?:$|/|_bot(?:$|/))", RegexOption.IGNORE_CASE).containsMatchIn(path)) ||
+                                                (host == "vk.ru" && Regex("^/anipulsetv_ru(?:$|/)", RegexOption.IGNORE_CASE).containsMatchIn(path))
+                                            )
+                                    if (allowed) {
+                                        com.anipulse.app.ui.common.openExternalUrl(updCtx, raw)
+                                    }
+                                }
+                            }
+                            menuViewModel.dismissAnnouncement(ann.id)
+                        },
+                    )
+                }
+            }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
             NavHost(
                 navController = navController,
                 startDestination = "home",
@@ -555,9 +595,70 @@ fun AnimeLibRoot(
         }
         com.anipulse.app.ui.common.AchievementToastOverlay()
         }
+        }
     }
     }
 }
+}
+
+@Composable
+private fun AnnouncementBanner(
+    ann: com.anipulse.app.data.AnnouncementDto,
+    onAction: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val actionLabel = ann.actionLabel.ifBlank {
+        when (ann.action) {
+            "keeper_hub" -> "Открыть кабинет"
+            "keeper_telegram" -> "Привязать TG"
+            "support" -> if (com.anipulse.app.BuildConfig.ENABLE_OTA) "Подробнее" else "Кабинет"
+            "url" -> "Открыть"
+            else -> ""
+        }
+    }
+    androidx.compose.material3.Surface(
+        color = Color(0xFF1F1B2B),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = ann.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                androidx.compose.material3.IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(30.dp).tvFocusHighlight(CircleShape),
+                ) {
+                    Icon(Icons.Filled.Close, contentDescription = "Закрыть объявление", modifier = Modifier.size(16.dp))
+                }
+            }
+            Text(
+                text = ann.body,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 3,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+            if (ann.action != "none" && actionLabel.isNotBlank()) {
+                androidx.compose.material3.TextButton(
+                    onClick = onAction,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.tvFocusHighlight(androidx.compose.foundation.shape.RoundedCornerShape(8.dp)),
+                ) {
+                    Text(actionLabel, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
 }
 
 /**

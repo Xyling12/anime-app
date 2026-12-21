@@ -96,6 +96,10 @@ data class ProfileState(
     val adminSupporterBusy: Boolean = false,
     val adminSupporterMessage: String? = null,
     val adminSupporterError: String? = null,
+    val adminAnnActive: com.anipulse.app.data.AnnouncementDto? = null,
+    val adminAnnBusy: Boolean = false,
+    val adminAnnMessage: String? = null,
+    val adminAnnError: String? = null,
     val rank: Int = 0,
     val rankedEpisodes: Int? = null,
     val rankedWatchHours: Double? = null,
@@ -245,7 +249,10 @@ class ProfileViewModel @Inject constructor(
                     loadProfileMeta(token, me.nick)
                     refreshMoments()
                     refreshWave3Data()
-                    if (me.admin) refreshAnalytics()
+                    if (me.admin) {
+                        refreshAnalytics()
+                        refreshAdminAnnouncement()
+                    }
                 } else {
                     logout() // токен протух
                 }
@@ -321,7 +328,10 @@ class ProfileViewModel @Inject constructor(
                         )
                     }
                     if (!resolvedNick.isNullOrBlank()) loadProfileMeta(resp.token, resolvedNick)
-                    if (me.admin) refreshAnalytics()
+                    if (me.admin) {
+                        refreshAnalytics()
+                        refreshAdminAnnouncement()
+                    }
                     notifyAuthChanged()
                 }
             } else {
@@ -759,7 +769,10 @@ class ProfileViewModel @Inject constructor(
                                 )
                             }
                             loadProfileMeta(t, me.nick)
-                            if (me.admin) refreshAnalytics()
+                            if (me.admin) {
+                        refreshAnalytics()
+                        refreshAdminAnnouncement()
+                    }
                             notifyAuthChanged()
                             runCatching { syncRepository.syncAll() }
                             refreshLocalStatsNow()
@@ -894,6 +907,86 @@ class ProfileViewModel @Inject constructor(
     fun setAutoSkipEnding(enabled: Boolean) {
         com.anipulse.app.data.PlayerUiPrefs.setAutoSkipEnding(context, enabled)
         _state.update { it.copy(autoSkipEnding = enabled) }
+    }
+
+    fun refreshAdminAnnouncement() {
+        val token = settings.authToken ?: return
+        viewModelScope.launch {
+            runCatching { gateway.adminAnnouncement("Bearer $token") }.onSuccess { res ->
+                _state.update { it.copy(adminAnnActive = res.active) }
+            }
+        }
+    }
+
+    fun publishAdminAnnouncement(
+        title: String,
+        body: String,
+        audience: String,
+        action: String,
+        actionLabel: String,
+        actionUrl: String,
+        sendPush: Boolean,
+        ttlDays: Int,
+    ) {
+        val token = settings.authToken ?: return
+        if (title.trim().length < 2 || body.trim().length < 2) {
+            _state.update { it.copy(adminAnnError = "Заполните заголовок и текст объявления", adminAnnMessage = null) }
+            return
+        }
+        _state.update { it.copy(adminAnnBusy = true, adminAnnError = null, adminAnnMessage = null) }
+        viewModelScope.launch {
+            runCatching {
+                gateway.publishAdminAnnouncement(
+                    "Bearer $token",
+                    com.anipulse.app.data.AdminAnnouncementRequest(
+                        title = title.trim(),
+                        body = body.trim(),
+                        audience = audience,
+                        action = action,
+                        actionLabel = actionLabel.trim(),
+                        actionUrl = actionUrl.trim(),
+                        sendPush = sendPush,
+                        ttlDays = ttlDays,
+                    ),
+                )
+            }.onSuccess { res ->
+                if (res.ok) {
+                    _state.update {
+                        it.copy(
+                            adminAnnBusy = false,
+                            adminAnnActive = res.active,
+                            adminAnnMessage = if (sendPush) "Опубликовано (пуш в шторку включён)" else "Объявление опубликовано",
+                            adminAnnError = null,
+                        )
+                    }
+                } else {
+                    _state.update { it.copy(adminAnnBusy = false, adminAnnError = res.error ?: "Ошибка публикации") }
+                }
+            }.onFailure { err ->
+                _state.update { it.copy(adminAnnBusy = false, adminAnnError = err.message ?: "Ошибка сети") }
+            }
+        }
+    }
+
+    fun clearAdminAnnouncement() {
+        val token = settings.authToken ?: return
+        _state.update { it.copy(adminAnnBusy = true, adminAnnError = null, adminAnnMessage = null) }
+        viewModelScope.launch {
+            runCatching {
+                gateway.publishAdminAnnouncement(
+                    "Bearer $token",
+                    com.anipulse.app.data.AdminAnnouncementRequest(clear = true),
+                )
+            }.onSuccess { res ->
+                if (res.ok) {
+                    _state.update { it.copy(adminAnnBusy = false, adminAnnActive = null, adminAnnMessage = "Объявление снято") }
+                } else {
+                    _state.update { it.copy(adminAnnBusy = false, adminAnnError = res.error ?: "Ошибка снятия") }
+                }
+            }.onFailure { err ->
+                _state.update { it.copy(adminAnnBusy = false, adminAnnError = err.message ?: "Ошибка сети") }
+            }
+        }
     }
 
     fun adminManageSupporter(nick: String, days: Int? = 30, revoke: Boolean = false) {

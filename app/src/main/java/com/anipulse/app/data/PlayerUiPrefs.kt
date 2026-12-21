@@ -15,6 +15,8 @@ object PlayerUiPrefs {
     private const val KEY_ACTIVE_PROFILE = "active_family_profile"
     private const val KEY_END_DONATE_DISMISSED_UNTIL = "end_donate_dismissed_until"
     private const val KEY_MILESTONE_DISMISSED_UNTIL = "milestone_donate_dismissed_until"
+    private const val KEY_DISMISSED_ANNOUNCEMENT = "dismissed_announcement_id"
+    private const val KEY_PUSHED_ANNOUNCEMENT = "pushed_announcement_id"
     private const val KEY_WATCHED_EP_KEYS = "milestone_watched_ep_keys"
     private const val MAX_TRACKED_KEYS = 50
 
@@ -84,6 +86,24 @@ object PlayerUiPrefs {
 
     fun setAutoSkipEnding(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_AUTO_SKIP_ENDING, enabled).apply()
+    }
+
+    fun getDismissedAnnouncementId(context: Context): String? =
+        prefs(context).getString(KEY_DISMISSED_ANNOUNCEMENT, null)?.takeIf { it.isNotBlank() }
+
+    fun dismissAnnouncement(context: Context, id: String) {
+        val clean = id.trim()
+        if (clean.isEmpty()) return
+        prefs(context).edit().putString(KEY_DISMISSED_ANNOUNCEMENT, clean).apply()
+    }
+
+    fun getLastPushedAnnouncementId(context: Context): String? =
+        prefs(context).getString(KEY_PUSHED_ANNOUNCEMENT, null)?.takeIf { it.isNotBlank() }
+
+    fun markAnnouncementPushed(context: Context, id: String) {
+        val clean = id.trim()
+        if (clean.isEmpty()) return
+        prefs(context).edit().putString(KEY_PUSHED_ANNOUNCEMENT, clean).apply()
     }
 
     fun isEndDonateDismissed(context: Context, nowMs: Long = System.currentTimeMillis()): Boolean =

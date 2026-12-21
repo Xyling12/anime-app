@@ -121,6 +121,46 @@ data class SupporterUpdateRequest(
 )
 
 @Serializable
+data class AnnouncementDto(
+    val id: String = "",
+    val title: String = "",
+    val body: String = "",
+    val audience: String = "all",
+    val action: String = "none",
+    val actionLabel: String = "",
+    val actionUrl: String = "",
+    val sendPush: Boolean = false,
+    val createdAt: Long = 0,
+    val expiresAt: Long = 0,
+)
+
+@Serializable
+data class AnnouncementResponse(
+    val announcement: AnnouncementDto? = null,
+)
+
+@Serializable
+data class AdminAnnouncementRequest(
+    val title: String? = null,
+    val body: String? = null,
+    val audience: String? = null,
+    val action: String? = null,
+    val actionLabel: String? = null,
+    val actionUrl: String? = null,
+    val sendPush: Boolean? = null,
+    val ttlDays: Int? = null,
+    val clear: Boolean? = null,
+)
+
+@Serializable
+data class AdminAnnouncementResponse(
+    val ok: Boolean = false,
+    val active: AnnouncementDto? = null,
+    val history: List<AnnouncementDto> = emptyList(),
+    val error: String? = null,
+)
+
+@Serializable
 data class AdminSupporterRequest(
     val nick: String,
     val days: Int? = null,
@@ -1220,6 +1260,22 @@ interface GatewayApi {
     suspend fun adminAnalytics(
         @retrofit2.http.Header("Authorization") bearer: String,
     ): AdminAnalytics
+
+    @GET("announcements")
+    suspend fun announcements(
+        @retrofit2.http.Header("Authorization") bearer: String? = null,
+    ): AnnouncementResponse
+
+    @GET("admin/announcement")
+    suspend fun adminAnnouncement(
+        @retrofit2.http.Header("Authorization") bearer: String,
+    ): AdminAnnouncementResponse
+
+    @retrofit2.http.POST("admin/announcement")
+    suspend fun publishAdminAnnouncement(
+        @retrofit2.http.Header("Authorization") bearer: String,
+        @retrofit2.http.Body body: AdminAnnouncementRequest,
+    ): AdminAnnouncementResponse
 
     @retrofit2.http.POST("admin/supporter")
     suspend fun adminSupporter(

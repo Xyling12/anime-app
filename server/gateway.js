@@ -2290,6 +2290,51 @@ const BLOCKS_FILE = dataPath('blocks.json');
 const REPORTS_FILE = dataPath('reports.json');
 const SYNC_FILE = dataPath('sync.json');
 const DONATIONS_FILE = dataPath('donations.json');
+const ANNOUNCEMENTS_FILE = dataPath('announcements.json');
+
+const ANNOUNCEMENT_AUDIENCES = new Set(['all', 'keepers', 'keepers_no_tg', 'non_keepers']);
+const ANNOUNCEMENT_ACTIONS = new Set(['none', 'keeper_hub', 'keeper_telegram', 'support', 'url']);
+
+function isAllowedAnnouncementUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s || s.length > 240) return false;
+  let parsed;
+  try { parsed = new URL(s); } catch { return false; }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return false;
+  const host = parsed.hostname.toLowerCase();
+  const path = parsed.pathname || '/';
+  if (host === 'anipulsetv.ru' || host === 'www.anipulsetv.ru') return true;
+  if (host === 't.me' && /^\/anipulsetv(?:$|\/|_bot(?:$|\/))/i.test(path)) return true;
+  if (host === 'vk.ru' && /^\/anipulsetv_ru(?:$|\/)/i.test(path)) return true;
+  return false;
+}
+
+function isAnnouncementVisibleForUser(ann, user, nowMs = Date.now()) {
+  if (!ann || typeof ann !== 'object' || !ann.id || !ann.title) return false;
+  if (Number(ann.expiresAt) > 0 && Number(ann.expiresAt) <= nowMs) return false;
+  const audience = ANNOUNCEMENT_AUDIENCES.has(ann.audience) ? ann.audience : 'all';
+  if (audience === 'all') return true;
+  const st = user ? supporterPublicInfo(user, nowMs) : null;
+  const isPaidKeeper = Boolean(st && st.active && !st.trial);
+  const hasTg = Boolean(user && Number(user.telegramId) > 0);
+  if (audience === 'keepers') return isPaidKeeper;
+  if (audience === 'keepers_no_tg') return isPaidKeeper && !hasTg;
+  if (audience === 'non_keepers') return !isPaidKeeper;
+  return false;
+}
+
+function handlePublicAnnouncement(req, res) {
+  if (req.method !== 'GET') return jsonRes(res, 405, { error: 'method' });
+  if (tooMany(proxyIpHits, 'ann:' + clientIp(req), 120, 60_000)) {
+    return jsonRes(res, 429, { error: 'rate limit' });
+  }
+  const user = authUser(req);
+  const db = loadJson(ANNOUNCEMENTS_FILE, { active: null, history: [] });
+  const active = db && db.active && typeof db.active === 'object' ? db.active : null;
+  const visible = isAnnouncementVisibleForUser(active, user, Date.now()) ? active : null;
+  res.setHeader('Cache-Control', 'no-store');
+  return jsonRes(res, 200, { announcement: visible });
+}
 
 const YOOMONEY_RECEIVER = process.env.YOOMONEY_RECEIVER || (() => {
   try { return fs.readFileSync(dataPath('yoomoney-receiver'), 'utf8').trim(); } catch (_) { return ''; }
@@ -4161,6 +4206,18 @@ async function handleAdmin(req, res) {
     result.registeredUsers = loadUsers().users.length;
     return jsonRes(res, 200, result);
   }
+  if (req.method === 'GET' && req.url.startsWith('/alapi/admin/announcement')) {
+    const db = loadJson(ANNOUNCEMENTS_FILE, { active: null, history: [] });
+    const nowMs = Date.now();
+    const active = db && db.active && (!(Number(db.active.expiresAt) > 0) || Number(db.active.expiresAt) > nowMs)
+      ? db.active
+      : null;
+    res.setHeader('Cache-Control', 'no-store');
+    return jsonRes(res, 200, {
+      active,
+      history: Array.isArray(db && db.history) ? db.history.slice(0, 10) : [],
+    });
+  }
   if (req.method === 'GET' && req.url.startsWith('/alapi/admin/reports')) {
     const all = loadReports();
     const status = new URL('http://x' + req.url).searchParams.get('status') || 'open';
@@ -4294,6 +4351,54 @@ async function handleAdmin(req, res) {
       return { status: 200, body: { bannedUntil: u.bannedUntil } };
     });
     return jsonRes(res, banRes.status, banRes.body);
+  }
+  if (req.url.startsWith('/alapi/admin/announcement')) {
+    const db = loadJson(ANNOUNCEMENTS_FILE, { active: null, history: [] });
+    if (!Array.isArray(db.history)) db.history = [];
+    if (b && b.clear) {
+      db.active = null;
+      saveJson(ANNOUNCEMENTS_FILE, db);
+      appendAdminAudit(user.id, 'announcement-clear', 'active', {});
+      return jsonRes(res, 200, { ok: true, active: null });
+    }
+    const title = sanitizeText(b && b.title, 120);
+    const body = sanitizeText(b && b.body, 400);
+    if (title.length < 2) return jsonRes(res, 400, { error: 'Заголовок объявления должен быть от 2 до 120 символов' });
+    if (body.length < 2) return jsonRes(res, 400, { error: 'Текст объявления должен быть от 2 до 400 символов' });
+    const audience = String(b && b.audience || 'all').trim();
+    if (!ANNOUNCEMENT_AUDIENCES.has(audience)) {
+      return jsonRes(res, 400, { error: 'Недопустимая аудитория объявления' });
+    }
+    const action = String(b && b.action || 'none').trim();
+    if (!ANNOUNCEMENT_ACTIONS.has(action)) {
+      return jsonRes(res, 400, { error: 'Недопустимое действие кнопки' });
+    }
+    const actionLabel = action === 'none' ? '' : sanitizeText(b && b.actionLabel, 40);
+    const rawUrl = action === 'url' ? String(b && b.actionUrl || '').trim() : '';
+    if (action === 'url' && !isAllowedAnnouncementUrl(rawUrl)) {
+      return jsonRes(res, 400, { error: 'Разрешены только HTTPS-ссылки на anipulsetv.ru, t.me/anipulsetv или vk.ru/anipulsetv_ru' });
+    }
+    const rawTtl = Number(b && b.ttlDays);
+    const ttlDays = Number.isFinite(rawTtl) && rawTtl >= 1 && rawTtl <= 90 ? Math.round(rawTtl) : 7;
+    const now = Date.now();
+    const ann = {
+      id: `ann_${now}`,
+      title,
+      body,
+      audience,
+      action,
+      actionLabel,
+      actionUrl: rawUrl,
+      sendPush: Boolean(b && b.sendPush),
+      createdAt: now,
+      expiresAt: now + ttlDays * 24 * 3600_000,
+    };
+    db.active = ann;
+    db.history.unshift(ann);
+    db.history = db.history.slice(0, 20);
+    saveJson(ANNOUNCEMENTS_FILE, db);
+    appendAdminAudit(user.id, 'announcement-publish', ann.id, { audience, action, sendPush: ann.sendPush, ttlDays });
+    return jsonRes(res, 200, { ok: true, active: ann });
   }
   if (req.url.startsWith('/alapi/admin/supporter')) {
     const nick = sanitizeText(b && b.nick, 24);
@@ -6388,6 +6493,7 @@ async function route(req, res) {
   if (req.url.startsWith('/alapi/donate/config')) return handleDonateConfig(req, res);
   if (req.url.startsWith('/alapi/bugreport')) return handleBugReport(req, res);
   if (req.url.startsWith('/alapi/analytics/heartbeat')) return handleAnalyticsHeartbeat(req, res);
+  if (req.url.startsWith('/alapi/announcements')) return handlePublicAnnouncement(req, res);
   if (req.url.startsWith('/alapi/admin/')) return handleAdmin(req, res);
   if (req.url.startsWith('/alapi/blocks') || req.url.startsWith('/alapi/reports')) return handleModeration(req, res);
   if (req.url.startsWith('/alapi/user')) return handleUserCard(req, res);
