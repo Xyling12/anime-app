@@ -25,7 +25,13 @@ description: >-
    - Never pipe multiline PowerShell strings or Python `subprocess.run(..., text=True)` into `ssh ... "bash -s"` — Windows `\r\n` injects `\r` into Linux commands (`Unit caddy\x0d.service not found`, `curl: (3) URL rejected`). Always pass `input=script.replace("\r\n", "\n").encode("utf-8")` in binary mode.
    - Never redirect binary output with `>` (`adb exec-out screencap -p > out.png` corrupts PNG headers via UTF-16LE). Capture screenshots via `adb shell screencap -p /sdcard/sc.png; adb pull /sdcard/sc.png <dest>; adb shell rm /sdcard/sc.png`.
 
-## 2. Web Local Preview & Mirror QA (`anipulse-web`)
+## 2. Local-First Verification Gate & Web Preview (`anipulse-web`)
+
+0. **Mandatory Local-First Rule (All 3 Repos)**: ALWAYS verify changes locally BEFORE pushing or deploying to production VPS:
+   - **Web (`anipulse-web`)**: `npm run check && npm run build` -> launch local preview on `http://localhost:3000` -> inspect Desktop (`1280x860`) AND Mobile (`390x844`) visually in browser BEFORE `git push`.
+   - **Gateway (`anime-app/server`)**: `node --test "server/tests/*.test.js"` + `preflight.ps1` + `security-check.ps1 -Strict` BEFORE `scp` to Moscow VPS.
+   - **Android / TV (`anime-app`)**: Gradle unit tests (`direct` + `rustore`) + BlueStacks (`1920x1080` & `720x1520`) BEFORE commit / release.
+   - **TG Bot (`AnimuPuls_TG`)**: `scripts\preflight.ps1` (LF, `defusedxml`, `compileall`, offline `pytest`, `local_bot_check.py`) BEFORE NL VPS rollout.
 
 1. Start dev server as daemon in `e:\project\project\anipulse-web`: `npm run dev` (`http://localhost:3000`).
    - Browser calls route via same-origin `/alapi/:path*` (`browserGateway()`), and `public/sw.js` bypasses `localhost`.
