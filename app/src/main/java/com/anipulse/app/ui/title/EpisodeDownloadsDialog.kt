@@ -122,7 +122,7 @@ internal fun EpisodeDownloadsDialog(
                                 if (seasonCount > 6) confirmSeasonBatch = true else onDownloadSeason()
                             } else {
                                 plusHint = if (com.anipulse.app.BuildConfig.ENABLE_OTA) {
-                                    "Пакетная загрузка всего сезона в 1 клик доступна с AniPulse Plus (от 100 ₽/мес). Поштучная загрузка серий всегда бесплатна."
+                                    "Пакетная загрузка всего сезона в 1 клик доступна со статусом «Хранитель» (от 50 ₽). Поштучная загрузка серий всегда бесплатна."
                                 } else {
                                     "Пакетная загрузка всего сезона синхронизируется автоматически для аккаунтов со статусом Plus. Поштучная загрузка всегда бесплатна."
                                 }
@@ -130,7 +130,7 @@ internal fun EpisodeDownloadsDialog(
                         },
                         modifier = Modifier.fillMaxWidth().tvFocusHighlight(RoundedCornerShape(24.dp), scaleFocused = 1f),
                     ) {
-                        val badge = if (isPlusActive) "" else " · PULSE+"
+                        val badge = if (isPlusActive) "" else " · Хранитель"
                         Text("Скачать весь сезон ($seasonCount сер.)$badge")
                     }
                 }

@@ -106,7 +106,7 @@ val BANNER_PRESET_GRADIENTS: List<Triple<String, String, List<Color>>> = listOf(
     Triple("moon", "Багряная луна", listOf(Color(0xFF1A060D), Color(0xFF881337), Color(0xFFFB7185))),
 )
 
-/** Шапка-баннер профиля AniPulse Plus (6 градиентных пресетов или загруженная обложка). */
+/** Шапка-баннер профиля для «Хранителей» (6 градиентных пресетов или загруженная обложка). */
 @Composable
 fun ProfileBannerHeader(
     supporter: SupporterInfoDto?,
@@ -173,7 +173,7 @@ fun AccentPaletteSection(
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = if (isPlus) "PULSE+" else if (previewAccent != null) "Примерка 15 с" else "Примерка",
+                text = if (isPlus) "Хранитель" else if (previewAccent != null) "Примерка 15 с" else "Примерка",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.Bold,
@@ -197,7 +197,7 @@ fun AccentPaletteSection(
                             } else {
                                 PlayerUiPrefs.previewAccentFlow.value = pal.id
                                 val hint = if (BuildConfig.ENABLE_OTA) {
-                                    "Примерка «${pal.label}» (15 с) · доступно в AniPulse Plus"
+                                    "Примерка «${pal.label}» (15 с) · доступно со статусом «Хранитель»"
                                 } else {
                                     "Примерка «${pal.label}» (15 с) · доступно участникам с расширенным статусом"
                                 }
@@ -296,7 +296,7 @@ private fun prepareBannerJpegBytes(context: Context, uri: Uri): ByteArray? = run
     best?.takeIf { it.size <= maxBytes }
 }.getOrNull()
 
-/** Выбор обложки профиля для активных подписчиков AniPulse Plus. */
+/** Выбор обложки профиля для активных «Хранителей». */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BannerPresetSection(
@@ -337,7 +337,7 @@ fun BannerPresetSection(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = if (current == "custom") "Обложка профиля (своя)" else "Обложка профиля (PULSE+)",
+                text = if (current == "custom") "Обложка профиля (своя)" else "Обложка профиля (Хранитель)",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
@@ -462,7 +462,7 @@ fun TelegramLinkProfileCard(
                             append(" · тег в чате: «${supporter?.tgTag}»")
                         }
                     }
-                    isSupporter -> "Привяжите Telegram в 1 клик — бот сразу выдаст тег «${supporter?.tgTag?.ifBlank { "PULSE+" } ?: "PULSE+"}» в @anipulsetv и включит пуши серий."
+                    isSupporter -> "Привяжите Telegram в 1 клик — бот сразу выдаст тег «${supporter?.tgTag?.ifBlank { "Хранитель" } ?: "Хранитель"}» в @anipulsetv и включит пуши серий."
                     else -> "Привяжите Telegram для визитки /card в @anipulsetv, выдачи тегов статуса и уведомлений о новых сериях."
                 },
                 style = MaterialTheme.typography.bodySmall,
@@ -585,7 +585,7 @@ fun TelegramLinkProfileCard(
     }
 }
 
-/** Импорт списка аниме с Shikimori по нику (для подписчиков AniPulse Plus). */
+/** Импорт списка аниме с Shikimori по нику (для «Хранителей»). */
 @Composable
 fun ShikimoriImportProfileCard(
     isPlus: Boolean,
@@ -639,7 +639,7 @@ fun ShikimoriImportProfileCard(
             } else {
                 Text(
                     text = if (BuildConfig.ENABLE_OTA) {
-                        "Мгновенный перенос всей библиотеки аниме по нику Shikimori доступен в AniPulse Plus."
+                        "Мгновенный перенос всей библиотеки аниме по нику Shikimori доступен со статусом «Хранитель»."
                     } else {
                         "Мгновенный перенос библиотеки по нику Shikimori доступен аккаунтам с расширенным статусом."
                     },

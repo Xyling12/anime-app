@@ -1333,7 +1333,7 @@ private fun NativePlayer(
             )
         }
 
-        // Ночной тёплый / кино / приглушённый фильтр поверх кадра (AniPulse Plus — работает с PlayerView и Anime4K)
+        // Ночной тёплый / кино / приглушённый фильтр поверх кадра (статус «Хранитель» — работает с PlayerView и Anime4K)
         when (effectiveVideoGrade) {
             "night" -> Box(Modifier.fillMaxSize().background(Color(0x2EFF9E44)))
             "cinema" -> Box(Modifier.fillMaxSize().background(Color(0x20080818)))
@@ -2114,7 +2114,7 @@ private fun NativePlayer(
                     anime4kEnabled = it
                     com.anipulse.app.data.PlayerUiPrefs.setAnime4kEnabled(context, it)
                 })
-                Text("Цветокор видео (PULSE+)", color = Color.White, fontWeight = FontWeight.Medium)
+                Text("Цветокор видео (Хранитель)", color = Color.White, fontWeight = FontWeight.Medium)
                 FlowRow(
                     modifier = Modifier.width(260.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),

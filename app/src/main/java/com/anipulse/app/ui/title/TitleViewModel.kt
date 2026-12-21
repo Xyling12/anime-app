@@ -469,7 +469,7 @@ class TitleViewModel @Inject constructor(
             .toList()
     }
 
-    /** Все ещё не скачанные серии сезона (пакет до 24 серий за 1 клик для AniPulse Plus). */
+    /** Все ещё не скачанные серии сезона (пакет до 24 серий за 1 клик для «Хранителей»). */
     fun seasonDownloadEpisodes(maxBatch: Int = 24): List<Int> {
         val state = _state.value
         val total = episodeCount()

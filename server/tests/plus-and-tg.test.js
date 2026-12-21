@@ -116,22 +116,28 @@ after(async () => {
   await require('./_cleanup').stopChildAndCleanup(gateway, data);
 });
 
-test('donate helpers separate Plus plans, Patron donations, stretch goals and 16-char TG tags', () => {
+test('donate helpers handle unified Keeper plans (100/270/500/990), stretch goals and single TG tag', () => {
   assert.deepEqual(parseDonateLabelMeta('ap_7_plus1m'), { userId: 7, kind: 'plus', planId: 'plus1m' });
   assert.deepEqual(parseDonateLabelMeta('ap_7_plus3m'), { userId: 7, kind: 'plus', planId: 'plus3m' });
+  assert.deepEqual(parseDonateLabelMeta('ap_7_plus5m'), { userId: 7, kind: 'plus', planId: 'plus5m' });
   assert.deepEqual(parseDonateLabelMeta('ap_7_plus1y'), { userId: 7, kind: 'plus', planId: 'plus1y' });
   assert.deepEqual(parseDonateLabelMeta('ap_7_don'), { userId: 7, kind: 'patron', planId: null });
   assert.deepEqual(parseDonateLabelMeta('ap_7'), { userId: 7, kind: 'legacy', planId: null });
 
-  assert.equal(telegramTagForStatus({ plusActive: true, patronActive: false }), 'PULSE+');
+  // Единый тег «Хранитель» только для оплаченного активного статуса; для триала и истёкшего — пусто
+  assert.equal(telegramTagForStatus({ plusActive: true, patronActive: false }), '');
   assert.equal(telegramTagForStatus({ plusActive: false, patronActive: true }), 'Хранитель');
-  const bothTag = telegramTagForStatus({ plusActive: true, patronActive: true });
-  assert.equal(bothTag, 'PULSE+ Хранитель');
-  assert.ok(bothTag.length <= 16);
+  const paidTag = telegramTagForStatus({ plusActive: true, patronActive: true });
+  assert.equal(paidTag, 'Хранитель');
+  assert.ok(paidTag.length <= 16);
 
   const qpPlus = buildYooMoneyQuickpayParams({ receiver: '4100119648189567', amountRub: 10, userId: 7, plan: 'plus3m' });
   assert.equal(qpPlus.get('sum'), '270');
   assert.equal(qpPlus.get('label'), 'ap_7_plus3m');
+
+  const qp5m = buildYooMoneyQuickpayParams({ receiver: '4100119648189567', amountRub: 10, userId: 7, plan: 'plus5m' });
+  assert.equal(qp5m.get('sum'), '500');
+  assert.equal(qp5m.get('label'), 'ap_7_plus5m');
 
   const now = Date.now();
   const stage2 = buildDonateSummary([], { history: [{ operationId: '1', at: now, amount: 3250 }] }, { nowMs: now });
@@ -169,7 +175,7 @@ test('Plus subscription payment, anti-tamper sum, themes, banner upload, moments
   assert.equal(tRes.status, 200);
   assert.equal(tJson.days, 30);
 
-  // 3. Честная оплата plus3m (270 ₽) добавляет 90 дней PULSE+ (без статуса Хранитель)
+  // 3. Честная оплата plus3m (270 ₽) включает единый срочный статус «Хранитель» на 90 дней
   const plus3m = {
     notification_type: 'card-incoming',
     operation_id: 'ym-plus-3m',
@@ -190,12 +196,13 @@ test('Plus subscription payment, anti-tamper sum, themes, banner upload, moments
   const pJson = await pRes.json();
   assert.equal(pRes.status, 200);
   assert.equal(pJson.days, 90);
-  assert.equal(pJson.kind, 'plus');
+  assert.equal(pJson.kind, 'keeper');
 
   const mePlus = await api('/alapi/auth/me', 'GET', null, tokenFree);
   assert.equal(mePlus.body.supporter.plusActive, true);
-  assert.equal(mePlus.body.supporter.patronActive, false);
-  assert.equal(mePlus.body.supporter.tgTag, 'PULSE+');
+  assert.equal(mePlus.body.supporter.patronActive, true);
+  assert.equal(mePlus.body.supporter.tier, 'keeper');
+  assert.equal(mePlus.body.supporter.tgTag, 'Хранитель');
 
   // 4. Настройка OLED-темы, баннера и рамки frost работает для Plus
   const setRes = await api('/alapi/profile/supporter', 'POST', {
@@ -241,7 +248,8 @@ test('Plus subscription payment, anti-tamper sum, themes, banner upload, moments
   assert.equal(mDel.status, 200);
   assert.equal((await api('/alapi/moments', 'GET', null, tokenFree)).body.moments.length, 0);
 
-  // 7. Отдельный донат Хранителя на 500 ₽ даёт несгораемый орден и двойной тег `PULSE+ Хранитель`
+  // 7. Доп. поддержка 500 ₽ продлевает единый срочный статус «Хранитель» на 150 дней (единый тег `Хранитель`)
+  const beforeDonUntil = mePlus.body.supporter.until;
   const donPayload = {
     notification_type: 'card-incoming',
     operation_id: 'ym-patron-500',
@@ -260,10 +268,14 @@ test('Plus subscription payment, anti-tamper sum, themes, banner upload, moments
     body: new URLSearchParams(donPayload).toString(),
   });
   assert.equal(dRes.status, 200);
+  const dJson = await dRes.json();
+  assert.equal(dJson.days, 150);
   const meBoth = await api('/alapi/auth/me', 'GET', null, tokenFree);
   assert.equal(meBoth.body.supporter.plusActive, true);
   assert.equal(meBoth.body.supporter.patronActive, true);
-  assert.equal(meBoth.body.supporter.tgTag, 'PULSE+ Хранитель');
+  assert.equal(meBoth.body.supporter.tier, 'keeper');
+  assert.ok(meBoth.body.supporter.until >= beforeDonUntil + 149 * 24 * 3600 * 1000);
+  assert.equal(meBoth.body.supporter.tgTag, 'Хранитель');
 
   // 8. Привязка Telegram: внутренние эндпоинты требуют X-Anipulse-Edge-Secret
   assert.equal((await api('/alapi/internal/tg/sync-state')).status, 403);
@@ -277,7 +289,7 @@ test('Plus subscription payment, anti-tamper sum, themes, banner upload, moments
     username: 'anime_fan',
   }, null, { 'x-anipulse-edge-secret': edgeSecret });
   assert.equal(completeRes.status, 200);
-  assert.equal(completeRes.body.tag, 'PULSE+ Хранитель');
+  assert.equal(completeRes.body.tag, 'Хранитель');
 
   // Повторное использование одноразового кода отклоняется
   const replayRes = await api('/alapi/internal/tg/link-complete', 'POST', {
@@ -291,12 +303,24 @@ test('Plus subscription payment, anti-tamper sum, themes, banner upload, moments
   const syncState = await api('/alapi/internal/tg/sync-state', 'GET', null, null, { 'x-anipulse-edge-secret': edgeSecret });
   assert.equal(syncState.status, 200);
   assert.equal(syncState.body.linkedUsers.length, 1);
-  assert.equal(syncState.body.linkedUsers[0].tag, 'PULSE+ Хранитель');
+  assert.equal(syncState.body.linkedUsers[0].tag, 'Хранитель');
 
   const tgCard = await api('/alapi/internal/tg/user-card?telegramId=555777999', 'GET', null, null, { 'x-anipulse-edge-secret': edgeSecret });
   assert.equal(tgCard.status, 200);
   assert.equal(tgCard.body.nick, 'PlusViewer');
   assert.equal(tgCard.body.supporter.plusActive, true);
+
+  // Отзыв статуса админом немедленно снимает статус, рамку, тему, обложку и тег в sync-state
+  const revRes = await api('/alapi/admin/supporter', 'POST', { nick: 'PlusViewer', revoke: true }, tokenAdmin);
+  assert.equal(revRes.status, 200);
+  assert.equal(revRes.body.supporter.active, false);
+  assert.equal(revRes.body.supporter.frame, 'none');
+  assert.equal(revRes.body.supporter.accentTheme, 'default');
+  assert.equal(revRes.body.supporter.banner, 'none');
+  assert.equal(revRes.body.supporter.tgTag, '');
+  const syncRev = await api('/alapi/internal/tg/sync-state', 'GET', null, null, { 'x-anipulse-edge-secret': edgeSecret });
+  assert.equal(syncRev.body.linkedUsers[0].tag, '');
+  assert.deepEqual(syncRev.body.linkedUsers[0].watchingAnimeIds, []);
 
   // Отвязка Telegram очищает привязку
   const unlinkRes = await api('/alapi/auth/tg-unlink', 'POST', {}, tokenFree);

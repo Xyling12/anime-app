@@ -907,7 +907,7 @@ private fun HomeSupportersCard(
                             if (isLegend) {
                                 Icon(
                                     Icons.Filled.Star,
-                                    contentDescription = "Старший Хранитель",
+                                    contentDescription = "Хранитель",
                                     tint = AniPulseTokens.RatingGold,
                                     modifier = Modifier.size(12.dp),
                                 )

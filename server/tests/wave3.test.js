@@ -52,7 +52,7 @@ before(async () => {
     seq: 2,
     users: [
       { id: 1, nick: 'FreeViewer', email: 'free@test.local', pass: hash('Pass-1'), emailVerified: true, avatar: 1 },
-      { id: 2, nick: 'PlusHost', email: 'plus@test.local', pass: hash('Pass-2'), emailVerified: true, avatar: 3, plusUntil: futurePlus, patronPermanent: true },
+      { id: 2, nick: 'PlusHost', email: 'plus@test.local', pass: hash('Pass-2'), emailVerified: true, avatar: 3, plusUntil: futurePlus, paidKeeper: true, plusMonthsStreak: 2 },
     ],
   }));
   fs.writeFileSync(path.join(data, 'auth-secret'), 'b'.repeat(64));

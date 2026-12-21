@@ -360,11 +360,87 @@ test('buildDonateSummary computes aggregate monthly goal progress and legend tie
   assert.equal(summary.monthlyGoalRub, 3000);
   assert.equal(summary.monthlyPercent, 42);
   assert.equal(summary.monthlyLabel, 'декабрь');
-  // Старшие меценаты (legend, >= 1000 ₽) всегда идут первыми, без сумм в рублях у ников
-  assert.equal(summary.supporters[0].nick, 'SeniorPatron');
-  assert.equal(summary.supporters[0].tier, 'legend');
-  assert.equal(summary.supporters[1].nick, 'RegularKeeper');
+  // Без вечного ранга legend: при равном стаже (1 мес.) сверху идёт более свежий Хранитель, без сумм у ников
+  assert.equal(summary.supporters[0].nick, 'RegularKeeper');
+  assert.equal(summary.supporters[0].tier, 'keeper');
+  assert.equal(summary.supporters[1].nick, 'SeniorPatron');
   assert.equal(summary.supporters[1].tier, 'keeper');
   assert.equal('supporterTotalRub' in summary.supporters[0], false);
   assert.equal('amount' in summary.supporters[0], false);
+});
+
+test('unified timed Keeper revokes status, theme, banner, board and TG tag immediately on expiry while keeping streak in grace window', () => {
+  const {
+    DAY_MS,
+    GRACE_MS,
+    applyPatronGrant,
+    applyPlusGrant,
+    supporterPublicInfo,
+    telegramTagForStatus,
+  } = require('../donate');
+
+  const now = Date.UTC(2026, 11, 21, 12, 0, 0);
+  // 1. Оплаченный Хранитель на 500 ₽ получает 150 дней (без patronPermanent)
+  const u = { id: 99, nick: 'TimedKeeper', avatar: 1, supporterFrame: 'none' };
+  const granted = applyPatronGrant(u, { amountRub: 500, nowMs: now });
+  assert.equal(granted.plusBonusDays, 150);
+  assert.equal(granted.patronActive, true);
+  assert.equal(u.patronPermanent, false);
+
+  const activeInfo = supporterPublicInfo(u, now + 1000);
+  assert.equal(activeInfo.active, true);
+  assert.equal(activeInfo.plusActive, true);
+  assert.equal(activeInfo.patronActive, true);
+  assert.equal(activeInfo.tier, 'keeper');
+  assert.equal(activeInfo.patronTier, 'keeper');
+  assert.equal(activeInfo.tgTag, 'Хранитель');
+
+  // Пользователь включает OLED-тему и обложку
+  u.supporterFrame = 'frost';
+  u.accentTheme = 'oled';
+  u.bannerPreset = 'cyber';
+  const styled = supporterPublicInfo(u, now + 1000);
+  assert.equal(styled.frame, 'frost');
+  assert.equal(styled.accentTheme, 'oled');
+  assert.equal(styled.banner, 'cyber');
+
+  // 2. Ровно в момент истечения срока (nowMs === until) снимается ВСЁ сразу — даже если patronPermanent был true в старой записи
+  u.patronPermanent = true;
+  const expiredAt = granted.until;
+  const expiredInfo = supporterPublicInfo(u, expiredAt);
+  assert.equal(expiredInfo.active, false);
+  assert.equal(expiredInfo.plusActive, false);
+  assert.equal(expiredInfo.patronActive, false);
+  assert.equal(expiredInfo.tier, null);
+  assert.equal(expiredInfo.patronTier, null);
+  assert.equal(expiredInfo.until, null);
+  assert.equal(expiredInfo.plusUntil, null);
+  assert.equal(expiredInfo.frame, 'none');
+  assert.equal(expiredInfo.accentTheme, 'default');
+  assert.equal(expiredInfo.banner, 'none');
+  assert.equal(expiredInfo.bannerRev, 0);
+  assert.equal(expiredInfo.tgTag, '');
+  assert.equal(expiredInfo.plusGrace, true); // только для стажа при продлении
+
+  // На доске Главной после истечения срока пользователя нет
+  const boardAfter = buildDonateSummary([u], { history: [] }, { nowMs: expiredAt });
+  assert.equal(boardAfter.supporters.length, 0);
+
+  // 3. Продление внутри 5-дневного GRACE_MS сохраняет стаж, но возвращает доступ только после оплаты
+  const prevStreak = u.plusMonthsStreak;
+  applyPatronGrant(u, { amountRub: 100, nowMs: expiredAt + GRACE_MS - 1000 });
+  assert.equal(u.plusMonthsStreak, prevStreak + 1);
+  assert.equal(supporterPublicInfo(u, expiredAt + GRACE_MS).patronActive, true);
+
+  // 4. Бесплатный 3-дневный авто-триал даёт оформление, но БЕЗ доски и БЕЗ тега в ТГ
+  const trialUser = { id: 100, nick: 'TrialUser', avatar: 2 };
+  applyPlusGrant(trialUser, { days: 3, nowMs: now, isTrial: true });
+  const tInfo = supporterPublicInfo(trialUser, now + 1000);
+  assert.equal(tInfo.active, true);
+  assert.equal(tInfo.plusActive, true);
+  assert.equal(tInfo.patronActive, false);
+  assert.equal(tInfo.tgTag, '');
+  assert.equal(telegramTagForStatus({ plusActive: true, patronActive: false }), '');
+  const boardTrial = buildDonateSummary([trialUser], { history: [] }, { nowMs: now + 1000 });
+  assert.equal(boardTrial.supporters.length, 0);
 });

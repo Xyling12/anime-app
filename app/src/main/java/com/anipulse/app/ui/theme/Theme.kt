@@ -83,7 +83,7 @@ private val LightColors = lightColorScheme(
     outlineVariant = Color(0xFFE2E4EC),
 )
 
-/** Применяет палитру AniPulse Plus поверх базовой тёмной или светлой схемы Obsidian Cinema. */
+/** Применяет палитру «Хранителя» поверх базовой тёмной или светлой схемы Obsidian Cinema. */
 fun applyAccentPalette(base: ColorScheme, darkTheme: Boolean, accentTheme: String): ColorScheme =
     when (accentTheme.lowercase()) {
         "oled" -> if (darkTheme) {

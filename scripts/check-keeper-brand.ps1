@@ -87,7 +87,7 @@ $byRepo = [ordered]@{
 $fileRows = @()
 
 foreach ($t in $targets) {
-  $hits = @(Select-String -Path $t.Path -Pattern $t.Pattern -AllMatches)
+  $hits = @(Select-String -LiteralPath $t.Path -Pattern $t.Pattern -AllMatches)
   if ($hits.Count -gt 0) {
     $matchCount = 0
     foreach ($h in $hits) { $matchCount += $h.Matches.Count }

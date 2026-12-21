@@ -1,8 +1,8 @@
-// Двухконтурная поддержка AniPulse:
-// 1) Подписка AniPulse Plus (PULSE+): 100 ₽/мес, 270 ₽/3 мес, 990 ₽/год — темы, OLED, баннер,
-//    импорт Shikimori, цветокор плеера, закладки моментов, ТГ-пуши по озвучкам и тег в @anipulsetv.
-// 2) Добровольный донат «Хранитель серверов»: свободная сумма, от 500 ₽ суммарно — несгораемый
-//    орден «Хранитель» (от 1 000 ₽ — «Старший Хранитель»), доска меценатов на Главной.
+// Единый срочный статус «Хранитель» за добровольную поддержку серверов AniPulse:
+// 100 ₽ / 30 дн., 270 ₽ / 90 дн., 500 ₽ / 150 дн., 990 ₽ / 365 дн. или своя сумма (от 50 ₽).
+// Все возможности (оформление, OLED, обложка, импорт Shikimori, цветокор, моменты, семейные профили,
+// «Смотреть вместе», пакетная загрузка, аналитика 9:16, подборки, голос ×3, доска на Главной,
+// ТГ-пуши по озвучкам и тег «Хранитель» в @anipulsetv) действуют строго до окончания оплаченного срока.
 // Поддерживает вебхуки ЮMoney (HMAC-SHA256 `sign` и фолбэк SHA-1) с заделом под СБП-провайдеров.
 
 const crypto = require('crypto');
@@ -29,6 +29,7 @@ const MONTHLY_COUNT_THRESHOLD = 5;
 const PLUS_PLANS = Object.freeze({
   plus1m: Object.freeze({ id: 'plus1m', label: '1 месяц', rub: 100, minRub: 95, days: 30, months: 1 }),
   plus3m: Object.freeze({ id: 'plus3m', label: '3 месяца', rub: 270, minRub: 255, days: 90, months: 3 }),
+  plus5m: Object.freeze({ id: 'plus5m', label: '5 месяцев', rub: 500, minRub: 475, days: 150, months: 5 }),
   plus1y: Object.freeze({ id: 'plus1y', label: '1 год', rub: 990, minRub: 950, days: 365, months: 12 }),
 });
 
@@ -73,30 +74,32 @@ function effectivePatronTotalRub(user) {
   return Math.max(Number(user.patronTotalRub) || 0, Number(user.supporterTotalRub) || 0);
 }
 
+function isPaidKeeper(user, nowMs = Date.now()) {
+  if (!user || user.patronRevoked) return false;
+  const until = effectivePlusUntil(user);
+  if (until <= nowMs) return false;
+  if (user.lastGrantIsTrial) return false;
+  return Boolean(
+    user.paidKeeper
+    || Number(user.plusMonthsStreak) > 0
+    || Number(user.supporterTotalRub) > 0
+    || Number(user.patronTotalRub) > 0
+    || Number(user.supporterUntil) > nowMs,
+  );
+}
+
 function isPatronActive(user, nowMs = Date.now()) {
-  if (!user) return false;
-  if (user.patronRevoked) return false;
-  if (user.patronPermanent) return true;
-  if (user.supporterTier === 'legend' || user.patronTier === 'legend') return true;
-  if (effectivePatronTotalRub(user) >= PATRON_PERMANENT_RUB) return true;
-  // Обратная совместимость: действующие «Хранители» с активным supporterUntil до миграции
-  // остаются меценатами, если статус не был явно отозван.
-  const legacyUntil = Number(user.supporterUntil) || 0;
-  return legacyUntil > nowMs;
+  // Единый срочный статус «Хранитель»: вечного статуса больше нет,
+  // после истечения срока (until <= nowMs) всё снимается автоматически.
+  return isPaidKeeper(user, nowMs);
 }
 
-function patronTierForUser(user, patronActive) {
-  if (!patronActive || !user) return null;
-  if (user.patronTier === 'legend' || user.supporterTier === 'legend') return 'legend';
-  return effectivePatronTotalRub(user) >= LEGEND_TIER_RUB ? 'legend' : 'keeper';
+function patronTierForUser(_user, patronActive) {
+  return patronActive ? 'keeper' : null;
 }
 
-function supporterTierForUser(user, active, nowMs = Date.now()) {
-  if (!active || !user) return null;
-  const patronActive = isPatronActive(user, nowMs);
-  if (patronActive) return patronTierForUser(user, true);
-  if (effectivePlusUntil(user) > nowMs) return 'plus';
-  return 'keeper';
+function supporterTierForUser(_user, active) {
+  return active ? 'keeper' : null;
 }
 
 function plusMonthsCount(user, nowMs = Date.now()) {
@@ -113,11 +116,8 @@ function plusMonthsCount(user, nowMs = Date.now()) {
   return 1;
 }
 
-function telegramTagForStatus({ plusActive, patronActive }) {
-  if (plusActive && patronActive) return 'PULSE+ Хранитель'; // ровно 16 символов (лимит Telegram)
-  if (plusActive) return 'PULSE+';
-  if (patronActive) return 'Хранитель';
-  return '';
+function telegramTagForStatus({ patronActive }) {
+  return patronActive ? 'Хранитель' : '';
 }
 
 function moscowMonthBounds(nowMs = Date.now()) {
@@ -142,8 +142,8 @@ function parseDonateLabel(label) {
 
 /**
  * Разбирает назначение платежа из метки `ap_<userId>[_<suffix>]`:
- * - `plus1m` / `plus3m` / `plus1y` -> подписка AniPulse Plus
- * - `don` -> добровольный донат «Хранитель серверов»
+ * - `plus1m` / `plus3m` / `plus5m` / `plus1y` -> фиксированный срок статуса «Хранитель»
+ * - `don` / `patron` -> произвольная сумма (дни начисляются пропорционально)
  * - прочее (`ap_42`, `ap_42_web`) -> обратная совместимость (legacy)
  */
 function parseDonateLabelMeta(label) {
@@ -266,8 +266,9 @@ function verifyYooMoneyNotification(params, secret) {
 }
 
 /**
- * Начисляет подписку AniPulse Plus на `days` дней, сохраняя стаж при продлении
- * в активном периоде или в течение 5-дневного льготного окна.
+ * Начисляет срочный статус «Хранитель» на `days` дней.
+ * Льготное окно GRACE_MS (5 дней) сохраняет ТОЛЬКО счётчик стажа при продлении,
+ * не продлевая сам статус, оформление, доску или тег в Telegram.
  */
 function applyPlusGrant(user, { days, monthsAdd = 0, nowMs = Date.now(), isTrial = false }) {
   const safeDays = Math.max(0, Math.min(3650, Math.round(Number(days) || 0)));
@@ -285,8 +286,15 @@ function applyPlusGrant(user, { days, monthsAdd = 0, nowMs = Date.now(), isTrial
   if (!isTrial) {
     const addM = monthsAdd > 0 ? monthsAdd : Math.max(1, Math.round(safeDays / 30));
     user.plusMonthsStreak = keepStreak ? ((Number(user.plusMonthsStreak) || 0) + addM) : addM;
+    user.patronRevoked = false;
+    user.patronPermanent = false;
+    user.lastGrantIsTrial = false;
+    user.paidKeeper = true;
+    user.patronTier = 'keeper';
+    user.supporterTier = 'keeper';
   } else {
     user.plusTrialUsed = true;
+    user.lastGrantIsTrial = true;
   }
   // Сбрасываем маркер уведомления об истечении, т.к. срок продлён.
   if (Number(user.plusExpiryNotifiedUntil) < nextUntil) {
@@ -299,87 +307,83 @@ function applyPlusGrant(user, { days, monthsAdd = 0, nowMs = Date.now(), isTrial
 }
 
 /**
- * Начисляет меценатский вклад «Хранитель серверов».
- * От 500 ₽ суммарно присваивает несгораемый орден «Хранитель» (от 1 000 ₽ — «Старший Хранитель»).
- * При разовом донате от 500 ₽ бонусом продлевает AniPulse Plus на 30 дней.
+ * Начисляет единый срочный статус «Хранитель» за добровольную поддержку.
+ * Вечного статуса нет — после истечения `days` статус, оформление, доска и тег снимаются.
  */
-function applyPatronGrant(user, { amountRub = 0, days = 0, nowMs = Date.now(), permanent = false }) {
+function applyPatronGrant(user, { amountRub = 0, days = 0, monthsAdd = 0, nowMs = Date.now() }) {
   const safeAmount = Math.max(0, Number(amountRub) || 0);
   const nextTotal = Math.round((effectivePatronTotalRub(user) + safeAmount) * 100) / 100;
-  user.patronRevoked = false;
+  const grantDays = days > 0 ? Math.min(3650, Math.round(days)) : supporterDaysForAmount(safeAmount);
+  if (grantDays <= 0) {
+    return {
+      patronActive: isPatronActive(user, nowMs),
+      patronTier: patronTierForUser(user, isPatronActive(user, nowMs)),
+      totalRub: effectivePatronTotalRub(user),
+      plusBonusDays: 0,
+      until: effectivePlusUntil(user),
+    };
+  }
   if (safeAmount > 0) {
     user.patronTotalRub = nextTotal;
     user.supporterTotalRub = nextTotal;
   }
-  if (!user.supporterSince) user.supporterSince = nowMs;
-  if (permanent || nextTotal >= PATRON_PERMANENT_RUB) {
-    user.patronPermanent = true;
-    user.patronTier = nextTotal >= LEGEND_TIER_RUB ? 'legend' : (user.patronTier || 'keeper');
-  }
-  if (!user.supporterFrame || user.supporterFrame === 'none') {
-    user.supporterFrame = DEFAULT_FRAME;
-  }
-  let plusBonusDays = 0;
-  if (days > 0) {
-    const res = applyPlusGrant(user, { days, nowMs });
-    plusBonusDays = res.days;
-  } else if (safeAmount >= PATRON_BONUS_PLUS_RUB) {
-    const res = applyPlusGrant(user, { days: PATRON_BONUS_PLUS_DAYS, monthsAdd: 1, nowMs });
-    plusBonusDays = res.days;
-  }
+  const res = applyPlusGrant(user, { days: grantDays, monthsAdd, nowMs, isTrial: false });
+  const patronNow = isPatronActive(user, nowMs);
   return {
-    patronActive: isPatronActive(user, nowMs),
-    patronTier: patronTierForUser(user, isPatronActive(user, nowMs)),
+    patronActive: patronNow,
+    patronTier: patronTierForUser(user, patronNow),
     totalRub: nextTotal,
-    plusBonusDays,
-    until: effectivePlusUntil(user),
+    plusBonusDays: res.days,
+    until: res.until,
   };
 }
 
 /**
  * Единая точка обработки подтверждённого платежа (ЮMoney или будущий СБП-провайдер).
+ * Любая поддержка >= 50 ₽ начисляет единый срочный статус «Хранитель».
  */
 function applyVerifiedPayment(user, { kind = 'legacy', planId = null, amountRub = 0, nowMs = Date.now() }) {
   const safeRub = Math.max(0, Number(amountRub) || 0);
+  const wasPatron = isPatronActive(user, nowMs);
   if (kind === 'plus') {
     const plan = normalizePlusPlan(planId);
     if (plan && safeRub >= plan.minRub) {
-      const res = applyPlusGrant(user, { days: plan.days, monthsAdd: plan.months, nowMs });
-      return { applied: true, kind: 'plus', planId: plan.id, days: res.days, until: res.until, patronUnlocked: false };
+      const res = applyPatronGrant(user, { amountRub: safeRub, days: plan.days, monthsAdd: plan.months, nowMs });
+      return {
+        applied: true,
+        kind: 'keeper',
+        planId: plan.id,
+        days: res.plusBonusDays,
+        until: res.until,
+        patronUnlocked: !wasPatron && res.patronActive,
+        patronTier: res.patronTier,
+      };
     }
     // Защита от занижения суммы в форме ЮMoney: начисляем пропорционально фактической сумме.
     const fallbackDays = supporterDaysForAmount(safeRub);
     if (fallbackDays > 0) {
-      const res = applyPlusGrant(user, { days: fallbackDays, nowMs });
-      return { applied: true, kind: 'plus', planId: null, days: res.days, until: res.until, patronUnlocked: false };
+      const res = applyPatronGrant(user, { amountRub: safeRub, days: fallbackDays, nowMs });
+      return {
+        applied: true,
+        kind: 'keeper',
+        planId: null,
+        days: res.plusBonusDays,
+        until: res.until,
+        patronUnlocked: !wasPatron && res.patronActive,
+        patronTier: res.patronTier,
+      };
     }
-    return { applied: false, kind: 'plus', planId: null, days: 0, until: effectivePlusUntil(user), patronUnlocked: false };
+    return { applied: false, kind: 'keeper', planId: null, days: 0, until: effectivePlusUntil(user), patronUnlocked: false, patronTier: null };
   }
 
-  if (kind === 'patron') {
-    const wasPatron = isPatronActive(user, nowMs);
-    const res = applyPatronGrant(user, { amountRub: safeRub, nowMs });
-    return {
-      applied: safeRub >= MIN_SUPPORTER_RUB || res.patronActive,
-      kind: 'patron',
-      planId: null,
-      days: res.plusBonusDays,
-      until: res.until,
-      patronUnlocked: !wasPatron && res.patronActive,
-      patronTier: res.patronTier,
-    };
-  }
-
-  // Legacy-метка (`ap_<uid>`, `ap_<uid>_web` от старых версий приложения):
   const days = supporterDaysForAmount(safeRub);
   if (days <= 0) {
-    return { applied: false, kind: 'legacy', planId: null, days: 0, until: effectivePlusUntil(user), patronUnlocked: false };
+    return { applied: false, kind: 'keeper', planId: null, days: 0, until: effectivePlusUntil(user), patronUnlocked: false, patronTier: null };
   }
-  const wasPatron = isPatronActive(user, nowMs);
   const res = applyPatronGrant(user, { amountRub: safeRub, days, nowMs });
   return {
     applied: true,
-    kind: 'legacy',
+    kind: 'keeper',
     planId: null,
     days: res.plusBonusDays,
     until: res.until,
@@ -389,60 +393,54 @@ function applyVerifiedPayment(user, { kind = 'legacy', planId = null, amountRub 
 }
 
 /**
- * Обратно совместимая обёртка для ручного продления статуса «Хранитель» / `Plus`.
+ * Обратно совместимая обёртка для ручного продления срочного статуса «Хранитель».
  */
-function applySupporterGrant(user, { days, amountRub = 0, nowMs = Date.now(), kind = 'both' }) {
+function applySupporterGrant(user, { days, amountRub = 0, nowMs = Date.now() }) {
   const safeDays = Math.max(0, Math.min(3650, Math.round(Number(days) || 0)));
-  if (kind === 'plus') {
-    return applyPlusGrant(user, { days: safeDays, nowMs });
-  }
-  if (kind === 'patron') {
-    const res = applyPatronGrant(user, { amountRub, days: 0, nowMs, permanent: true });
-    return { extended: true, until: res.until, days: res.plusBonusDays };
-  }
-  if (!safeDays && amountRub <= 0) return { extended: false, until: effectivePlusUntil(user) };
-  const res = applyPatronGrant(user, { amountRub, days: safeDays, nowMs, permanent: amountRub >= PATRON_PERMANENT_RUB });
-  return { extended: safeDays > 0 || res.patronActive, until: res.until, days: safeDays || res.plusBonusDays };
+  const grantDays = safeDays > 0 ? safeDays : supporterDaysForAmount(amountRub);
+  if (!grantDays) return { extended: false, until: effectivePlusUntil(user), days: 0 };
+  const res = applyPatronGrant(user, { amountRub, days: grantDays, nowMs });
+  return { extended: res.plusBonusDays > 0, until: res.until, days: res.plusBonusDays };
 }
 
 /**
- * Публичный срез статуса поддержки и подписки для `/alapi/auth/me` и `/alapi/profile/supporter`.
+ * Публичный срез единого срочного статуса «Хранитель» для `/alapi/auth/me` и `/alapi/profile/supporter`.
+ * Имена полей сохранены для обратной совместимости со старыми клиентами 1.2.1–1.2.6.
  */
 function supporterPublicInfo(user, nowMs = Date.now()) {
   const plusUntilRaw = effectivePlusUntil(user);
-  const plusActive = plusUntilRaw > nowMs;
-  const plusGrace = !plusActive && plusUntilRaw > 0 && (nowMs - plusUntilRaw) <= GRACE_MS;
+  const notRevoked = !(user && user.patronRevoked);
+  const plusActive = Boolean(user && notRevoked && plusUntilRaw > nowMs);
+  const plusGrace = !plusActive && notRevoked && plusUntilRaw > 0 && (nowMs - plusUntilRaw) <= GRACE_MS;
   const patronActive = isPatronActive(user, nowMs);
   const patronTier = patronTierForUser(user, patronActive);
-  const active = plusActive || patronActive;
+  const active = plusActive;
   const frame = active
     ? (normalizeSupporterFrame(user && user.supporterFrame) || DEFAULT_FRAME)
     : 'none';
-  const tier = supporterTierForUser(user, active, nowMs);
-  const accentTheme = plusActive
+  const tier = supporterTierForUser(user, active);
+  const accentTheme = active
     ? (normalizeAccentTheme(user && user.accentTheme) || 'default')
     : 'default';
   const rawBanner = normalizeBannerPreset(user && user.bannerPreset) || 'none';
-  const banner = plusActive
+  const banner = active
     ? (rawBanner === 'custom' && !(user && user.customBanner) ? 'none' : rawBanner)
     : 'none';
-  const bannerRev = plusActive && banner === 'custom' && user && user.customBanner
+  const bannerRev = active && banner === 'custom' && user && user.customBanner
     ? (Number(user.bannerRev) || 0)
     : 0;
   const tgLinked = Boolean(user && Number(user.telegramId) > 0);
   const tgTag = telegramTagForStatus({ plusActive, patronActive });
 
   return {
-    // Поля обратной совместимости для клиентов 1.2.1–1.2.6:
     active,
     frame,
     tier,
-    until: plusActive ? plusUntilRaw : null,
+    until: active ? plusUntilRaw : null,
     since: (user && (user.plusSince || user.supporterSince)) ? Number(user.plusSince || user.supporterSince) : null,
     hideName: !!(user && user.supporterHideName),
-    // Двухконтурные поля AniPulse Plus + Хранитель:
     plusActive,
-    plusUntil: plusActive ? plusUntilRaw : null,
+    plusUntil: active ? plusUntilRaw : null,
     plusMonths: plusMonthsCount(user, nowMs),
     plusGrace,
     plusTrialUsed: !!(user && user.plusTrialUsed),
@@ -511,7 +509,7 @@ function resolveStretchGoals(collectedRub, baseGoalRub = DEFAULT_MONTHLY_GOAL_RU
 /**
  * Собирает публичную сводку для `/alapi/donate/config`:
  * ступенчатый прогресс серверов/развития за текущий месяц (без раскрытия личных сумм),
- * тарифы AniPulse Plus, число поддержавших за 30 дней и доска «Хранителей серверов».
+ * варианты сроков статуса «Хранитель», число поддержавших за 30 дней и доска «Хранителей AniPulse».
  */
 function buildDonateSummary(
   users,
@@ -544,13 +542,10 @@ function buildDonateSummary(
     if (!u || !u.id) continue;
     if (isBanned && isBanned(u)) continue;
     const info = supporterPublicInfo(u, nowMs);
-    if (!info.active) continue;
-    // Бесплатный 3-дневный авто-триал даёт все функции Plus, но не выводит на доску платных меценатов Главной.
-    const isPaidSupporter = info.patronActive || (Number(u.plusMonthsStreak) > 0) || (Number(u.supporterUntil) > nowMs);
-    if (!isPaidSupporter) continue;
+    // Бесплатный 3-дневный авто-триал даёт оформление, но не выводит на доску Хранителей Главной.
+    if (!info.patronActive) continue;
     monthlyUnique.add(`u:${u.id}`);
     if (info.hideName) continue;
-    // На доске почёта на Главной показываем Хранителей и активных подписчиков Plus (Старшие Хранители сверху).
     const av = avatarOf ? avatarOf(u) : (Number(u.avatar) || 0);
     supporters.push({
       userId: u.id,
@@ -567,9 +562,8 @@ function buildDonateSummary(
     });
   }
   supporters.sort((a, b) => {
-    const rankOf = (s) => (s.patronTier === 'legend' ? 3 : s.patronActive ? 2 : s.plusActive ? 1 : 0);
-    const diff = rankOf(b) - rankOf(a);
-    if (diff !== 0) return diff;
+    const monthsDiff = (b.plusMonths || 0) - (a.plusMonths || 0);
+    if (monthsDiff !== 0) return monthsDiff;
     return (b.since || 0) - (a.since || 0);
   });
 
@@ -659,6 +653,7 @@ module.exports = {
   parseDonateLabelMeta,
   supporterDaysForAmount,
   telegramTagForStatus,
+  isPaidKeeper,
   computeYooMoneySign,
   verifyYooMoneyNotification,
   applyPlusGrant,

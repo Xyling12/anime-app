@@ -180,6 +180,13 @@ if ($RunSecurity) {
   if ($LASTEXITCODE -ne 0) {
     Write-Fail "Охранная проверка безопасности (security-check.ps1 -Strict) обнаружила ошибки"
   }
+  $keeperScript = Join-Path $PSScriptRoot "check-keeper-brand.ps1"
+  if (Test-Path $keeperScript) {
+    & powershell -ExecutionPolicy Bypass -File $keeperScript -Strict -RootDir $RootDir
+    if ($LASTEXITCODE -ne 0) {
+      Write-Fail "Проверка бренда единого «Хранителя» (check-keeper-brand.ps1 -Strict) обнаружила остаточные вхождения"
+    }
+  }
 }
 
 if ($RunTests) {

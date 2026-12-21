@@ -58,7 +58,7 @@ class RootMenuViewModel @Inject constructor(
         refreshAuth()
     }
 
-    /** Обновляет шапку/поддержку при входе, выходе или смене статуса Хранителя / AniPulse Plus. */
+    /** Обновляет шапку/поддержку при входе, выходе или смене статуса «Хранитель». */
     fun refreshAuth() {
         val token = settings.authToken
         if (token == null) {

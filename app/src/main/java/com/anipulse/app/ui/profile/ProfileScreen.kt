@@ -744,7 +744,7 @@ private fun ProfileRedesign(
             )
         }
 
-        // Компактный вход в отдельное меню «Кабинет AniPulse Plus»
+        // Компактный вход в отдельное меню «Кабинет Хранителя»
         PlusHubLauncherCard(
             supporter = state.supporter,
             onOpenTab = { tab -> onOpenPlusHub(tab, false) },
@@ -1315,10 +1315,9 @@ private fun PlusHubLauncherCard(
 ) {
     val isPlus = supporter?.plusActive == true
     val isPatron = supporter?.patronActive == true
-    val title = if (com.anipulse.app.BuildConfig.ENABLE_OTA) "Кабинет AniPulse Plus" else "Кабинет сообщества"
+    val title = if (com.anipulse.app.BuildConfig.ENABLE_OTA) "Кабинет Хранителя" else "Кабинет сообщества"
     val subtitle = when {
-        isPlus -> "Активен · все разделы открыты"
-        isPatron -> "Хранитель серверов"
+        isPlus || isPatron -> "Активен · все разделы открыты"
         com.anipulse.app.BuildConfig.ENABLE_OTA -> "Отдельное меню: оформление, Telegram, аналитика, списки и голосование"
         else -> "Оформление, Telegram, семейные профили, аналитика и голосование"
     }

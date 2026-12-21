@@ -152,7 +152,7 @@ class PlayerViewModel @Inject constructor(
         val st = _state.value
         if (st.supporter?.plusActive != true) {
             val hint = if (com.anipulse.app.BuildConfig.ENABLE_OTA) {
-                "Закладки моментов доступны в AniPulse Plus"
+                "Закладки моментов доступны со статусом «Хранитель»"
             } else {
                 "Закладки моментов доступны аккаунтам с расширенным статусом"
             }

@@ -1849,7 +1849,7 @@ async function handleBugReport(req, res) {
   if (!to && !saved) return jsonRes(res, 503, { error: 'Отправка отчётов временно недоступна' });
   if (to) {
     const lines = [
-      user ? `Аккаунт ID: ${user.id}${isPlusReporter ? ' [PULSE+]' : ''}` : 'Аккаунт: гость',
+      user ? `Аккаунт ID: ${user.id}${isPlusReporter ? ' [Хранитель]' : ''}` : 'Аккаунт: гость',
       record.appVersion ? 'Версия: ' + record.appVersion : null,
       contact ? 'Контакт для ответа: ' + contact : null,
       device ? 'Устройство: ' + device : null,
@@ -1857,11 +1857,11 @@ async function handleBugReport(req, res) {
       '',
       text,
     ].filter(Boolean);
-    const prefix = isPlusReporter ? '[PULSE+] ' : '';
+    const prefix = isPlusReporter ? '[Хранитель] ' : '';
     sendMail(to, prefix + (record.kind === 'crash' ? 'Краш-репорт AniPulse' : 'Баг-репорт AniPulse'), lines.join('\n'));
   }
   if (isPlusReporter && record.kind !== 'crash') {
-    notifyAdminTelegram(`[PULSE+] Репорт от ${user.nick || `id ${user.id}`}:\n${text.slice(0, 600)}`);
+    notifyAdminTelegram(`[Хранитель] Репорт от ${user.nick || `id ${user.id}`}:\n${text.slice(0, 600)}`);
   }
   return jsonRes(res, 200, { ok: true, id: record.id });
 }
@@ -3544,7 +3544,7 @@ async function handleProfileSupporter(req, res) {
     const current = supporterPublicInfo(u);
     if (b && b.frame !== undefined) {
       if (!current.active) {
-        return { status: 403, body: { error: 'Рамка аватара доступна с AniPulse Plus или статусом «Хранитель»' } };
+        return { status: 403, body: { error: 'Рамка аватара доступна со статусом «Хранитель»' } };
       }
       const frame = normalizeSupporterFrame(b.frame);
       if (!frame) return { status: 400, body: { error: 'Неизвестная рамка' } };
@@ -3554,7 +3554,7 @@ async function handleProfileSupporter(req, res) {
       const accent = normalizeAccentTheme(b.accentTheme);
       if (!accent) return { status: 400, body: { error: 'Неизвестная цветовая тема' } };
       if (accent !== 'default' && !current.plusActive) {
-        return { status: 403, body: { error: 'Цветовые палитры и OLED Black доступны в AniPulse Plus' } };
+        return { status: 403, body: { error: 'Цветовые палитры и OLED Black доступны со статусом «Хранитель»' } };
       }
       u.accentTheme = accent;
     }
@@ -3562,7 +3562,7 @@ async function handleProfileSupporter(req, res) {
       const preset = normalizeBannerPreset(b.bannerPreset);
       if (!preset) return { status: 400, body: { error: 'Неизвестная обложка профиля' } };
       if (preset !== 'none' && !current.plusActive) {
-        return { status: 403, body: { error: 'Обложка профиля доступна в AniPulse Plus' } };
+        return { status: 403, body: { error: 'Обложка профиля доступна со статусом «Хранитель»' } };
       }
       if (preset === 'custom' && !u.customBanner) {
         return { status: 400, body: { error: 'Сначала загрузите свою обложку профиля' } };
@@ -3644,8 +3644,8 @@ async function handleDonatePay(req, res) {
   const sumLabel = escapeHtml(params.get('sum') || '250');
   const recipientLine = targetUser && targetUser.nick
     ? knownPlan
-      ? `<p style="font-size:13px;color:#d6d2e4;margin:0 0 14px">Подписка <strong>AniPulse Plus (${escapeHtml(knownPlan.label)})</strong> будет активирована на аккаунте <strong>${escapeHtml(targetUser.nick)}</strong>.</p>`
-      : `<p style="font-size:13px;color:#d6d2e4;margin:0 0 14px">Благодарность «Хранитель серверов» будет зачислена аккаунту <strong>${escapeHtml(targetUser.nick)}</strong>.</p>`
+      ? `<p style="font-size:13px;color:#d6d2e4;margin:0 0 14px">Статус <strong>«Хранитель» (${escapeHtml(knownPlan.label)})</strong> будет активирован на аккаунте <strong>${escapeHtml(targetUser.nick)}</strong>.</p>`
+      : `<p style="font-size:13px;color:#d6d2e4;margin:0 0 14px">Статус <strong>«Хранитель»</strong> будет зачислен аккаунту <strong>${escapeHtml(targetUser.nick)}</strong>.</p>`
     : '';
 
   const html = `<!doctype html>
@@ -3741,7 +3741,7 @@ async function maybeGrantStreakTrial(userId, nowMs = Date.now()) {
     addNotification(u.id, {
       type: 'system',
       from: 'AniPulse',
-      text: '7 дней просмотра подряд! Дарим 3 дня AniPulse Plus — попробуйте OLED-тему, баннер профиля, импорт с Shikimori и уведомления в Telegram.',
+      text: '7 дней просмотра подряд! Дарим 3 дня статуса «Хранитель» — попробуйте OLED-тему, баннер профиля, импорт с Shikimori и уведомления в Telegram.',
     });
     grantedUser = { ...u };
   });
@@ -3749,7 +3749,7 @@ async function maybeGrantStreakTrial(userId, nowMs = Date.now()) {
     syncUserTelegramTag(grantedUser);
     notifyUserTelegramDm(
       grantedUser,
-      '7 дней подряд с AniPulse! Подарили 3 дня AniPulse Plus: в профиле открылись OLED-тема, цветовые палитры, баннер профиля и уведомления о сериях.',
+      '7 дней подряд с AniPulse! Подарили 3 дня статуса «Хранитель»: в профиле открылись OLED-тема, цветовые палитры, баннер профиля и уведомления о сериях.',
     );
     return true;
   }
@@ -3886,11 +3886,9 @@ async function handleYooMoneyWebhook(req, res) {
           saveUsers(db);
           rememberAchievement(u.id, 'patron');
           clearLeaderboardCache();
-          const msgText = verified.kind === 'plus'
-            ? `Подписка AniPulse Plus активирована на ${paymentResult.days} дн. Настройте тему, баннер и Telegram в профиле.`
-            : paymentResult.patronUnlocked
-              ? `Спасибо за поддержку серверов! Присвоен несгораемый статус «Хранитель»${paymentResult.days > 0 ? ` и бонус ${paymentResult.days} дн. AniPulse Plus` : ''}.`
-              : `Спасибо за поддержку AniPulse!${paymentResult.days > 0 ? ` Статус продлён на ${paymentResult.days} дн.` : ''}`;
+          const msgText = paymentResult.patronUnlocked
+            ? `Спасибо за поддержку серверов! Статус «Хранитель» активирован на ${paymentResult.days} дн. Настройте тему, баннер и Telegram в кабинете.`
+            : `Спасибо за поддержку AniPulse! Статус «Хранитель» продлён на ${paymentResult.days} дн.`;
           addNotification(u.id, {
             type: 'system',
             from: 'AniPulse',
@@ -3907,9 +3905,7 @@ async function handleYooMoneyWebhook(req, res) {
 
   if (updatedUserSnapshot) {
     syncUserTelegramTag(updatedUserSnapshot);
-    const dmText = verified.kind === 'plus'
-      ? `AniPulse Plus активирован на ${grantedDays} дн. Тег в @anipulsetv обновлён.`
-      : `Спасибо за поддержку серверов AniPulse! Тег в @anipulsetv обновлён.`;
+    const dmText = `Спасибо за поддержку серверов! Статус «Хранитель» активен (+${grantedDays} дн.). Тег в @anipulsetv обновлён.`;
     notifyUserTelegramDm(updatedUserSnapshot, dmText);
   }
 
@@ -3919,7 +3915,7 @@ async function handleYooMoneyWebhook(req, res) {
     amount: creditedAmount,
     userId: grantedUserId,
     days: grantedUserId ? grantedDays : 0,
-    kind: verified.kind || 'legacy',
+    kind: (paymentResult && paymentResult.kind) || 'keeper',
     planId: verified.planId || null,
     provider: 'yoomoney',
     source: 'yoomoney',
@@ -3931,9 +3927,9 @@ async function handleYooMoneyWebhook(req, res) {
   console.log('[yoomoney-webhook] processed:', { op: record.operationId, amount: creditedAmount, label: params.label || '', kind: record.kind, grantedUserId, days: record.days });
 
   const netPart = verified.amount && verified.amount !== creditedAmount ? ` (на счёт ${verified.amount} ₽)` : '';
-  const kindTitle = verified.kind === 'plus' ? 'Подписка AniPulse Plus' : 'Донат «Хранитель»';
+  const kindTitle = 'Поддержка «Хранитель»';
   const accountLine = grantedUserId
-    ? `Аккаунт: ${grantedNick || `id ${grantedUserId}`} (ap_${grantedUserId})\n${verified.kind === 'plus' ? `PULSE+: +${record.days} дн.` : `Хранитель${record.days > 0 ? ` (+${record.days} дн. PULSE+)` : ''}`}`
+    ? `Аккаунт: ${grantedNick || `id ${grantedUserId}`} (ap_${grantedUserId})\nХранитель: +${record.days} дн.`
     : `Аккаунт: без привязки (гость${params.label ? `, метка: ${params.label}` : ''})`;
   const alertText = [
     `${kindTitle}: +${creditedAmount} ₽${netPart}`,
@@ -4310,6 +4306,8 @@ async function handleAdmin(req, res) {
         u.plusUntil = 0;
         u.supporterUntil = 0;
         u.patronPermanent = false;
+        u.paidKeeper = false;
+        u.lastGrantIsTrial = false;
         u.patronRevoked = true;
         u.patronTier = null;
         u.supporterTier = null;
@@ -4322,33 +4320,28 @@ async function handleAdmin(req, res) {
         updatedSnap = { ...u };
         return { status: 200, body: { ok: true, supporter: supporterPublicInfo(u) } };
       }
-      const kind = ['plus', 'patron', 'both'].includes(String(b && b.kind || 'both')) ? String(b && b.kind || 'both') : 'both';
       const days = Number(b && b.days);
-      if (kind !== 'patron' && (!Number.isFinite(days) || days < 1 || days > 3650)) {
+      if (!Number.isFinite(days) || days < 1 || days > 3650) {
         return { status: 400, body: { error: 'Укажите срок от 1 до 3650 дней' } };
       }
-      const safeDays = Number.isFinite(days) && days > 0 ? Math.min(3650, Math.round(days)) : 0;
+      const safeDays = Math.min(3650, Math.round(days));
       const amountRub = Math.max(0, Number(b && b.amountRub) || 0);
-      applySupporterGrant(u, { days: safeDays, amountRub, kind });
+      applySupporterGrant(u, { days: safeDays, amountRub });
       saveUsers(db);
       if (amountRub > 0) {
         const donationsDb = loadJson(DONATIONS_FILE, { operations: {}, history: [] });
         if (!donationsDb.operations || typeof donationsDb.operations !== 'object') donationsDb.operations = {};
         if (!Array.isArray(donationsDb.history)) donationsDb.history = [];
         const opId = `manual_${u.id}_${Date.now()}`;
-        donationsDb.operations[opId] = { at: Date.now(), userId: u.id, amount: amountRub, days: safeDays, kind };
-        donationsDb.history.push({ operationId: opId, userId: u.id, amount: amountRub, at: Date.now(), days: safeDays, kind, provider: 'manual' });
+        donationsDb.operations[opId] = { at: Date.now(), userId: u.id, amount: amountRub, days: safeDays, kind: 'keeper' };
+        donationsDb.history.push({ operationId: opId, userId: u.id, amount: amountRub, at: Date.now(), days: safeDays, kind: 'keeper', provider: 'manual' });
         saveJson(DONATIONS_FILE, donationsDb);
       }
       rememberAchievement(u.id, 'patron');
       clearLeaderboardCache();
-      const noteText = kind === 'plus'
-        ? `Подписка AniPulse Plus активирована (${safeDays} дн.).`
-        : kind === 'patron'
-          ? 'Спасибо за поддержку серверов! Вам присвоен статус «Хранитель».'
-          : `Спасибо за поддержку AniPulse! Статус активен (${safeDays} дн.).`;
+      const noteText = `Спасибо за поддержку AniPulse! Статус «Хранитель» активен (${safeDays} дн.).`;
       addNotification(u.id, { type: 'system', from: 'AniPulse', text: noteText });
-      appendAdminAudit(user.id, 'supporter-grant', String(u.id), { days: safeDays, amountRub, kind });
+      appendAdminAudit(user.id, 'supporter-grant', String(u.id), { days: safeDays, amountRub, kind: 'keeper' });
       updatedSnap = { ...u };
       return { status: 200, body: { ok: true, supporter: supporterPublicInfo(u) } };
     });
@@ -4877,7 +4870,7 @@ async function handleBannerUpload(req, res) {
   if (user.emailVerified === false) return jsonRes(res, 403, { error: 'Подтвердите почту: Профиль → код из письма' });
   if (isBanned(user)) return jsonRes(res, 403, { error: banMessage(user) });
   if (!supporterPublicInfo(user).plusActive) {
-    return jsonRes(res, 403, { error: 'Своя обложка профиля доступна в AniPulse Plus' });
+    return jsonRes(res, 403, { error: 'Своя обложка профиля доступна со статусом «Хранитель»' });
   }
   if (tooMany(userActionHits, 'banner:' + user.id, 5, 60 * 1000)) return jsonRes(res, 429, { error: 'Не так быстро' });
   const b = await readBody(req, BANNER_MAX_B64 + 4096);
@@ -4936,7 +4929,7 @@ async function handleImportShikimori(req, res) {
   if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
   if (isBanned(user)) return jsonRes(res, 403, { error: banMessage(user) });
   if (!supporterPublicInfo(user).plusActive) {
-    return jsonRes(res, 403, { error: 'Импорт списка с Shikimori доступен в AniPulse Plus' });
+    return jsonRes(res, 403, { error: 'Импорт списка с Shikimori доступен со статусом «Хранитель»' });
   }
   if (tooMany(userActionHits, 'imp-shiki:' + user.id, 3, 10 * 60 * 1000)) {
     return jsonRes(res, 429, { error: 'Подождите несколько минут перед повторным импортом' });
@@ -5089,7 +5082,7 @@ async function handleMoments(req, res) {
 
   if (req.method === 'POST') {
     if (!supporterPublicInfo(fullUser).plusActive) {
-      return jsonRes(res, 403, { error: 'Закладки любимых моментов доступны в AniPulse Plus' });
+      return jsonRes(res, 403, { error: 'Закладки любимых моментов доступны со статусом «Хранитель»' });
     }
     if (tooMany(userActionHits, 'moments:' + user.id, 30, 60 * 1000)) {
       return jsonRes(res, 429, { error: 'Не так быстро' });
@@ -5418,7 +5411,7 @@ async function handleInternalTg(req, res) {
         }
       }
       const expiryReminderDue = !banned
-        && info.plusActive
+        && info.patronActive
         && info.plusUntil
         && (info.plusUntil - nowMs) <= EXPIRY_REMINDER_MS
         && (info.plusUntil - nowMs) > 0
@@ -5452,7 +5445,7 @@ async function handleInternalTg(req, res) {
       const u = byId.get(Number(h.userId));
       if (!u || isBanned(u) || u.supporterHideName) continue;
       const info = supporterPublicInfo(u, nowMs);
-      if (!info.active) continue;
+      if (!info.patronActive) continue;
       seenNew.add(h.userId);
       weeklyNewMembers.push({
         nick: u.nick,
@@ -5999,7 +5992,7 @@ async function handleWatchRooms(req, res) {
   const parts = sub ? sub.split('/').filter(Boolean) : [];
   const ip = clientIp(req);
 
-  // POST /alapi/rooms — создать комнату (только AniPulse Plus)
+  // POST /alapi/rooms — создать комнату (только со статусом «Хранитель»)
   if (parts.length === 0 && req.method === 'POST') {
     const user = authUser(req);
     if (!user) return jsonRes(res, 401, { error: 'Войдите в аккаунт, чтобы создать комнату' });
@@ -6010,7 +6003,7 @@ async function handleWatchRooms(req, res) {
     const u = loadUsersReadOnly()._byId.get(user.id) || user;
     const sup = supporterPublicInfo(u);
     if (!sup.plusActive) {
-      return jsonRes(res, 403, { error: 'Создавать комнаты можно с AniPulse Plus, а подключаться по коду друга — бесплатно' });
+      return jsonRes(res, 403, { error: 'Создавать комнаты можно со статусом «Хранитель», а подключаться по коду друга — бесплатно' });
     }
     const b = await readBody(req, 4096);
     if (req._bodyTooLarge) return jsonRes(res, 413, { error: 'payload too large' });

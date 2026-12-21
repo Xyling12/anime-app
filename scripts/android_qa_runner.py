@@ -227,7 +227,7 @@ def find_node(nodes: list[UiNode], *keywords: str, clickable_only: bool = False,
 
 
 def find_node_near(nodes: list[UiNode], anchor: UiNode, *keywords: str, max_dy: int = 240) -> Optional[UiNode]:
-    """Ищет кнопку рядом по вертикали с якорным заголовком (например, «Открыть» у «Кабинет AniPulse Plus»)."""
+    """Ищет кнопку рядом по вертикали с якорным заголовком (например, «Открыть» у «Кабинет Хранителя»)."""
     ay = anchor.center[1]
     lowered = [k.lower() for k in keywords]
     best: Optional[UiNode] = None
@@ -327,7 +327,10 @@ def run_touch_profile(
             time.sleep(1.5)
             d_nodes = dev.dump_ui_nodes(tmp_xml)
             dev.screencap(sc_dir / "01b_donate_sheet.png")
-            donate_ok = bool(find_node(d_nodes, "AniPulse Plus", "Хранитель", "100", "ЮMoney", "Поддержать"))
+            donate_ok = bool(find_node(d_nodes, "Хранитель", "100", "ЮMoney", "Поддержать"))
+            has_old_brand = bool(find_node(d_nodes, "PULSE+", "AniPulse Plus", "Старший Хранитель"))
+            if has_old_brand:
+                raise RuntimeError("В DonateSheet обнаружены устаревшие названия PULSE+ / AniPulse Plus / Старший Хранитель")
             dev.key("KEYCODE_BACK")
             time.sleep(0.8)
 
@@ -417,9 +420,9 @@ def run_touch_profile(
         shot_profile = sc_dir / "05_profile.png"
         dev.screencap(shot_profile)
 
-        # 5А. Сначала мягко прокручиваем до «Кабинет AniPulse Plus» и сразу открываем его,
+        # 5А. Сначала мягко прокручиваем до «Кабинет Хранителя» и сразу открываем его,
         # пока кнопка «Открыть» точно в видимой области экрана (шаг ~30% высоты, чтобы не перескочить).
-        plus_anchor = find_node(prof_nodes, "Кабинет AniPulse Plus")
+        plus_anchor = find_node(prof_nodes, "Кабинет Хранителя")
         plus_open_btn = find_node_near(prof_nodes, plus_anchor, "Открыть") if plus_anchor else None
         for _ in range(5):
             if plus_anchor and plus_open_btn and plus_open_btn.bounds[1] >= 120 and plus_open_btn.bounds[3] <= height - 130:
@@ -427,7 +430,7 @@ def run_touch_profile(
             dev.swipe(width // 2, int(height * 0.72), width // 2, int(height * 0.42), 320)
             time.sleep(0.8)
             prof_nodes = dev.dump_ui_nodes(tmp_xml)
-            plus_anchor = find_node(prof_nodes, "Кабинет AniPulse Plus")
+            plus_anchor = find_node(prof_nodes, "Кабинет Хранителя")
             plus_open_btn = find_node_near(prof_nodes, plus_anchor, "Открыть") if plus_anchor else None
 
         # Возвращаем Тёмную тему, если ранее переключилась на Светлую
@@ -436,10 +439,10 @@ def run_touch_profile(
             dev.tap(*dark_btn.center)
             time.sleep(0.6)
             prof_nodes = dev.dump_ui_nodes(tmp_xml)
-            plus_anchor = find_node(prof_nodes, "Кабинет AniPulse Plus")
+            plus_anchor = find_node(prof_nodes, "Кабинет Хранителя")
             plus_open_btn = find_node_near(prof_nodes, plus_anchor, "Открыть") if plus_anchor else None
 
-        # Открываем Кабинет AniPulse Plus и проходим все 4 вкладки
+        # Открываем Кабинет Хранителя и проходим все 4 вкладки
         plus_tabs_ok = 0
         if plus_open_btn:
             dev.tap(*plus_open_btn.center)

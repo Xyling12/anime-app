@@ -1,4 +1,4 @@
-// Волна 3 AniPulse Plus:
+// Волна 3 (единый статус «Хранитель»):
 // 1) Семейные профили (до 3 профилей на аккаунт для ТВ, планшета и веба)
 // 2) Глубокая аналитика (тепловая карта 365 дней, радар озвучек, итоги месяца для 9:16 сторис)
 // 3) Пользовательские списки-подборки (до 10 списков + публичные ссылки + экспорт коллекции)
@@ -123,7 +123,7 @@ function applyProfileMutation(user, body, plusActive, nowMs = Date.now()) {
 
   if (action === 'create') {
     if (!plusActive) {
-      return { status: 403, error: 'Дополнительные профили доступны с AniPulse Plus' };
+      return { status: 403, error: 'Дополнительные профили доступны со статусом «Хранитель»' };
     }
     if (user.familyProfiles.length >= MAX_FAMILY_PROFILES - 1) {
       return { status: 400, error: `Можно создать максимум ${MAX_FAMILY_PROFILES} профиля на аккаунт` };
@@ -408,7 +408,7 @@ function applyCustomListMutation(user, body, plusActive, nowMs = Date.now()) {
   user.customLists = Array.isArray(user.customLists) ? user.customLists.slice(0, MAX_CUSTOM_LISTS) : [];
 
   if (action === 'create') {
-    if (!plusActive) return { status: 403, error: 'Свои списки-подборки доступны с AniPulse Plus' };
+    if (!plusActive) return { status: 403, error: 'Свои списки-подборки доступны со статусом «Хранитель»' };
     if (user.customLists.length >= MAX_CUSTOM_LISTS) {
       return { status: 400, error: `Можно создать максимум ${MAX_CUSTOM_LISTS} подборок` };
     }
@@ -432,7 +432,7 @@ function applyCustomListMutation(user, body, plusActive, nowMs = Date.now()) {
   }
 
   if (action === 'update') {
-    if (!plusActive) return { status: 403, error: 'Редактирование подборок доступно с AniPulse Plus' };
+    if (!plusActive) return { status: 403, error: 'Редактирование подборок доступно со статусом «Хранитель»' };
     const id = String(body && body.id || '').trim();
     const list = user.customLists.find(l => l.id === id);
     if (!list) return { status: 404, error: 'Подборка не найдена' };
@@ -456,7 +456,7 @@ function applyCustomListMutation(user, body, plusActive, nowMs = Date.now()) {
   }
 
   if (action === 'add_item') {
-    if (!plusActive) return { status: 403, error: 'Добавление в свои подборки доступно с AniPulse Plus' };
+    if (!plusActive) return { status: 403, error: 'Добавление в свои подборки доступно со статусом «Хранитель»' };
     const id = String(body && body.id || '').trim();
     const list = user.customLists.find(l => l.id === id);
     if (!list) return { status: 404, error: 'Подборка не найдена' };
@@ -544,7 +544,7 @@ function toggleFeatureVote(votesStore, userId, featureId, plusActive, nowMs = Da
         status: 400,
         error: plusActive
           ? `Можно выбрать максимум ${maxVotes} функции — снимите один голос, чтобы выбрать другую`
-          : 'Обычный аккаунт голосует за 1 функцию (с AniPulse Plus — до 3 функций с весом ×3)',
+          : 'Обычный аккаунт голосует за 1 функцию (со статусом «Хранитель» — до 3 функций с весом ×3)',
       };
     }
     picks.push(fid);

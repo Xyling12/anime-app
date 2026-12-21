@@ -131,7 +131,7 @@ internal fun WatchPartyDialog(
                     ) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = "Создать комнату · PULSE+",
+                                text = "Создать комнату · Хранитель",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary,
@@ -155,7 +155,7 @@ internal fun WatchPartyDialog(
                                 Text(
                                     text = when {
                                         !isLoggedIn -> "Войдите в аккаунт в разделе «Профиль», чтобы создать комнату."
-                                        BuildConfig.ENABLE_OTA -> "Создание комнат доступно с AniPulse Plus (от 100 ₽/мес). Подключение по коду друга — бесплатно."
+                                        BuildConfig.ENABLE_OTA -> "Создание комнат доступно со статусом «Хранитель» (от 50 ₽). Подключение по коду друга — бесплатно."
                                         else -> "Создание комнат синхронизируется автоматически для аккаунтов со статусом Plus. Подключение по коду друга — бесплатно."
                                     },
                                     style = MaterialTheme.typography.bodySmall,

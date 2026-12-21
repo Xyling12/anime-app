@@ -141,7 +141,7 @@ fun PlusHubScreen(
         )
     }
 
-    val screenTitle = if (BuildConfig.ENABLE_OTA) "Кабинет AniPulse Plus" else "Кабинет сообщества"
+    val screenTitle = if (BuildConfig.ENABLE_OTA) "Кабинет Хранителя" else "Кабинет сообщества"
 
     Surface(
         modifier = Modifier.fillMaxSize(),
