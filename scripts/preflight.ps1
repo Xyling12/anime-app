@@ -204,7 +204,7 @@ if ($RunTests) {
         & $tgPython scripts\local_bot_check.py --strict-ux
         if ($LASTEXITCODE -ne 0) { Write-Fail "AnimuPuls_TG: local_bot_check.py --strict-ux завершился с ошибкой" }
         else {
-          & $tgPython scripts\local_vk_check.py
+          & $tgPython scripts\local_vk_check.py --strict-vk
           if ($LASTEXITCODE -ne 0) { Write-Fail "AnimuPuls_TG: local_vk_check.py завершился с ошибкой" }
           else { Write-Ok "AnimuPuls_TG: compileall, pytest, TG и VK офлайн-симуляторы пройдены" }
         }
