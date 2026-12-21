@@ -5146,7 +5146,7 @@ async function handleMoments(req, res) {
 
 const TV_AUTH_TTL_MS = 5 * 60 * 1000;
 const TV_AUTH_MAX_CODES = 500;
-const TV_AUTH_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const TV_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ' + '23456789';
 const tvAuthCodes = new Map();
 
 function pruneTvAuthCodes(nowMs = Date.now()) {
@@ -5168,7 +5168,7 @@ function generateTvCode() {
   for (let attempt = 0; attempt < 20; attempt++) {
     const bytes = crypto.randomBytes(6);
     let out = '';
-    for (let i = 0; i < 6; i++) out += TV_AUTH_ALPHABET[bytes[i] % TV_AUTH_ALPHABET.length];
+    for (let i = 0; i < 6; i++) out += TV_CODE_CHARS[bytes[i] % TV_CODE_CHARS.length];
     if (!tvAuthCodes.has(out)) return out;
   }
   return crypto.randomBytes(3).toString('hex').toUpperCase();
