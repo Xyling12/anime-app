@@ -328,8 +328,7 @@ test('Plus subscription payment, anti-tamper sum, themes, banner upload, moments
   assert.equal(unlinkRes.body.supporter.tgLinked, false);
 });
 
-test('7-day watching streak automatically grants a one-time 3-day AniPulse Plus trial', async () => {
-  // Сбрасываем статус Plus у AdminUser (id=2) и синхронизируем 7 последовательных дней просмотра
+test('backdated 7-day sync cannot forge streak_7 or free Keeper trial', async () => {
   const now = Date.now();
   const dayMs = 24 * 3600 * 1000;
   const progress = [];
@@ -345,14 +344,42 @@ test('7-day watching streak automatically grants a one-time 3-day AniPulse Plus 
   }
   const sync1 = await api('/alapi/sync', 'POST', { progress, favorites: [] }, tokenAdmin);
   assert.equal(sync1.status, 200);
-  assert.equal(sync1.body.trialJustGranted, true);
+  assert.equal(sync1.body.trialJustGranted, undefined);
 
   const meAfter = await api('/alapi/auth/me', 'GET', null, tokenAdmin);
-  assert.equal(meAfter.body.supporter.plusActive, true);
-  assert.equal(meAfter.body.supporter.plusTrialUsed, true);
+  assert.equal(meAfter.body.supporter.plusActive, false);
+  assert.equal(meAfter.body.supporter.plusTrialUsed, false);
+});
 
-  // Повторный sync больше не выдаёт триал
-  const sync2 = await api('/alapi/sync', 'POST', { progress, favorites: [] }, tokenAdmin);
-  assert.equal(sync2.status, 200);
-  assert.equal(sync2.body.trialJustGranted, undefined);
+test('concurrent duplicate YooMoney webhooks credit Keeper days strictly once', async () => {
+  const dup = {
+    notification_type: 'card-incoming',
+    operation_id: 'ym-race-check-001',
+    amount: '97.00',
+    withdraw_amount: '100.00',
+    currency: '643',
+    datetime: '2026-12-22T12:00:00Z',
+    sender: '',
+    codepro: 'false',
+    label: 'ap_2_plus1m',
+  };
+  dup.sign = computeYooMoneySign(dup, fixtureKey);
+  const body = new URLSearchParams(dup).toString();
+  const send = () => fetch(baseUrl + '/alapi/donate/yoomoney-webhook', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body,
+  }).then(async r => ({ status: r.status, json: await r.json() }));
+
+  const results = await Promise.all([send(), send(), send()]);
+  for (const r of results) assert.equal(r.status, 200);
+  const applied = results.filter(r => !r.json.duplicate);
+  const duplicates = results.filter(r => r.json.duplicate === true);
+  assert.equal(applied.length, 1);
+  assert.equal(duplicates.length, 2);
+  assert.equal(applied[0].json.days, 30);
+
+  const donationsDb = JSON.parse(fs.readFileSync(path.join(data, 'donations.json'), 'utf8'));
+  const matchingHistory = donationsDb.history.filter(h => h.operationId === 'ym-race-check-001');
+  assert.equal(matchingHistory.length, 1);
 });

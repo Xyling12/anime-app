@@ -2579,6 +2579,8 @@ async function handleSync(req, res) {
   // Сохраняем уже выполненные условия для старых записей до их первого обновления.
   const previousAchievementCount = entry.earnedAchievements?.length || 0;
   if (isMainProfile) rememberAchievements(entry, calculateUserStats(user.id, entry, { nowMs }));
+  if (!Array.isArray(entry.serverWatchDays)) entry.serverWatchDays = [];
+  const serverTodayKey = mskDayKey(nowMs);
   for (const raw of Array.isArray(body && body.progress) ? body.progress.slice(0, 5000) : []) {
     const item = sanitizeSyncProgress(raw); if (!item) continue;
     const key = item.animeId + ':' + item.episode, old = entry.progress[key];
@@ -2592,7 +2594,14 @@ async function handleSync(req, res) {
       )
     );
     if (shouldApply) {
-      entry.progress[key] = { ...item, ranking: mergeEpisodeRanking(old, item, nowMs) };
+      const merged = { ...item, ranking: mergeEpisodeRanking(old, item, nowMs) };
+      if (isMainProfile && !isCredibleWatchedEpisode(old) && isCredibleWatchedEpisode(merged)) {
+        if (!entry.serverWatchDays.includes(serverTodayKey)) {
+          entry.serverWatchDays.push(serverTodayKey);
+          if (entry.serverWatchDays.length > 400) entry.serverWatchDays = entry.serverWatchDays.slice(-400);
+        }
+      }
+      entry.progress[key] = merged;
     }
   }
   for (const raw of Array.isArray(body && body.favorites) ? body.favorites.slice(0, 2000) : []) {
@@ -2641,7 +2650,8 @@ async function handleSync(req, res) {
         saveUsers(usersDb);
       }
     }
-    if (computed.streakDays >= 7) {
+    const serverStreak = computeStreaks(entry.serverWatchDays || [], nowMs).streakDays;
+    if (computed.streakDays >= 7 && serverStreak >= 7) {
       trialJustGranted = await maybeGrantStreakTrial(user.id, nowMs);
     }
     if (statsChanged || trialJustGranted || SYNC_FLUSH_DELAY_MS === 0) {
@@ -3901,23 +3911,26 @@ async function handleYooMoneyWebhook(req, res) {
     console.log('[yoomoney-webhook] test notification verified OK', { op: verified.operationId, label: params.label || '' });
     return jsonRes(res, 200, { ok: true, test: true });
   }
-  const donationsDb = loadJson(DONATIONS_FILE, { operations: {}, history: [] });
-  donationsDb.operations ||= {};
-  donationsDb.history ||= [];
-  if (verified.operationId && donationsDb.operations[verified.operationId]) {
-    return jsonRes(res, 200, { ok: true, duplicate: true });
-  }
-
   const now = Date.now();
   const creditedAmount = Math.max(verified.amount || 0, verified.withdrawAmount || 0);
+  let duplicate = false;
   let grantedUserId = null;
   let grantedNick = '';
   let grantedDays = 0;
   let paymentResult = null;
   let updatedUserSnapshot = null;
+  let record = null;
 
-  if (verified.userId && creditedAmount > 0) {
-    await withUsersLock(() => {
+  await withUsersLock(() => {
+    const donationsDb = loadJson(DONATIONS_FILE, { operations: {}, history: [] });
+    donationsDb.operations ||= {};
+    donationsDb.history ||= [];
+    if (verified.operationId && Object.hasOwn(donationsDb.operations, verified.operationId)) {
+      duplicate = true;
+      return;
+    }
+
+    if (verified.userId && creditedAmount > 0) {
       const db = loadUsers();
       const u = db.users.find(x => x.id === verified.userId);
       if (u && !isBanned(u)) {
@@ -3945,7 +3958,27 @@ async function handleYooMoneyWebhook(req, res) {
           updatedUserSnapshot = { ...u };
         }
       }
-    });
+    }
+
+    record = {
+      operationId: verified.operationId || `anon_${now}`,
+      at: now,
+      amount: creditedAmount,
+      userId: grantedUserId,
+      days: grantedUserId ? grantedDays : 0,
+      kind: (paymentResult && paymentResult.kind) || 'keeper',
+      planId: verified.planId || null,
+      provider: 'yoomoney',
+      source: 'yoomoney',
+    };
+    donationsDb.operations[record.operationId] = { at: now, userId: grantedUserId, amount: creditedAmount, kind: record.kind };
+    donationsDb.history.push(record);
+    if (donationsDb.history.length > 2000) donationsDb.history = donationsDb.history.slice(-2000);
+    saveJson(DONATIONS_FILE, donationsDb);
+  });
+
+  if (duplicate) {
+    return jsonRes(res, 200, { ok: true, duplicate: true });
   }
 
   if (updatedUserSnapshot) {
@@ -3953,22 +3986,6 @@ async function handleYooMoneyWebhook(req, res) {
     const dmText = `Спасибо за поддержку серверов! Статус «Хранитель» активен (+${grantedDays} дн.). Тег в @anipulsetv обновлён.`;
     notifyUserTelegramDm(updatedUserSnapshot, dmText);
   }
-
-  const record = {
-    operationId: verified.operationId || `anon_${now}`,
-    at: now,
-    amount: creditedAmount,
-    userId: grantedUserId,
-    days: grantedUserId ? grantedDays : 0,
-    kind: (paymentResult && paymentResult.kind) || 'keeper',
-    planId: verified.planId || null,
-    provider: 'yoomoney',
-    source: 'yoomoney',
-  };
-  donationsDb.operations[record.operationId] = { at: now, userId: grantedUserId, amount: creditedAmount, kind: record.kind };
-  donationsDb.history.push(record);
-  if (donationsDb.history.length > 2000) donationsDb.history = donationsDb.history.slice(-2000);
-  saveJson(DONATIONS_FILE, donationsDb);
   console.log('[yoomoney-webhook] processed:', { op: record.operationId, amount: creditedAmount, label: params.label || '', kind: record.kind, grantedUserId, days: record.days });
 
   const netPart = verified.amount && verified.amount !== creditedAmount ? ` (на счёт ${verified.amount} ₽)` : '';

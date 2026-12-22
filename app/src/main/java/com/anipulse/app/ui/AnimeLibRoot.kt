@@ -416,12 +416,16 @@ fun AnimeLibRoot(
                                 }
                                 "url" -> {
                                     val raw = ann.actionUrl.trim()
-                                    val uri = runCatching { android.net.Uri.parse(raw) }.getOrNull()
-                                    val host = uri?.host?.lowercase().orEmpty()
-                                    val path = uri?.path.orEmpty()
-                                    val allowed = uri != null &&
-                                        uri.scheme == "https" &&
-                                        uri.userInfo == null &&
+                                    val httpUrl = runCatching {
+                                        with(okhttp3.HttpUrl.Companion) { raw.toHttpUrlOrNull() }
+                                    }.getOrNull()
+                                    val host = httpUrl?.host?.lowercase().orEmpty()
+                                    val path = httpUrl?.encodedPath.orEmpty()
+                                    val allowed = httpUrl != null &&
+                                        httpUrl.scheme == "https" &&
+                                        httpUrl.username.isEmpty() &&
+                                        httpUrl.password.isEmpty() &&
+                                        httpUrl.port == 443 &&
                                         (
                                             host == "anipulsetv.ru" ||
                                                 host == "www.anipulsetv.ru" ||
@@ -429,7 +433,7 @@ fun AnimeLibRoot(
                                                 (host == "vk.ru" && Regex("^/anipulsetv_ru(?:$|/)", RegexOption.IGNORE_CASE).containsMatchIn(path))
                                             )
                                     if (allowed) {
-                                        com.anipulse.app.ui.common.openExternalUrl(updCtx, raw)
+                                        com.anipulse.app.ui.common.openExternalUrl(updCtx, httpUrl.toString())
                                     }
                                 }
                             }

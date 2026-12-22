@@ -18,7 +18,9 @@ import androidx.work.WorkerParameters
 import com.anipulse.app.MainActivity
 import com.anipulse.app.R
 import com.anipulse.app.data.Api
+import com.anipulse.app.data.AppIntegrity
 import com.anipulse.app.data.PlayerUiPrefs
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import com.anipulse.app.data.SettingsStore
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
@@ -58,13 +60,17 @@ class AnnouncementWorker(
         val settings = entry.settingsStore()
         val http = entry.okHttpClient().newBuilder()
             .cache(null)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(6, TimeUnit.SECONDS)
             .build()
 
         runCatching {
             val url = "${Api.activeOrigin()}/alapi/announcements"
-            val reqBuilder = Request.Builder().url(url).get()
+            val parsed = url.toHttpUrlOrNull() ?: return@runCatching
+            if (parsed.scheme != "https" || parsed.host.lowercase() !in Api.TRUSTED_HOSTS) return@runCatching
+            val reqBuilder = Request.Builder().url(parsed).get()
             settings.authToken?.takeIf { it.isNotBlank() }?.let { token ->
                 reqBuilder.header("Authorization", "Bearer $token")
             }
@@ -129,13 +135,15 @@ class AnnouncementWorker(
         const val CHANNEL_ID = "announcements_pulse"
         private const val NOTIF_ID_BASE = 74000
 
-        /** Планирует фоновую проверку объявлений раз в 3 часа (только при наличии сети). */
+        /** Планирует фоновую проверку объявлений раз в 3 часа (только при наличии сети и заряде батареи). */
         fun ensureScheduled(ctx: Context) {
+            if (!AppIntegrity.isSignatureValid(ctx)) return
             runCatching {
                 val req = PeriodicWorkRequestBuilder<AnnouncementWorker>(3, TimeUnit.HOURS)
                     .setConstraints(
                         Constraints.Builder()
                             .setRequiredNetworkType(NetworkType.CONNECTED)
+                            .setRequiresBatteryNotLow(true)
                             .build(),
                     )
                     .build()

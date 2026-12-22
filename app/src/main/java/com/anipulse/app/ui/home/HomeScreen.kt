@@ -150,10 +150,19 @@ fun HomeScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(11.dp),
                                         ) {
+                                            val continueCtx = androidx.compose.ui.platform.LocalContext.current
+                                            val continueReq = remember(continueCtx, posterId) {
+                                                coil.request.ImageRequest.Builder(continueCtx)
+                                                    .data(Api.GATEWAY + "poster/$posterId")
+                                                    .memoryCacheKey("poster_prev_$posterId")
+                                                    .placeholderMemoryCacheKey("poster_prev_$posterId")
+                                                    .allowRgb565(true)
+                                                    .build()
+                                            }
                                             AsyncImage(
-                                                Api.GATEWAY + "poster/$posterId",
-                                                null,
-                                                Modifier
+                                                model = continueReq,
+                                                contentDescription = null,
+                                                modifier = Modifier
                                                     .width(48.dp)
                                                     .height(68.dp)
                                                     .clip(RoundedCornerShape(8.dp))
@@ -361,9 +370,18 @@ private fun HomeFeaturedCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            val heroCtx = androidx.compose.ui.platform.LocalContext.current
             var artworkUrl by remember(anime.id) { mutableStateOf(posterOf(anime.id, anime.image)) }
+            val heroReq = remember(heroCtx, artworkUrl, anime.id) {
+                coil.request.ImageRequest.Builder(heroCtx)
+                    .data(artworkUrl)
+                    .memoryCacheKey("poster_prev_${anime.id}")
+                    .placeholderMemoryCacheKey("poster_prev_${anime.id}")
+                    .allowRgb565(true)
+                    .build()
+            }
             AsyncImage(
-                model = artworkUrl,
+                model = heroReq,
                 contentDescription = null,
                 modifier = Modifier.size(48.dp, 66.dp).clip(RoundedCornerShape(6.dp)),
                 contentScale = ContentScale.Crop,
@@ -782,8 +800,17 @@ private fun AnimeRail(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                        val cardCtx = androidx.compose.ui.platform.LocalContext.current
+                        val cardReq = remember(cardCtx, posterUrl, anime.id) {
+                            coil.request.ImageRequest.Builder(cardCtx)
+                                .data(posterUrl)
+                                .memoryCacheKey("poster_prev_${anime.id}")
+                                .placeholderMemoryCacheKey("poster_prev_${anime.id}")
+                                .allowRgb565(true)
+                                .build()
+                        }
                         AsyncImage(
-                            model = posterUrl,
+                            model = cardReq,
                             contentDescription = null,
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Crop,
@@ -923,6 +950,7 @@ private fun HomeSupportersCard(
                                 rev = patron.avatarRev,
                                 accountId = patron.userId,
                                 supporterFrame = patron.frame,
+                                animateFrame = false,
                             )
                             Text(
                                 text = patron.nick,

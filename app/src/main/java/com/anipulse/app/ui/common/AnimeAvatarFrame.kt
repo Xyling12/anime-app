@@ -74,6 +74,7 @@ fun AnimeAvatarFrame(
     frame: String?,
     size: Dp,
     modifier: Modifier = Modifier,
+    animateFrame: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val style = FrameStyle.entries.firstOrNull { it.id.equals(frame?.trim(), ignoreCase = true) }
@@ -90,22 +91,31 @@ fun AnimeAvatarFrame(
         else -> 2.dp
     }
     val outerSize = size + pad * 2
-    val transition = rememberInfiniteTransition(label = "supporter_frame")
-    val rimAngle by transition.animateFloat(
-        initialValue = 0f, targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(style.rimMillis, easing = LinearEasing)),
-        label = "rim",
-    )
-    val orbitAngle by transition.animateFloat(
-        initialValue = 0f, targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(style.orbitMillis, easing = LinearEasing)),
-        label = "orbit",
-    )
-    val reverseAngle by transition.animateFloat(
-        initialValue = 0f, targetValue = -360f,
-        animationSpec = infiniteRepeatable(tween(style.reverseMillis, easing = LinearEasing)),
-        label = "reverse",
-    )
+    val rimAngle: Float
+    val orbitAngle: Float
+    val reverseAngle: Float
+    if (animateFrame) {
+        val transition = rememberInfiniteTransition(label = "supporter_frame")
+        rimAngle = transition.animateFloat(
+            initialValue = 0f, targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(style.rimMillis, easing = LinearEasing)),
+            label = "rim",
+        ).value
+        orbitAngle = transition.animateFloat(
+            initialValue = 0f, targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(style.orbitMillis, easing = LinearEasing)),
+            label = "orbit",
+        ).value
+        reverseAngle = transition.animateFloat(
+            initialValue = 0f, targetValue = -360f,
+            animationSpec = infiniteRepeatable(tween(style.reverseMillis, easing = LinearEasing)),
+            label = "reverse",
+        ).value
+    } else {
+        rimAngle = 0f
+        orbitAngle = 0f
+        reverseAngle = 0f
+    }
 
     Box(modifier = modifier.size(outerSize), contentAlignment = Alignment.Center) {
         content()

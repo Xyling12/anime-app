@@ -53,7 +53,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -399,7 +401,9 @@ fun DeepAnalyticsProfileCard(
 ) {
     val context = LocalContext.current
     val isTv = rememberIsTv()
+    val scope = rememberCoroutineScope()
     var storyPreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var storyBusy by remember { mutableStateOf(false) }
 
     if (analytics == null) return
 
@@ -426,10 +430,21 @@ fun DeepAnalyticsProfileCard(
                 }
                 if (!analytics.locked) {
                     OutlinedButton(
-                        onClick = { storyPreviewBitmap = renderStoryBitmap(analytics) },
+                        enabled = !storyBusy,
+                        onClick = {
+                            if (storyBusy) return@OutlinedButton
+                            storyBusy = true
+                            scope.launch {
+                                val rendered = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                    runCatching { renderStoryBitmap(analytics) }.getOrNull()
+                                }
+                                storyPreviewBitmap = rendered
+                                storyBusy = false
+                            }
+                        },
                         modifier = Modifier.tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1f),
                     ) {
-                        Text("Сторис 9:16")
+                        Text(if (storyBusy) "Создаём…" else "Сторис 9:16")
                     }
                 }
             }
@@ -548,16 +563,24 @@ fun DeepAnalyticsProfileCard(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         if (!isTv) {
                             Button(
+                                enabled = !storyBusy,
                                 onClick = {
-                                    val saved = saveStoryBitmapToGallery(context, bmp, analytics.nick)
-                                    Toast.makeText(
-                                        context,
-                                        if (saved) "Сохранено в Галерею (Pictures/AniPulse)" else "Не удалось сохранить PNG",
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
+                                    if (storyBusy) return@Button
+                                    storyBusy = true
+                                    scope.launch {
+                                        val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            saveStoryBitmapToGallery(context, bmp, analytics.nick)
+                                        }
+                                        storyBusy = false
+                                        Toast.makeText(
+                                            context,
+                                            if (saved) "Сохранено в Галерею (Pictures/AniPulse)" else "Не удалось сохранить PNG",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
                                 },
                                 modifier = Modifier.weight(1f),
-                            ) { Text("В галерею") }
+                            ) { Text(if (storyBusy) "Сохраняем…" else "В галерею") }
                         }
                         OutlinedButton(
                             onClick = { storyPreviewBitmap = null },

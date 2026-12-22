@@ -60,11 +60,13 @@ fun Avatar(
     rev: Int = 0,
     accountId: Long? = null,
     supporterFrame: String? = null,
+    animateFrame: Boolean = true,
 ) {
     AnimeAvatarFrame(
         frame = supporterFrame,
         size = size,
         modifier = modifier,
+        animateFrame = animateFrame,
     ) {
         val innerMod = Modifier.size(size).clip(CircleShape)
         if (id == -1 && !nick.isNullOrBlank()) {

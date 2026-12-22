@@ -169,7 +169,11 @@ class HomeViewModel @Inject constructor(
             val popular = async { runCatching { repo.catalog(page = 1, order = "popularity") }.getOrDefault(emptyList()) }
             val ranked = async { runCatching { repo.catalog(page = 1, order = "ranked") }.getOrDefault(emptyList()) }
             val schedule = async { upcomingAirings() }
-            val summaries = launch { loadSummaries(schedule.await()) }
+            val summaries = launch { loadSummaries() }
+            launch {
+                val upcoming = schedule.await()
+                _state.update { it.copy(upcoming = upcoming.take(3)) }
+            }
             if (!initial) refreshAchievement()
             val ong = ongoing.await().ifEmpty {
                 schedule.await().map { it.entry.anime }.distinctBy { it.id }.take(20)
@@ -205,7 +209,7 @@ class HomeViewModel @Inject constructor(
             .sortedBy { it.time }
     }
 
-    private suspend fun loadSummaries(upcoming: List<HomeAiring>) = kotlinx.coroutines.coroutineScope {
+    private suspend fun loadSummaries() = kotlinx.coroutines.coroutineScope {
         val updates = async { runCatching { repo.anilibriaUpdates().take(3) }.getOrDefault(emptyList()) }
         val leaders = async { runCatching { gateway.leaderboard(period = "week").leaderboard.take(3) }.getOrDefault(emptyList()) }
         val supporters = async {
@@ -216,7 +220,7 @@ class HomeViewModel @Inject constructor(
         val recent = updates.await()
         val top = leaders.await()
         val patrons = supporters.await().distinctBy { it.userId }
-        _state.update { it.copy(upcoming = upcoming.take(3), updates = recent, leaders = top, supporters = patrons) }
+        _state.update { it.copy(updates = recent, leaders = top, supporters = patrons) }
     }
 
     private var achievementAccount: String? = null
@@ -275,8 +279,12 @@ class HomeViewModel @Inject constructor(
         if (seeds.isEmpty()) return
         val seen = runCatching { progressDao.allAnimeIds() }.getOrDefault(emptyList()).toSet()
         val candidates = mutableMapOf<Long, Pair<ShikiAnime, Int>>() // id -> (тайтл, сколько сидов на него указало)
-        for (seed in seeds) {
-            val similar = runCatching { repo.similar(seed) }.getOrDefault(emptyList())
+        val allSimilar = kotlinx.coroutines.coroutineScope {
+            seeds.map { seed ->
+                async { runCatching { repo.similar(seed) }.getOrDefault(emptyList()) }
+            }.map { it.await() }
+        }
+        for (similar in allSimilar) {
             for (a in similar) {
                 if (a.id in seen) continue
                 val prev = candidates[a.id]

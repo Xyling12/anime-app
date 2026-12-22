@@ -20,7 +20,12 @@ https://anipulsetv.duckdns.org:8443 {
 			disable_tlsalpn_challenge
 		}
 	}
+	header {
+		-Server
+		X-Robots-Tag "noindex, nofollow"
+	}
 	handle /hls/* {
+		header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		reverse_proxy 127.0.0.1:8095 {
 			flush_interval -1
 		}

@@ -144,13 +144,13 @@ async function handleTgNotify(req, res) {
     res.writeHead(405, TG_JSON_HEADERS);
     return res.end(JSON.stringify({ ok: false, error: 'method' }));
   }
-  if (tgNotifyRateLimited()) {
-    res.writeHead(429, TG_JSON_HEADERS);
-    return res.end(JSON.stringify({ ok: false, error: 'rate_limit' }));
-  }
   if (!isAuthorizedEdgeRequest(req)) {
     res.writeHead(403, TG_JSON_HEADERS);
     return res.end(JSON.stringify({ ok: false, error: 'forbidden' }));
+  }
+  if (tgNotifyRateLimited()) {
+    res.writeHead(429, TG_JSON_HEADERS);
+    return res.end(JSON.stringify({ ok: false, error: 'rate_limit' }));
   }
   const cfg = loadTgNotifyConfig();
   if (!cfg) {
