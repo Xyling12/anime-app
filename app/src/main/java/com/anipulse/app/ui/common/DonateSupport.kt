@@ -151,12 +151,15 @@ fun buildTvSupportQrUrl(amountRub: Int, userId: Long = 0L, plan: String? = null)
 /** Безопасно открывает внешнюю https-ссылку в браузере с понятным уведомлением при ошибке. */
 fun openExternalUrl(context: Context, url: String) {
     val trimmed = url.trim()
-    if (!trimmed.startsWith("https://", ignoreCase = true)) {
+    val parsed = runCatching {
+        with(okhttp3.HttpUrl.Companion) { trimmed.toHttpUrlOrNull() }
+    }.getOrNull()
+    if (parsed == null || parsed.scheme != "https" || parsed.host.isBlank()) {
         Toast.makeText(context, "Небезопасная ссылка отклонена", Toast.LENGTH_SHORT).show()
         return
     }
     runCatching {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)))
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(parsed.toString())))
     }.onFailure {
         Toast.makeText(context, "Не удалось открыть ссылку", Toast.LENGTH_SHORT).show()
     }

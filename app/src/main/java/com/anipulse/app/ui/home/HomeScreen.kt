@@ -155,7 +155,6 @@ fun HomeScreen(
                                                 coil.request.ImageRequest.Builder(continueCtx)
                                                     .data(Api.GATEWAY + "poster/$posterId")
                                                     .memoryCacheKey("poster_prev_$posterId")
-                                                    .placeholderMemoryCacheKey("poster_prev_$posterId")
                                                     .allowRgb565(true)
                                                     .build()
                                             }
@@ -375,7 +374,7 @@ private fun HomeFeaturedCard(
             val heroReq = remember(heroCtx, artworkUrl, anime.id) {
                 coil.request.ImageRequest.Builder(heroCtx)
                     .data(artworkUrl)
-                    .memoryCacheKey("poster_prev_${anime.id}")
+                    .memoryCacheKey("poster_${anime.id}")
                     .placeholderMemoryCacheKey("poster_prev_${anime.id}")
                     .allowRgb565(true)
                     .build()
@@ -801,11 +800,13 @@ private fun AnimeRail(
                             )
                         }
                         val cardCtx = androidx.compose.ui.platform.LocalContext.current
-                        val cardReq = remember(cardCtx, posterUrl, anime.id) {
+                        val cardReq = remember(cardCtx, posterUrl, anime.id, isTablet) {
                             coil.request.ImageRequest.Builder(cardCtx)
                                 .data(posterUrl)
-                                .memoryCacheKey("poster_prev_${anime.id}")
-                                .placeholderMemoryCacheKey("poster_prev_${anime.id}")
+                                .memoryCacheKey(if (isTablet) "poster_${anime.id}" else "poster_prev_${anime.id}")
+                                .apply {
+                                    if (isTablet) placeholderMemoryCacheKey("poster_prev_${anime.id}")
+                                }
                                 .allowRgb565(true)
                                 .build()
                         }

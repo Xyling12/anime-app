@@ -3922,16 +3922,23 @@ async function handleYooMoneyWebhook(req, res) {
   let record = null;
 
   await withUsersLock(() => {
-    const donationsDb = loadJson(DONATIONS_FILE, { operations: {}, history: [] });
-    donationsDb.operations ||= {};
-    donationsDb.history ||= [];
+    const rawDonations = loadJson(DONATIONS_FILE, { operations: {}, history: [] });
+    const donationsDb = (rawDonations && typeof rawDonations === 'object' && !Array.isArray(rawDonations))
+      ? rawDonations
+      : { operations: {}, history: [] };
+    if (!donationsDb.operations || typeof donationsDb.operations !== 'object' || Array.isArray(donationsDb.operations)) {
+      donationsDb.operations = {};
+    }
+    if (!Array.isArray(donationsDb.history)) donationsDb.history = [];
     if (verified.operationId && Object.hasOwn(donationsDb.operations, verified.operationId)) {
       duplicate = true;
       return;
     }
 
+    let db = null;
+    let targetUser = null;
     if (verified.userId && creditedAmount > 0) {
-      const db = loadUsers();
+      db = loadUsers();
       const u = db.users.find(x => x.id === verified.userId);
       if (u && !isBanned(u)) {
         paymentResult = applyVerifiedPayment(u, {
@@ -3941,17 +3948,7 @@ async function handleYooMoneyWebhook(req, res) {
           nowMs: now,
         });
         if (paymentResult.applied) {
-          saveUsers(db);
-          rememberAchievement(u.id, 'patron');
-          clearLeaderboardCache();
-          const msgText = paymentResult.patronUnlocked
-            ? `Спасибо за поддержку серверов! Статус «Хранитель» активирован на ${paymentResult.days} дн. Настройте тему, баннер и Telegram в кабинете.`
-            : `Спасибо за поддержку AniPulse! Статус «Хранитель» продлён на ${paymentResult.days} дн.`;
-          addNotification(u.id, {
-            type: 'system',
-            from: 'AniPulse',
-            text: msgText,
-          });
+          targetUser = u;
           grantedUserId = u.id;
           grantedNick = u.nick || '';
           grantedDays = paymentResult.days || 0;
@@ -3960,6 +3957,8 @@ async function handleYooMoneyWebhook(req, res) {
       }
     }
 
+    // Фиксируем operationId в DONATIONS_FILE ДО записи users.json, чтобы при сбое диска
+    // повторный вебхук YooMoney не смог дважды начислить дни Хранителя.
     record = {
       operationId: verified.operationId || `anon_${now}`,
       at: now,
@@ -3975,6 +3974,20 @@ async function handleYooMoneyWebhook(req, res) {
     donationsDb.history.push(record);
     if (donationsDb.history.length > 2000) donationsDb.history = donationsDb.history.slice(-2000);
     saveJson(DONATIONS_FILE, donationsDb);
+
+    if (targetUser && db) {
+      saveUsers(db);
+      rememberAchievement(targetUser.id, 'patron');
+      clearLeaderboardCache();
+      const msgText = paymentResult.patronUnlocked
+        ? `Спасибо за поддержку серверов! Статус «Хранитель» активирован на ${paymentResult.days} дн. Настройте тему, баннер и Telegram в кабинете.`
+        : `Спасибо за поддержку AniPulse! Статус «Хранитель» продлён на ${paymentResult.days} дн.`;
+      addNotification(targetUser.id, {
+        type: 'system',
+        from: 'AniPulse',
+        text: msgText,
+      });
+    }
   });
 
   if (duplicate) {
@@ -4457,6 +4470,7 @@ async function handleAdmin(req, res) {
         const opId = `manual_${u.id}_${Date.now()}`;
         donationsDb.operations[opId] = { at: Date.now(), userId: u.id, amount: amountRub, days: safeDays, kind: 'keeper' };
         donationsDb.history.push({ operationId: opId, userId: u.id, amount: amountRub, at: Date.now(), days: safeDays, kind: 'keeper', provider: 'manual' });
+        if (donationsDb.history.length > 2000) donationsDb.history = donationsDb.history.slice(-2000);
         saveJson(DONATIONS_FILE, donationsDb);
       }
       rememberAchievement(u.id, 'patron');

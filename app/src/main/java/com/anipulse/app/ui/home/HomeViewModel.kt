@@ -159,8 +159,11 @@ class HomeViewModel @Inject constructor(
 
     fun refresh() = refresh(initial = false)
 
+    private var refreshJob: Job? = null
+
     private fun refresh(initial: Boolean) {
-        viewModelScope.launch {
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
             _state.update { it.copy(isLoading = initial, isRefreshing = !initial) }
             // Облачный синк не должен блокировать загрузку витрины и расписания
             // (особенно при переключении на зеркало под VPN): Room-потоки обновятся реактивно.
@@ -170,7 +173,7 @@ class HomeViewModel @Inject constructor(
             val ranked = async { runCatching { repo.catalog(page = 1, order = "ranked") }.getOrDefault(emptyList()) }
             val schedule = async { upcomingAirings() }
             val summaries = launch { loadSummaries() }
-            launch {
+            val scheduleJob = launch {
                 val upcoming = schedule.await()
                 _state.update { it.copy(upcoming = upcoming.take(3)) }
             }
@@ -192,6 +195,7 @@ class HomeViewModel @Inject constructor(
             loadPulseRatings((ong + popularItems + rankedItems).map { it.id })
             loadRecommendations()
             summaries.join()
+            scheduleJob.join()
             _state.update { it.copy(isLoading = false, isRefreshing = false) }
         }
     }

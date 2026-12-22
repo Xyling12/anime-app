@@ -36,6 +36,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
@@ -388,10 +390,19 @@ private fun saveStoryBitmapToGallery(context: Context, bmp: Bitmap, nick: String
             }
         }
         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
-        resolver.openOutputStream(uri)?.use { out ->
-            bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
-        } ?: return false
-        true
+        val ok = try {
+            resolver.openOutputStream(uri)?.use { out ->
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+            } == true
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            false
+        }
+        if (!ok) {
+            runCatching { resolver.delete(uri, null, null) }
+        }
+        ok
     }.getOrDefault(false)
 }
 
@@ -403,7 +414,8 @@ fun DeepAnalyticsProfileCard(
     val isTv = rememberIsTv()
     val scope = rememberCoroutineScope()
     var storyPreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var storyBusy by remember { mutableStateOf(false) }
+    var storyRendering by remember { mutableStateOf(false) }
+    var storySaving by remember { mutableStateOf(false) }
 
     if (analytics == null) return
 
@@ -430,21 +442,24 @@ fun DeepAnalyticsProfileCard(
                 }
                 if (!analytics.locked) {
                     OutlinedButton(
-                        enabled = !storyBusy,
+                        enabled = !storyRendering,
                         onClick = {
-                            if (storyBusy) return@OutlinedButton
-                            storyBusy = true
+                            if (storyRendering) return@OutlinedButton
+                            storyRendering = true
                             scope.launch {
-                                val rendered = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                                    runCatching { renderStoryBitmap(analytics) }.getOrNull()
+                                try {
+                                    val rendered = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                        runCatching { renderStoryBitmap(analytics) }.getOrNull()
+                                    }
+                                    storyPreviewBitmap = rendered
+                                } finally {
+                                    storyRendering = false
                                 }
-                                storyPreviewBitmap = rendered
-                                storyBusy = false
                             }
                         },
                         modifier = Modifier.tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1f),
                     ) {
-                        Text(if (storyBusy) "Создаём…" else "Сторис 9:16")
+                        Text(if (storyRendering) "Создаём…" else "Сторис 9:16")
                     }
                 }
             }
@@ -538,7 +553,7 @@ fun DeepAnalyticsProfileCard(
 
     storyPreviewBitmap?.let { bmp ->
         Dialog(
-            onDismissRequest = { storyPreviewBitmap = null },
+            onDismissRequest = { if (!storySaving) storyPreviewBitmap = null },
             properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
             Surface(
@@ -547,7 +562,7 @@ fun DeepAnalyticsProfileCard(
                 modifier = Modifier.padding(16.dp).widthIn(max = 360.dp).fillMaxWidth(),
             ) {
                 Column(
-                    Modifier.padding(14.dp),
+                    Modifier.verticalScroll(rememberScrollState()).padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
@@ -563,15 +578,18 @@ fun DeepAnalyticsProfileCard(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         if (!isTv) {
                             Button(
-                                enabled = !storyBusy,
+                                enabled = !storySaving,
                                 onClick = {
-                                    if (storyBusy) return@Button
-                                    storyBusy = true
+                                    if (storySaving) return@Button
+                                    storySaving = true
                                     scope.launch {
-                                        val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                            saveStoryBitmapToGallery(context, bmp, analytics.nick)
+                                        val saved = try {
+                                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                saveStoryBitmapToGallery(context, bmp, analytics.nick)
+                                            }
+                                        } finally {
+                                            storySaving = false
                                         }
-                                        storyBusy = false
                                         Toast.makeText(
                                             context,
                                             if (saved) "Сохранено в Галерею (Pictures/AniPulse)" else "Не удалось сохранить PNG",
@@ -580,9 +598,10 @@ fun DeepAnalyticsProfileCard(
                                     }
                                 },
                                 modifier = Modifier.weight(1f),
-                            ) { Text(if (storyBusy) "Сохраняем…" else "В галерею") }
+                            ) { Text(if (storySaving) "Сохраняем…" else "В галерею") }
                         }
                         OutlinedButton(
+                            enabled = !storySaving,
                             onClick = { storyPreviewBitmap = null },
                             modifier = Modifier.weight(1f).tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1f),
                         ) { Text("Закрыть") }
