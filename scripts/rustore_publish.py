@@ -97,8 +97,12 @@ def _api_json(method: str, path: str, jwe: str, body: dict | None = None) -> dic
     if raw is not None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(f"{RUSTORE_API}{path}", data=raw, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"RuStore HTTP {exc.code} on {method} {path}: {err_body}") from exc
 
 
 def _upload_apk_multipart(path: str, jwe: str, apk_path: Path) -> dict:
@@ -134,6 +138,11 @@ def main() -> int:
     ap.add_argument("--replace-draft", action="store_true", help="Удалить существующий DRAFT перед созданием нового")
     ap.add_argument("--apk", type=Path, help="Путь к подписанному rustoreRelease APK")
     ap.add_argument("--whats-new", default="", help="Описание изменений для пользователей (до 500 символов)")
+    ap.add_argument("--whats-new-file", type=Path, help="Файл UTF-8 с текстом «Что нового» (до 500 символов)")
+    ap.add_argument("--short-description", default="", help="Краткое описание приложения для ASO (до 80 символов)")
+    ap.add_argument("--short-description-file", type=Path, help="Файл UTF-8 с кратким описанием (до 80 символов)")
+    ap.add_argument("--full-description", default="", help="Полное описание приложения для ASO (до 4000 символов)")
+    ap.add_argument("--full-description-file", type=Path, help="Файл UTF-8 с полным описанием (до 4000 символов)")
     ap.add_argument("--publish-type", choices=["MANUAL", "INSTANTLY", "DELAYED"], default="INSTANTLY")
     ap.add_argument("--submit", action="store_true", help="Сразу отправить черновик на модерацию")
     args = ap.parse_args()
@@ -166,15 +175,25 @@ def main() -> int:
                 del_resp = _api_json("DELETE", f"/public/v1/application/{pkg}/version/{v['versionId']}", jwe)
                 print(f"Удалён старый черновик version_id={v['versionId']} ({v.get('versionName')}): code={del_resp.get('code')}")
 
+    whats_new = args.whats_new_file.read_text(encoding="utf-8").strip() if args.whats_new_file else args.whats_new.strip()
+    short_desc = args.short_description_file.read_text(encoding="utf-8").strip() if args.short_description_file else args.short_description.strip()
+    full_desc = args.full_description_file.read_text(encoding="utf-8").strip() if args.full_description_file else args.full_description.strip()
+
+    draft_payload: dict[str, object] = {
+        "appType": "MAIN",
+        "publishType": args.publish_type,
+        "whatsNew": whats_new[:500],
+    }
+    if short_desc:
+        draft_payload["shortDescription"] = short_desc[:80]
+    if full_desc:
+        draft_payload["fullDescription"] = full_desc[:4000]
+
     draft_resp = _api_json(
         "POST",
         f"/public/v1/application/{pkg}/version",
         jwe,
-        {
-            "appType": "MAIN",
-            "publishType": args.publish_type,
-            "whatsNew": args.whats_new[:500],
-        },
+        draft_payload,
     )
     version_id = draft_resp.get("body")
     if not version_id:
