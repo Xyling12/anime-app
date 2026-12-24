@@ -61,13 +61,26 @@ const dataPath = (name) => pathModule.join(DATA_DIR, name);
 const FEATURE_VOTES_FILE = dataPath('feature-votes.json');
 const watchPartyHub = createWatchPartyHub();
 
+function normalizeShikimoriScore(raw) {
+  if (typeof raw !== 'string') return raw;
+  const trimmed = raw.trim();
+  if (!/^\d+\.\d{3,}$/.test(trimmed)) return raw;
+  const num = Number(trimmed);
+  if (!Number.isFinite(num) || num < 0 || num > 10) return raw;
+  return num === 0 ? '0.0' : num.toFixed(2);
+}
+
 function sanitizeShikimoriPayload(value) {
   // Shikimori иногда возвращает `"english":[null]` / `"japanese":[null]` / `"synonyms":[null]`
-  // (например, у части спешлов/спин-оффов Киберпанка), что роняет строгий List<String> в Android.
+  // (например, у части спешлов/спин-оффов Киберпанка), что роняет строгий List<String> в Android,
+  // а также `"score":"8.720000000"` с 9 знаками после запятой.
   if (!value || typeof value !== 'object') return value;
   if (Array.isArray(value)) {
     for (const item of value) sanitizeShikimoriPayload(item);
     return value;
+  }
+  if (typeof value.score === 'string') {
+    value.score = normalizeShikimoriScore(value.score);
   }
   for (const key of ['english', 'japanese', 'synonyms']) {
     if (Array.isArray(value[key])) {
@@ -1915,6 +1928,130 @@ async function handleAuth(req, res, path) {
     }
     if (tooMany(userActionHits, 'oauth-link:' + user.id, 5, 10 * 60 * 1000)) return jsonRes(res, 429, { error: 'rate limit' });
     return jsonRes(res, 200, { code: createOAuthCode('link', { userId: user.id }, 5 * 60 * 1000) });
+  }
+  if (path === 'bind-email-request' && req.method === 'POST') {
+    const user = authUserEarly(req);
+    if (!user) return jsonRes(res, 401, { error: 'Не авторизован' });
+    if (!String(user.email || '').endsWith('@social.anipulse')) {
+      return jsonRes(res, 400, { error: 'Почта уже привязана к аккаунту' });
+    }
+    const b = await readBody(req);
+    const email = String((b && b.email) || '').trim().toLowerCase();
+    if (!email || email.length > 120 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || email.endsWith('@social.anipulse')) {
+      return jsonRes(res, 400, { error: 'Некорректная почта' });
+    }
+    if (
+      tooMany(userActionHits, 'be-min:' + user.id, 1, 60 * 1000) ||
+      tooMany(userActionHits, 'be-hr:' + user.id, 3, 60 * 60 * 1000) ||
+      tooMany(userActionHits, 'be-day:' + user.id, 5, 24 * 60 * 60 * 1000) ||
+      tooMany(forgotEmailHits, 'be-mail:' + email, 3, 60 * 60 * 1000)
+    ) {
+      return jsonRes(res, 429, { error: 'Слишком много запросов кода — попробуйте позже' });
+    }
+    const reqOut = await withUsersLock(() => {
+      const db = loadUsers();
+      const u = db.users.find(x => x.id === user.id);
+      if (!u) return { status: 401, body: { error: 'Не авторизован' } };
+      if (!String(u.email || '').endsWith('@social.anipulse')) {
+        return { status: 400, body: { error: 'Почта уже привязана к аккаунту' } };
+      }
+      if (db.users.some(x => x.id !== u.id && String(x.email || '').trim().toLowerCase() === email)) {
+        return { status: 409, body: { error: 'Почта уже зарегистрирована' } };
+      }
+      u.bindEmailPending = email;
+      u.bindEmailCode = String(crypto.randomInt(100000, 1000000));
+      u.bindEmailExp = Date.now() + 15 * 60 * 1000;
+      u.bindEmailAttempts = 0;
+      saveUsers(db);
+      sendMail(
+        email,
+        'Привязка почты AniPulse',
+        'Код для привязки почты и установки пароля: ' + u.bindEmailCode + '\n\nКод действует 15 минут. Если это были не вы — просто проигнорируйте письмо.',
+      );
+      return { status: 200, body: { ok: true } };
+    });
+    return jsonRes(res, reqOut.status, reqOut.body);
+  }
+  if (path === 'bind-email-confirm' && req.method === 'POST') {
+    const user = authUserEarly(req);
+    if (!user) return jsonRes(res, 401, { error: 'Не авторизован' });
+    if (
+      tooMany(userActionHits, 'be-cf:' + user.id, 10, 15 * 60 * 1000) ||
+      tooMany(authIpHits, 'be-cf-ip:' + clientIp(req), 20, 15 * 60 * 1000)
+    ) {
+      return jsonRes(res, 429, { error: 'Слишком много попыток — попробуйте позже' });
+    }
+    const b = await readBody(req);
+    const email = String((b && b.email) || '').trim().toLowerCase();
+    const code = String((b && b.code) || '').trim();
+    const password = String((b && b.password) || '');
+    if (!email || !code || email.length > 120 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || email.endsWith('@social.anipulse')) {
+      return jsonRes(res, 400, { error: 'Укажите почту и код' });
+    }
+    if (password.length < 8 || password.length > 128) {
+      return jsonRes(res, 400, { error: 'Пароль: 8–128 символов' });
+    }
+    const preCheck = await withUsersLock(() => {
+      const db = loadUsers();
+      const u = db.users.find(x => x.id === user.id);
+      if (!u) return { status: 401, body: { error: 'Не авторизован' } };
+      if (!String(u.email || '').endsWith('@social.anipulse')) {
+        return { status: 400, body: { error: 'Почта уже привязана к аккаунту' } };
+      }
+      if ((u.bindEmailAttempts || 0) >= 5) {
+        delete u.bindEmailPending; delete u.bindEmailCode; delete u.bindEmailExp; delete u.bindEmailAttempts;
+        saveUsers(db);
+        return { status: 429, body: { error: 'Слишком много попыток — запросите новый код' } };
+      }
+      if (!u.bindEmailPending || u.bindEmailPending !== email || !sameCode(code, u.bindEmailCode) || (u.bindEmailExp || 0) < Date.now()) {
+        u.bindEmailAttempts = (u.bindEmailAttempts || 0) + 1;
+        if (u.bindEmailAttempts >= 5) {
+          delete u.bindEmailPending; delete u.bindEmailCode; delete u.bindEmailExp; delete u.bindEmailAttempts;
+          saveUsers(db);
+          return { status: 429, body: { error: 'Слишком много попыток — запросите новый код' } };
+        }
+        saveUsers(db);
+        return { status: 400, body: { error: 'Неверный или просроченный код' } };
+      }
+      if (db.users.some(x => x.id !== u.id && String(x.email || '').trim().toLowerCase() === email)) {
+        return { status: 409, body: { error: 'Почта уже зарегистрирована' } };
+      }
+      return { status: 200 };
+    });
+    if (preCheck.status !== 200) return jsonRes(res, preCheck.status, preCheck.body);
+    let newHash;
+    try {
+      newHash = await hashPassword(password);
+    } catch (e) {
+      if (e && e.code === 'SCRYPT_BUSY') return jsonRes(res, 503, { error: 'Сервер перегружен, попробуйте через пару секунд' });
+      throw e;
+    }
+    const confirmOut = await withUsersLock(() => {
+      const db = loadUsers();
+      const u = db.users.find(x => x.id === user.id);
+      if (!u) return { status: 401, body: { error: 'Не авторизован' } };
+      if (!String(u.email || '').endsWith('@social.anipulse')) {
+        return { status: 400, body: { error: 'Почта уже привязана к аккаунту' } };
+      }
+      if (!u.bindEmailPending || u.bindEmailPending !== email || (u.bindEmailAttempts || 0) >= 5 || !sameCode(code, u.bindEmailCode) || (u.bindEmailExp || 0) < Date.now()) {
+        return { status: 400, body: { error: 'Неверный или просроченный код' } };
+      }
+      if (db.users.some(x => x.id !== u.id && String(x.email || '').trim().toLowerCase() === email)) {
+        return { status: 409, body: { error: 'Почта уже зарегистрирована' } };
+      }
+      u.email = email;
+      u.emailVerified = true;
+      u.pass = newHash;
+      // ВАЖНО: сохраняем привязки OAuth (u.linked), чтобы вход через Яндекс/VK продолжал работать.
+      delete u.bindEmailPending; delete u.bindEmailCode; delete u.bindEmailExp; delete u.bindEmailAttempts;
+      u.tv = (u.tv || 0) + 1;
+      saveUsers(db);
+      return { status: 200, userId: u.id, email: u.email };
+    });
+    if (confirmOut.status !== 200) return jsonRes(res, confirmOut.status, confirmOut.body);
+    const token = makeToken(confirmOut.userId);
+    setSessionCookie(req, res, token);
+    return jsonRes(res, 200, { ok: true, token, email: confirmOut.email, emailVerified: true });
   }
   if (path === 'unlink' && req.method === 'POST') {
     const user = authUserEarly(req);

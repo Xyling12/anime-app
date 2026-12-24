@@ -825,8 +825,8 @@ private fun AnimeRail(
                             rating = anime.rating,
                             showFallback = false,
                         )
-                        anime.score?.takeIf { (it.toDoubleOrNull() ?: 0.0) > 0.0 }?.let {
-                            RatingBadge("★ $it", Color(0xFFF5C542), Modifier.align(Alignment.TopStart))
+                        com.anipulse.app.ui.common.formatShikimoriScore(anime.score)?.let { formattedScore ->
+                            RatingBadge("★ $formattedScore", Color(0xFFF5C542), Modifier.align(Alignment.TopStart))
                         }
                     }
                 }

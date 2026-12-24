@@ -211,6 +211,8 @@ fun TitleScreen(
             nextCount = nextEpisodes.size,
             seasonCount = seasonEpisodes.size,
             isPlusActive = state.isPlusActive,
+            downloadQuality = state.downloadQuality,
+            onSelectQuality = viewModel::setDownloadQuality,
             onDownloadNext = { viewModel.nextDownloadEpisodes().forEach(viewModel::startDownload) },
             onDownloadSeason = { viewModel.seasonDownloadEpisodes().forEach(viewModel::startDownload) },
             onDownload = viewModel::startDownload,
@@ -354,8 +356,8 @@ fun TitleScreen(
                         }
                         if (d != null) {
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                d.score?.takeIf { (it.toDoubleOrNull() ?: 0.0) > 0 }?.let {
-                                    Text("★ $it Shikimori", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = com.anipulse.app.ui.theme.AniPulseTokens.RatingGold)
+                                com.anipulse.app.ui.common.formatShikimoriScore(d.score)?.let { formattedScore ->
+                                    Text("★ $formattedScore Shikimori", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = com.anipulse.app.ui.theme.AniPulseTokens.RatingGold)
                                 }
                                 state.ratingAvg?.let {
                                     Text(

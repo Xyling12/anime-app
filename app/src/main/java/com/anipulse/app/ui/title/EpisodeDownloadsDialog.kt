@@ -1,6 +1,7 @@
 package com.anipulse.app.ui.title
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -61,6 +63,8 @@ internal fun EpisodeDownloadsDialog(
     nextCount: Int,
     seasonCount: Int = 0,
     isPlusActive: Boolean = false,
+    downloadQuality: Int = 0,
+    onSelectQuality: (Int) -> Unit = {},
     onDownloadNext: () -> Unit,
     onDownloadSeason: () -> Unit = {},
     onDownload: (Int) -> Unit,
@@ -104,6 +108,29 @@ internal fun EpisodeDownloadsDialog(
                     }
                     IconButton(onClick = onDismiss, modifier = Modifier.tvFocusHighlight(CircleShape)) {
                         Icon(Icons.Filled.Close, contentDescription = "Закрыть")
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = if (downloadQuality in setOf(360, 480)) {
+                            "Качество загрузки · экономия памяти и трафика"
+                        } else {
+                            "Качество загрузки"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf(0 to "Как в плеере", 360 to "360p", 480 to "480p", 720 to "720p", 1080 to "1080p").forEach { (q, label) ->
+                            com.anipulse.app.ui.common.PillChip(
+                                selected = downloadQuality == q,
+                                onClick = { onSelectQuality(q) },
+                                label = label,
+                            )
+                        }
                     }
                 }
                 if (nextCount > 1) {

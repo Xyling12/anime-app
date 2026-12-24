@@ -219,8 +219,8 @@ fun CatalogScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        anime.score?.takeIf { (it.toDoubleOrNull() ?: 0.0) > 0.0 }?.let {
-                            Text("★ $it", style = MaterialTheme.typography.labelSmall, color = com.anipulse.app.ui.theme.AniPulseTokens.RatingGold)
+                        com.anipulse.app.ui.common.formatShikimoriScore(anime.score)?.let { formattedScore ->
+                            Text("★ $formattedScore", style = MaterialTheme.typography.labelSmall, color = com.anipulse.app.ui.theme.AniPulseTokens.RatingGold)
                         }
                     }
                 }
@@ -542,7 +542,7 @@ fun PosterCard(anime: ShikiAnime, onClick: () -> Unit, pulseRating: Double? = nu
                 rating = anime.rating,
                 showFallback = false,
             )
-            anime.score?.takeIf { (it.toDoubleOrNull() ?: 0.0) > 0.0 }?.let { score ->
+            com.anipulse.app.ui.common.formatShikimoriScore(anime.score)?.let { score ->
                 Surface(
                     modifier = Modifier
                         .align(Alignment.TopStart)

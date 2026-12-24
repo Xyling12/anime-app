@@ -43,6 +43,7 @@ data class TitleState(
     val downloadedEpisodes: Set<Int> = emptySet(),
     val activeDownloads: Map<Int, Int?> = emptyMap(),
     val preparingDownloads: Set<Int> = emptySet(),
+    val downloadQuality: Int = 0, // 0 = как в плеере, либо 360/480/720/1080
     val downloadMessage: String? = null,           // итог загрузки для тоста (null = показывать нечего)
     // Соцчасть
     val ratingAvg: Double? = null,
@@ -132,6 +133,7 @@ class TitleViewModel @Inject constructor(
                 myNick = settings.authNick,
                 isAdmin = settings.authAdmin,
                 episodeNotifyEnabled = animeId.toString() in settings.episodeNotifyIds,
+                downloadQuality = com.anipulse.app.data.PlayerUiPrefs.getDownloadQuality(context),
             )
         }
         loadSocial()
@@ -344,7 +346,7 @@ class TitleViewModel @Inject constructor(
         return Favorite(
             animeId = animeId,
             title = d?.russian?.ifBlank { null } ?: d?.name ?: "",
-            score = d?.score,
+            score = com.anipulse.app.ui.common.formatShikimoriScore(d?.score) ?: d?.score,
             status = status,
         )
     }
@@ -419,16 +421,23 @@ class TitleViewModel @Inject constructor(
         )
     }
 
+    fun setDownloadQuality(quality: Int) {
+        com.anipulse.app.data.PlayerUiPrefs.setDownloadQuality(context, quality)
+        val safe = com.anipulse.app.data.PlayerUiPrefs.getDownloadQuality(context)
+        _state.update { it.copy(downloadQuality = safe) }
+    }
+
     fun startDownload(episode: Int) {
         val state = _state.value
         if (episode !in 1..episodeCount() || state.isDownloadActive(episode) || episode in state.downloadedEpisodes) return
         val dub = state.selectedDub ?: state.dubs.firstOrNull() ?: return
         val details = state.details ?: return
         val title = details.russian?.ifBlank { null } ?: details.name
+        val targetQuality = if (state.downloadQuality > 0) state.downloadQuality else settings.preferredQuality
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
                 val stream = downloadStreamMutex.withLock { repo.episodeStream(dub, episode) }
-                val url = stream?.let { video -> video.pickQuality(settings.preferredQuality)?.let(video.byQuality::get) }
+                val url = stream?.let { video -> video.pickQuality(targetQuality)?.let(video.byQuality::get) }
                 if (url.isNullOrBlank()) {
                     downloadManager.reportError(
                         animeId, episode, "Не удалось получить ссылку на видео. Попробуйте другую озвучку",

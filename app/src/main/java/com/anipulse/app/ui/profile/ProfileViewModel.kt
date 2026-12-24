@@ -85,6 +85,10 @@ data class ProfileState(
     val emailVerified: Boolean = true,
     val verifyBusy: Boolean = false,
     val verifyMessage: String? = null,
+    val bindEmailBusy: Boolean = false,
+    val bindEmailCodeSent: Boolean = false,
+    val bindEmailError: String? = null,
+    val bindEmailSuccess: String? = null,
     val resendCooldownSec: Int = 0,
     val bio: String = "",
     val favoriteGenre: String = "",
@@ -641,6 +645,85 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
+    fun resetBindEmailState() {
+        _state.update {
+            it.copy(
+                bindEmailBusy = false,
+                bindEmailCodeSent = false,
+                bindEmailError = null,
+                bindEmailSuccess = null,
+            )
+        }
+    }
+
+    fun requestBindEmail(email: String) {
+        val token = settings.authToken ?: return
+        val clean = email.trim().lowercase()
+        if (!Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(clean) || clean.endsWith("@social.anipulse")) {
+            _state.update { it.copy(bindEmailError = "Укажите корректную почту") }
+            return
+        }
+        _state.update { it.copy(bindEmailBusy = true, bindEmailError = null, bindEmailSuccess = null) }
+        viewModelScope.launch {
+            runCatching {
+                gateway.requestBindEmail("Bearer $token", com.anipulse.app.data.BindEmailRequestDto(clean))
+            }.onSuccess {
+                _state.update { it.copy(bindEmailBusy = false, bindEmailCodeSent = true, bindEmailError = null) }
+            }.onFailure { e ->
+                _state.update {
+                    it.copy(bindEmailBusy = false, bindEmailError = extractHttpError(e) ?: "Не удалось отправить код")
+                }
+            }
+        }
+    }
+
+    fun confirmBindEmail(email: String, code: String, password: String, onSuccess: () -> Unit = {}) {
+        val token = settings.authToken ?: return
+        val cleanEmail = email.trim().lowercase()
+        val cleanCode = code.trim()
+        if (cleanCode.length < 6) {
+            _state.update { it.copy(bindEmailError = "Введите 6-значный код из письма") }
+            return
+        }
+        if (password.length < 8 || password.length > 128) {
+            _state.update { it.copy(bindEmailError = "Пароль: от 8 до 128 символов") }
+            return
+        }
+        _state.update { it.copy(bindEmailBusy = true, bindEmailError = null, bindEmailSuccess = null) }
+        viewModelScope.launch {
+            runCatching {
+                gateway.confirmBindEmail(
+                    "Bearer $token",
+                    com.anipulse.app.data.BindEmailConfirmDto(cleanEmail, cleanCode, password),
+                )
+            }.onSuccess { resp ->
+                if (!resp.ok || resp.token.isNullOrBlank() || resp.email.isNullOrBlank()) {
+                    _state.update { it.copy(bindEmailBusy = false, bindEmailError = resp.error ?: "Не удалось привязать почту") }
+                } else {
+                    settings.authToken = resp.token
+                    settings.authEmail = resp.email
+                    _state.update {
+                        it.copy(
+                            bindEmailBusy = false,
+                            bindEmailCodeSent = false,
+                            bindEmailError = null,
+                            bindEmailSuccess = "Почта и пароль привязаны. Вход через Яндекс/VK сохранён.",
+                            email = resp.email,
+                            emailVerified = true,
+                        )
+                    }
+                    notifyAuthChanged()
+                    refreshMe()
+                    onSuccess()
+                }
+            }.onFailure { e ->
+                _state.update {
+                    it.copy(bindEmailBusy = false, bindEmailError = extractHttpError(e) ?: "Не удалось привязать почту")
+                }
+            }
+        }
+    }
+
     fun verifyEmail(code: String) {
         val token = settings.authToken ?: return
         val clean = code.trim()
@@ -890,7 +973,7 @@ class ProfileViewModel @Inject constructor(
         _state.update { it.copy(preferredDubType = safe) }
     }
     fun setPreferredQuality(quality: Int) {
-        val safe = if (quality in listOf(0, 480, 720, 1080)) quality else 0
+        val safe = if (quality in listOf(0, 360, 480, 720, 1080)) quality else 0
         settings.preferredQuality = safe
         _state.update { it.copy(preferredQuality = safe) }
     }

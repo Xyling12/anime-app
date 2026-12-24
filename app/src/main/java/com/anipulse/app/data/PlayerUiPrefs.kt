@@ -10,6 +10,7 @@ object PlayerUiPrefs {
     private const val PREFS_NAME = "anipulse_player_ui"
     private const val KEY_ANIME4K = "anime4k_enabled"
     private const val KEY_AUTO_SKIP_ENDING = "auto_skip_ending"
+    private const val KEY_DOWNLOAD_QUALITY = "download_quality"
     private const val KEY_ACCENT_THEME = "plus_accent_theme"
     private const val KEY_VIDEO_GRADE = "plus_video_grade"
     private const val KEY_ACTIVE_PROFILE = "active_family_profile"
@@ -86,6 +87,17 @@ object PlayerUiPrefs {
 
     fun setAutoSkipEnding(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_AUTO_SKIP_ENDING, enabled).apply()
+    }
+
+    /** Предпочтительное качество для офлайн-загрузок (0 = как в плеере, либо 360/480/720/1080). */
+    fun getDownloadQuality(context: Context): Int {
+        val v = prefs(context).getInt(KEY_DOWNLOAD_QUALITY, 0)
+        return if (v in setOf(0, 360, 480, 720, 1080)) v else 0
+    }
+
+    fun setDownloadQuality(context: Context, quality: Int) {
+        val safe = if (quality in setOf(0, 360, 480, 720, 1080)) quality else 0
+        prefs(context).edit().putInt(KEY_DOWNLOAD_QUALITY, safe).apply()
     }
 
     fun getDismissedAnnouncementId(context: Context): String? =

@@ -350,6 +350,21 @@ data class MeResponse(
 data class VerifyRequest(val code: String)
 
 @Serializable
+data class BindEmailRequestDto(val email: String)
+
+@Serializable
+data class BindEmailConfirmDto(val email: String, val code: String, val password: String)
+
+@Serializable
+data class BindEmailConfirmResponse(
+    val ok: Boolean = false,
+    val token: String? = null,
+    val email: String? = null,
+    val emailVerified: Boolean = false,
+    val error: String? = null,
+)
+
+@Serializable
 data class AdminDeleteChatRequest(val id: Long)
 
 @Serializable
@@ -1214,6 +1229,18 @@ interface GatewayApi {
         @retrofit2.http.Header("Authorization") bearer: String,
         @retrofit2.http.Body body: VerifyRequest,
     ): kotlinx.serialization.json.JsonObject
+
+    @retrofit2.http.POST("auth/bind-email-request")
+    suspend fun requestBindEmail(
+        @retrofit2.http.Header("Authorization") bearer: String,
+        @retrofit2.http.Body body: BindEmailRequestDto,
+    ): kotlinx.serialization.json.JsonObject
+
+    @retrofit2.http.POST("auth/bind-email-confirm")
+    suspend fun confirmBindEmail(
+        @retrofit2.http.Header("Authorization") bearer: String,
+        @retrofit2.http.Body body: BindEmailConfirmDto,
+    ): BindEmailConfirmResponse
 
     @retrofit2.http.POST("auth/resend")
     suspend fun resendCode(@retrofit2.http.Header("Authorization") bearer: String): kotlinx.serialization.json.JsonObject

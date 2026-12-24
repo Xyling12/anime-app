@@ -195,6 +195,11 @@ private fun ProfileRedesign(
     var deletePassword by remember { mutableStateOf("") }
     var unlinkProvider by remember { mutableStateOf<String?>(null) }
     var unlinkPassword by remember { mutableStateOf("") }
+    var bindEmailDialog by remember { mutableStateOf(false) }
+    var bindEmailInput by remember { mutableStateOf("") }
+    var bindEmailCode by remember { mutableStateOf("") }
+    var bindEmailPassword by remember { mutableStateOf("") }
+    var bindEmailShowPass by remember { mutableStateOf(false) }
     var avatarDialog by remember { mutableStateOf(false) }
     var cropBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var selectedLeaderboardNick by remember { mutableStateOf<String?>(null) }
@@ -347,6 +352,23 @@ private fun ProfileRedesign(
                             }
                         }
                     }
+                    val isSocialAccount = state.email.orEmpty().endsWith("@social.anipulse", ignoreCase = true)
+                    if (isSocialAccount) {
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = {
+                                profileDialog = null
+                                bindEmailCode = ""
+                                bindEmailPassword = ""
+                                viewModel.resetBindEmailState()
+                                bindEmailDialog = true
+                            },
+                            modifier = Modifier.fillMaxWidth().height(44.dp).tvFocusHighlight(RoundedCornerShape(10.dp)),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("Добавить почту и пароль", maxLines = 1)
+                        }
+                    }
                     Spacer(Modifier.height(18.dp))
                     OutlinedButton(
                         onClick = { viewModel.logout(); profileDialog = null },
@@ -387,6 +409,114 @@ private fun ProfileRedesign(
             defaultContact = state.email.orEmpty(),
             onDismiss = { bugReportOpen = false; viewModel.clearBugReport() },
             onSend = viewModel::sendBugReport,
+        )
+    }
+    if (bindEmailDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!state.bindEmailBusy) {
+                    bindEmailDialog = false
+                    viewModel.resetBindEmailState()
+                }
+            },
+            title = { Text("Добавить почту и пароль") },
+            text = {
+                SecureDialogWindow()
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        "Привязка Яндекс или VK сохранится. После подтверждения можно входить на ТВ и сайте по почте и паролю.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (!state.bindEmailCodeSent) {
+                        OutlinedTextField(
+                            value = bindEmailInput,
+                            onValueChange = { bindEmailInput = it },
+                            label = { Text("Почта") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        Text(
+                            "Код отправлен на ${bindEmailInput.trim()} (действует 15 минут).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedTextField(
+                            value = bindEmailCode,
+                            onValueChange = { bindEmailCode = it.filter(Char::isDigit).take(6) },
+                            label = { Text("6-значный код") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = bindEmailPassword,
+                            onValueChange = { bindEmailPassword = it },
+                            label = { Text("Пароль (от 8 символов)") },
+                            singleLine = true,
+                            visualTransformation = if (bindEmailShowPass) {
+                                androidx.compose.ui.text.input.VisualTransformation.None
+                            } else {
+                                androidx.compose.ui.text.input.PasswordVisualTransformation()
+                            },
+                            trailingIcon = {
+                                TextButton(onClick = { bindEmailShowPass = !bindEmailShowPass }) {
+                                    Text(if (bindEmailShowPass) "Скрыть" else "Показать", style = MaterialTheme.typography.labelSmall)
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    state.bindEmailError?.let { err ->
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    state.bindEmailSuccess?.let { msg ->
+                        Text(msg, style = MaterialTheme.typography.bodySmall, color = Color(0xFF10B981))
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !state.bindEmailBusy && if (!state.bindEmailCodeSent) {
+                        bindEmailInput.isNotBlank()
+                    } else {
+                        bindEmailCode.length == 6 && bindEmailPassword.length >= 8
+                    },
+                    onClick = {
+                        if (!state.bindEmailCodeSent) {
+                            viewModel.requestBindEmail(bindEmailInput)
+                        } else {
+                            viewModel.confirmBindEmail(bindEmailInput, bindEmailCode, bindEmailPassword) {
+                                bindEmailDialog = false
+                                bindEmailCode = ""
+                                bindEmailPassword = ""
+                            }
+                        }
+                    },
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp)),
+                ) {
+                    Text(
+                        when {
+                            state.bindEmailBusy -> "Подождите…"
+                            !state.bindEmailCodeSent -> "Получить код"
+                            else -> "Сохранить"
+                        },
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !state.bindEmailBusy,
+                    onClick = {
+                        bindEmailDialog = false
+                        viewModel.resetBindEmailState()
+                    },
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                ) { Text("Закрыть") }
+            },
         )
     }
     if (deleteAccountConfirm) {
@@ -937,7 +1067,7 @@ private fun ProfileRedesign(
                         Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        listOf(0 to "Авто", 1080 to "1080p", 720 to "720p", 480 to "480p").forEach { (q, label) ->
+                        listOf(0 to "Авто", 1080 to "1080p", 720 to "720p", 480 to "480p", 360 to "360p").forEach { (q, label) ->
                             com.anipulse.app.ui.common.PillChip(
                                 selected = state.preferredQuality == q,
                                 onClick = { viewModel.setPreferredQuality(q) },

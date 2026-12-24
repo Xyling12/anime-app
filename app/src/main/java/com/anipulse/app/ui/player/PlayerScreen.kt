@@ -525,14 +525,18 @@ private fun NativePlayer(
     var videoBounds by remember { mutableStateOf<android.graphics.Rect?>(null) }
 
     val exo = remember {
-        // Больше буфера → меньше рывков/перебуферизации на нестабильной сети и медленных CDN.
+        // Адаптивный лимит буфера по классу памяти устройства: предотвращает OOM на 32-bit ТВ (heap 160 МБ)
+        // и бюджетных смартфонах, сохраняя плавный запас против перебуферизации.
+        val buf = PlayerBufferPolicy.forContext(context)
         val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 30_000,
-                /* maxBufferMs = */ 120_000,
-                /* bufferForPlaybackMs = */ 2_000,
-                /* bufferForPlaybackAfterRebufferMs = */ 4_000,
+                /* minBufferMs = */ buf.minBufferMs,
+                /* maxBufferMs = */ buf.maxBufferMs,
+                /* bufferForPlaybackMs = */ buf.bufferForPlaybackMs,
+                /* bufferForPlaybackAfterRebufferMs = */ buf.bufferForPlaybackAfterRebufferMs,
             )
+            .setTargetBufferBytes(buf.targetBufferBytes)
+            .setPrioritizeTimeOverSizeThresholds(buf.prioritizeTimeOverSizeThresholds)
             .build()
         val audioAttrs = AudioAttributes.Builder()
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)

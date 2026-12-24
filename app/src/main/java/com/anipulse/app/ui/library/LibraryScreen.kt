@@ -740,8 +740,8 @@ private fun LibraryCard(
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        score?.takeIf { (it.toDoubleOrNull() ?: 0.0) > 0.0 }?.let {
-                            Text("★ $it", style = MaterialTheme.typography.labelSmall, color = com.anipulse.app.ui.theme.AniPulseTokens.RatingGold)
+                        com.anipulse.app.ui.common.formatShikimoriScore(score)?.let { formattedScore ->
+                            Text("★ $formattedScore", style = MaterialTheme.typography.labelSmall, color = com.anipulse.app.ui.theme.AniPulseTokens.RatingGold)
                         }
                         pulseRating?.let {
                             Text(

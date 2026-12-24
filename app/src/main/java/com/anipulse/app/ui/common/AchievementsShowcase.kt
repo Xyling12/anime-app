@@ -72,6 +72,13 @@ fun pluralRu(n: Int, one: String, few: String, many: String): String {
     }
 }
 
+/** Нормализует сырую оценку Shikimori (включая строки вида "8.720000000") в аккуратный формат "8.72". */
+fun formatShikimoriScore(raw: String?): String? {
+    val v = raw?.trim()?.toDoubleOrNull() ?: return null
+    if (!v.isFinite() || v <= 0.0 || v > 10.0) return null
+    return String.format(java.util.Locale.US, "%.2f", v)
+}
+
 fun buildLocalPreviewAchievements(
     episodesWatched: Int,
     watchHours: Int,
