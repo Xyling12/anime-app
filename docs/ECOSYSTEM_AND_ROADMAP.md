@@ -1,6 +1,6 @@
 # Паспорт экосистемы и план работ AniPulse
 
-Сводный документ, связывающий три репозитория и два боевых узла платформы **AniPulse** в единый инженерный конвейер и фиксирующий актуальное состояние проекта на **22 декабря 2026** (подготовлен и выпущен релиз APK **`1.2.7 / 43`**, единый статус **«Хранитель»**, веб + шлюз + Telegram + VK синхронизированы).
+Сводный документ, связывающий три репозитория и два боевых узла платформы **AniPulse** в единый инженерный конвейер и фиксирующий актуальное состояние проекта на **24 декабря 2026** (опубликован релиз **`1.2.7 / 43`** на OTA/вебе/Telegram/4PDA, в RuStore и Яндекс ТВ — на модерации; подготовлен конвейер и спецификация волны **`1.2.8 / 44`** [`docs/V128_FEEDBACK_SPEC.md`](V128_FEEDBACK_SPEC.md)).
 
 ---
 
@@ -79,7 +79,7 @@ python e:\project\project\anime-app\scripts\rustore_publish.py --list
 4. **Релиз `1.2.7 (сборка 43, 22 декабря 2026)`**:
    - Единый срочный статус **«Хранитель»**, компактный профиль со складными разделами, объявления и фоновые уведомления с VPS (WorkManager без Google/Firebase), QR-вход на Android TV, пакетная загрузка до 12 серий, «Смотреть вместе», семейные профили, история просмотра и полный аудит SEO/GEO/CWV/безопасности.
    - **OTA (`anipulsetv.ru`)**, веб, **Telegram (`@anipulsetv`, `#470`, `message_id=719`)** и **4PDA (`showtopic=1130694`, вложение `36834361`)** — опубликованы на `1.2.7 (43)`.
-   - **RuStore (`com.anipulse.app`, `version_id=2065054031`)** — отправлена `1.2.7 (43)` на модерацию вместе с обновлённым ASO (`shortDescription` + `fullDescription` из [`docs/RUSTORE_ASO.md`](RUSTORE_ASO.md), без упоминаний VPN/прокси/зеркал); предыдущая `1.2.6` была отклонена модератором по п. 6.4 за фразу про VPN/прокси в «Что нового».
+   - **RuStore (`com.anipulse.app`, `version_id=2065054031`)** — отправлена `1.2.7 (43)` на модерацию вместе с обновлённым ASO (`shortDescription` + `fullDescription` из [`docs/RUSTORE_ASO.md`](RUSTORE_ASO.md), без упоминаний VPN/прокси/зеркал); предыдущая `1.2.6` была отклонена модератором по п. 6.4 за фразу про VPN/прокси в «Что нового». Все **`11/11`** отзывов RuStore отвечены через API; в [`scripts/rustore_publish.py`](../scripts/rustore_publish.py) встроен автоматический фильтр стоп-слов п. 6.4.
    - **Яндекс ТВ (`dialogs.yandex.ru/developer/tv-apps`)** — `1.2.6 (42)` опубликована (`42 • 23/12/26`, закрывает краш Anime4K на ТВ), следом `1.2.7 (43)` с обновлённым описанием (`55` + `1 757` симв.) отправлена на модерацию.
 5. **YouTube Shorts (`@AniPulseTvRu`, `300` подписчиков)**:
    - Автозалив YouTube API на паузе (`YOUTUBE_UPLOAD_PAUSED=1`, `YT_AUTO_COMMENT=0`), VK и TikTok работают автоматически.
@@ -106,9 +106,11 @@ python e:\project\project\anime-app\scripts\rustore_publish.py --list
    - Заявка отправлена; после одобрения и получения ключей добавить провайдер `sbp` в `server/donate.js` (рядом с ЮMoney) и кнопку «Оплатить по СБП» на сайте (`/support?tab=plus`) и в `DonateSupport.kt`.
 3. **VK ID OAuth — завершение настройки**:
    - Дождаться ответа от `devsupport@corp.vk.com` на письмо с `marc.1010@yandex.ru` по доставке СМС/звонка-сброса на YOTA (`*6860`), сохранить домен `anipulsetv.ru` и `redirect_uri` в кабинете VK ID и проверить живой вход через `id.vk.ru`.
-4. **Выпуск крупного релиза Android / Android TV `v1.2.7` (`versionCode = 43`)**:
-   - Перед повышением версии обязательно прогнать `ssh root@anipulsetv.ru "node /opt/anipulse/bug-report-store.js --days 30"` и закрыть свежие краши (если появятся).
-   - Поднять 4 манифеста версии до `1.2.7 (43)` (с подтверждением правки `app/build.gradle.kts`), собрать `direct` + `rustore` APK, проверить на BlueStacks и ТВ, выкатить по всем 5 каналам (OTA, Telegram `⚡ Обновление`, 4PDA, RuStore, Яндекс ТВ) с No-Slop релиз-нотами (весь `AniPulse Plus`, «Смотреть вместе», семейные профили, пакетная загрузка, история просмотра, СБП и Волна 4 безопасности).
+4. **Волна `v1.2.8` (`versionCode = 44`) по живому фидбеку и крашам (спецификация [`docs/V128_FEEDBACK_SPEC.md`](V128_FEEDBACK_SPEC.md))**:
+   - [ ] **Волна 1:** адаптивный буфер `ExoPlayer` (`DefaultLoadControl` + `targetBufferBytes` против `OutOfMemoryError` на 32-bit ТВ/бюджетниках) и выбор качества загрузки (`360p/480p/720p/1080p`) в `EpisodeDownloadsDialog` (`PlayerUiPrefs.kt`, без правки `SettingsStore.kt`) + `360p` в настройках профиля Android и Web.
+   - [ ] **Волна 2:** двухшаговая привязка email + пароля для OAuth-аккаунтов (`@social.anipulse`) в `gateway.js` (`POST /alapi/auth/bind-email/request|confirm`, с сохранением `u.linked`), `anipulse-web` и `anime-app`.
+   - [ ] **Волна 3:** полный локальный QA (`server/tests`, Playwright 5 экранов, Gradle `direct`+`rustore`, BlueStacks) + свежие чистые скриншоты для 4PDA и RuStore.
+   - [ ] **Волна 4:** выпуск `1.2.8 (44)` (с подтверждением правки `app/build.gradle.kts`), публикация отложенного объявления + пуша с VPS после выхода `1.2.7` в RuStore и Яндекс ТВ.
 5. **YouTube Shorts & RuStore ASO**:
    - Проверить аналитику ручного `short_01.mp4` в YouTube Studio, выложить `short_02.mp4` и `short_03.mp4`.
    - После выхода `1.2.6` / `1.2.7` из модерации в RuStore применить ASO-текст из [`docs/RUSTORE_ASO.md`](RUSTORE_ASO.md) и обновить скриншоты.

@@ -17,6 +17,7 @@ import argparse
 import base64
 import ctypes
 import json
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -28,6 +29,31 @@ SECRETS_DIR = Path(r"C:\Users\user\.secrets")
 PRIVATE_KEY_DPAPI = SECRETS_DIR / "rustore-private-key.dpapi"
 CONFIG_JSON = SECRETS_DIR / "rustore-config.json"
 RUSTORE_API = "https://public-api.rustore.ru"
+
+# Защита от повторного отклонения по п. 6.4 Правил модерации RuStore
+# (запрещённые/нежелательные сервисы и обход блокировок в описаниях, «Что нового» и ответах).
+RUSTORE_RISKY_PATTERNS: tuple[tuple[str, str], ...] = (
+    (r"\bvpn\b", "VPN"),
+    (r"\bвпн\b", "ВПН"),
+    (r"прокси|\bproxy\b", "прокси/proxy"),
+    (r"обход[а-я]*\s+блокиров", "обход блокировок"),
+    (r"резервн[а-я]*\s+зеркал", "резервное зеркало"),
+    (r"\btelegram\b|t\.me/|телеграм", "Telegram"),
+    (r"\byoutube\b|youtu\.be", "YouTube"),
+    (r"\binstagram\b|\bfacebook\b|\bdiscord\b|\btiktok\b", "сторонние соцсети"),
+)
+
+
+def validate_rustore_text(field_name: str, text: str, max_len: int, *, allow_risky: bool = False) -> list[str]:
+    """Проверяет длину и отсутствие стоп-слов п. 6.4 RuStore перед отправкой в API."""
+    errors: list[str] = []
+    if len(text) > max_len:
+        errors.append(f"{field_name}: длина {len(text)} превышает лимит {max_len} символов")
+    if not allow_risky and text:
+        for pattern, label in RUSTORE_RISKY_PATTERNS:
+            if re.search(pattern, text, flags=re.IGNORECASE):
+                errors.append(f"{field_name}: найдено рискованное упоминание «{label}» (п. 6.4 RuStore)")
+    return errors
 
 
 class _DATA_BLOB(ctypes.Structure):
@@ -131,10 +157,18 @@ def list_versions(jwe: str, pkg: str, size: int = 5) -> list[dict]:
     return list((resp.get("body") or {}).get("content") or [])
 
 
+def list_reviews(jwe: str, pkg: str, size: int = 50) -> list[dict]:
+    resp = _api_json("GET", f"/public/v1/application/{pkg}/comment?page=0&size={size}", jwe)
+    return list(resp.get("body") or [])
+
+
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Публикация APK AniPulse в RuStore API")
+    ap = argparse.ArgumentParser(description="Публикация APK, ASO и ответы на отзывы AniPulse в RuStore API")
     ap.add_argument("--check-auth", action="store_true", help="Проверить ключ и получить токен (без публикации)")
     ap.add_argument("--list", action="store_true", help="Показать последние версии и статусы в RuStore")
+    ap.add_argument("--list-reviews", action="store_true", help="Показать отзывы пользователей и отметить неотвеченные")
+    ap.add_argument("--reply-comment-id", type=int, help="ID отзыва RuStore для отправки ответа разработчика")
+    ap.add_argument("--reply-message", default="", help="Текст ответа на отзыв RuStore")
     ap.add_argument("--replace-draft", action="store_true", help="Удалить существующий DRAFT перед созданием нового")
     ap.add_argument("--apk", type=Path, help="Путь к подписанному rustoreRelease APK")
     ap.add_argument("--whats-new", default="", help="Описание изменений для пользователей (до 500 символов)")
@@ -143,9 +177,29 @@ def main() -> int:
     ap.add_argument("--short-description-file", type=Path, help="Файл UTF-8 с кратким описанием (до 80 символов)")
     ap.add_argument("--full-description", default="", help="Полное описание приложения для ASO (до 4000 символов)")
     ap.add_argument("--full-description-file", type=Path, help="Файл UTF-8 с полным описанием (до 4000 символов)")
+    ap.add_argument("--validate-only", action="store_true", help="Только проверить тексты по п. 6.4 без запросов в API")
+    ap.add_argument("--allow-risky-terms", action="store_true", help="Разрешить отправку при срабатывании фильтра п. 6.4")
     ap.add_argument("--publish-type", choices=["MANUAL", "INSTANTLY", "DELAYED"], default="INSTANTLY")
     ap.add_argument("--submit", action="store_true", help="Сразу отправить черновик на модерацию")
     args = ap.parse_args()
+
+    whats_new = args.whats_new_file.read_text(encoding="utf-8").strip() if args.whats_new_file else args.whats_new.strip()
+    short_desc = args.short_description_file.read_text(encoding="utf-8").strip() if args.short_description_file else args.short_description.strip()
+    full_desc = args.full_description_file.read_text(encoding="utf-8").strip() if args.full_description_file else args.full_description.strip()
+    reply_msg = args.reply_message.strip()
+
+    if args.validate_only:
+        errs = []
+        errs += validate_rustore_text("whatsNew", whats_new, 500, allow_risky=args.allow_risky_terms)
+        errs += validate_rustore_text("shortDescription", short_desc, 80, allow_risky=args.allow_risky_terms)
+        errs += validate_rustore_text("fullDescription", full_desc, 4000, allow_risky=args.allow_risky_terms)
+        errs += validate_rustore_text("replyMessage", reply_msg, 1000, allow_risky=args.allow_risky_terms)
+        if errs:
+            for e in errs:
+                print(f"[FAIL] {e}", file=sys.stderr)
+            return 2
+        print("RUSTORE_TEXT_VALIDATION_OK")
+        return 0
 
     jwe, ttl, pkg = fetch_jwe_token()
     if args.check_auth:
@@ -165,8 +219,53 @@ def main() -> int:
         print(json.dumps(items, ensure_ascii=False, indent=2))
         return 0
 
+    if args.list_reviews:
+        reviews = list_reviews(jwe, pkg, size=50)
+        items = [
+            {
+                "commentId": r.get("commentId"),
+                "userName": r.get("userName"),
+                "rating": r.get("appRating"),
+                "version": r.get("appVersionName"),
+                "date": r.get("commentDate"),
+                "answered": bool(r.get("devResponses")),
+                "text": r.get("commentText"),
+            }
+            for r in reviews
+        ]
+        unanswered = sum(1 for i in items if not i["answered"])
+        print(json.dumps({"total": len(items), "unanswered": unanswered, "reviews": items}, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.reply_comment_id:
+        if not reply_msg:
+            print("Укажи непустой --reply-message", file=sys.stderr)
+            return 2
+        errs = validate_rustore_text("replyMessage", reply_msg, 1000, allow_risky=args.allow_risky_terms)
+        if errs:
+            for e in errs:
+                print(f"[FAIL] {e}", file=sys.stderr)
+            return 2
+        res = _api_json(
+            "POST",
+            f"/public/v1/application/{pkg}/feedback?commentId={args.reply_comment_id}",
+            jwe,
+            {"message": reply_msg},
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+
     if not args.apk or not args.apk.exists():
-        print("Укажи существующий --apk или используй --check-auth / --list", file=sys.stderr)
+        print("Укажи существующий --apk или используй --check-auth / --list / --list-reviews", file=sys.stderr)
+        return 2
+
+    errs = []
+    errs += validate_rustore_text("whatsNew", whats_new, 500, allow_risky=args.allow_risky_terms)
+    errs += validate_rustore_text("shortDescription", short_desc, 80, allow_risky=args.allow_risky_terms)
+    errs += validate_rustore_text("fullDescription", full_desc, 4000, allow_risky=args.allow_risky_terms)
+    if errs:
+        for e in errs:
+            print(f"[FAIL] {e}", file=sys.stderr)
         return 2
 
     if args.replace_draft:
@@ -174,10 +273,6 @@ def main() -> int:
             if v.get("versionStatus") == "DRAFT" and v.get("versionId"):
                 del_resp = _api_json("DELETE", f"/public/v1/application/{pkg}/version/{v['versionId']}", jwe)
                 print(f"Удалён старый черновик version_id={v['versionId']} ({v.get('versionName')}): code={del_resp.get('code')}")
-
-    whats_new = args.whats_new_file.read_text(encoding="utf-8").strip() if args.whats_new_file else args.whats_new.strip()
-    short_desc = args.short_description_file.read_text(encoding="utf-8").strip() if args.short_description_file else args.short_description.strip()
-    full_desc = args.full_description_file.read_text(encoding="utf-8").strip() if args.full_description_file else args.full_description.strip()
 
     draft_payload: dict[str, object] = {
         "appType": "MAIN",

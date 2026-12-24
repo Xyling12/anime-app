@@ -44,9 +44,15 @@ Signing credentials are auto-loaded by Gradle from `C:\Users\user\.secrets\anipu
 
 ```powershell
 Set-Location e:\project\project\anime-app
-.\gradlew.bat testDirectDebugUnitTest lintDirectDebug assembleDirectRelease assembleRustoreRelease
-.\gradlew.bat --stop
+.\gradlew.bat --max-workers=1 "-Dkotlin.daemon.jvm.options=-Xmx2048m" testDirectDebugUnitTest; if ($LASTEXITCODE -ne 0) { .\gradlew.bat --stop; exit $LASTEXITCODE }
+.\gradlew.bat --max-workers=1 "-Dkotlin.daemon.jvm.options=-Xmx2048m" testRustoreDebugUnitTest; if ($LASTEXITCODE -ne 0) { .\gradlew.bat --stop; exit $LASTEXITCODE }
+.\gradlew.bat --max-workers=1 "-Dkotlin.daemon.jvm.options=-Xmx2048m" lintDirectDebug; if ($LASTEXITCODE -ne 0) { .\gradlew.bat --stop; exit $LASTEXITCODE }
+.\gradlew.bat --max-workers=1 "-Dkotlin.daemon.jvm.options=-Xmx2048m" assembleDirectRelease; if ($LASTEXITCODE -ne 0) { .\gradlew.bat --stop; exit $LASTEXITCODE }
+.\gradlew.bat --max-workers=1 "-Dkotlin.daemon.jvm.options=-Xmx2048m" assembleRustoreRelease; $rc = $LASTEXITCODE
+.\gradlew.bat --stop; exit $rc
 ```
+
+*(Running all 4 Kotlin targets in one parallel Gradle invocation can hit `GC overhead limit exceeded` inside the Kotlin daemon on Windows — always run them sequentially with `--max-workers=1`.)*
 
 If free Windows virtual commit memory is tight (`< 6 GB`), run `assembleDirectRelease` and `assembleRustoreRelease` sequentially with capped JVM memory instead of the default daemon:
 
@@ -95,6 +101,8 @@ Active release channels — always show draft/preview first and **NEVER publish/
    - **Primary (fast & reliable — Bot API)**: Use `AnimuPuls_TG/scripts/publish_release.py` on the NL VPS (`/opt/anipulse/AnimuPuls_TG/scripts/publish_release.py`, supports APK up to `50 MB`, HTML caption `<= 1024` chars). Run `--dry-run` first, then `--publish`: the script automatically calls `reopen_forum_topic`, uploads the signed APK with caption via `send_document`, and always calls `close_forum_topic` in `finally:` so topic `#470` stays closed afterwards.
    - **Fallback (Telegram Web only if a mixed photo album is needed)**: Click `REOPEN TOPIC` before sending, clear `.input-message-input` with `Control+a` + `Backspace`, send caption `<= 1020` chars and APK separately, then click `Close Topic` (`⋮` menu). Remember `browser_sandbox/uploads/` is wiped on cross-domain navigation and turn exit.
 3. **RuStore (`scripts/rustore_publish.py`)**:
-   - Check version statuses first: RuStore blocks creating a new draft while a previous `versionId` is still in `MODERATION`. Once clear, upload `AniPulse-X.Y.Z-rustore-release.apk` (`ENABLE_OTA = false`).
+   - Check version statuses first (`--list`): RuStore blocks creating a new draft while a previous `versionId` is still in `MODERATION`. Once clear, upload `AniPulse-X.Y.Z-rustore-release.apk` (`ENABLE_OTA = false`) with `--whats-new-file` (and optionally `--short-description-file` / `--full-description-file` from `docs/RUSTORE_ASO.md`).
+   - **Rule 6.4 Moderation Guardrail**: NEVER mention `VPN`, `прокси`, `резервное зеркало`, `обход блокировок`, `Telegram`, `YouTube`, `Instagram`, `Discord` in RuStore `whatsNew`, `shortDescription`, `fullDescription`, or developer review replies (`rustore_publish.py` automatically blocks risky terms before sending to API; use `--list-reviews` and `--reply-comment-id` to manage user reviews via API).
 4. **Яндекс ТВ / YaOS (`https://dialogs.yandex.ru/developer/tv-apps`)**:
    - Upload store-compliant `AniPulse-X.Y.Z-rustore-release.apk` (`minSdk = 26`, no self-update OTA), Leanback banner & `1920×1080` TV screenshots.
+   - **Field limits & rollout timing**: `Короткое описание` is strictly `<= 60` chars, `Описание` `<= 4000` chars. After clicking «Опубликовать» on an approved version, wait **7–9 minutes** until `deployCompleted` (`Опубликованная версия` updates) before clicking «Изменить» for the next draft. When uploading APKs via built-in `webview_browser`, stage the APK in the **parent** conversation's `browser_sandbox/uploads/` on a single-domain turn (never switch domains between staging and upload).
