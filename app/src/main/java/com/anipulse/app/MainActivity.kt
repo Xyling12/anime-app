@@ -182,6 +182,7 @@ class MainActivity : ComponentActivity() {
                                 },
                                 title = { Text("Нужно войти заново") },
                                 text = {
+                                    com.anipulse.app.ui.common.SecureDialogWindow(flagSecure = false)
                                     Text(
                                         "В этой версии данные на устройстве шифруются. " +
                                             "Прежний ключ входа хранился незащищённым, поэтому мы его удалили — " +
@@ -207,34 +208,44 @@ class MainActivity : ComponentActivity() {
                                 onDismissRequest = { pendingLogin = null },
                                 title = { Text("Подтвердите вход") },
                                 text = {
-                                    val dialogView = androidx.compose.ui.platform.LocalView.current
-                                    androidx.compose.runtime.SideEffect {
-                                        dialogView.filterTouchesWhenObscured = true
-                                        val dialogWindow = (dialogView.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
-                                        if (dialogWindow != null) {
-                                            dialogWindow.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-                                            dialogWindow.decorView.filterTouchesWhenObscured = true
-                                            if (android.os.Build.VERSION.SDK_INT >= 31) {
-                                                runCatching { dialogWindow.setHideOverlayWindows(true) }
-                                            }
-                                        }
-                                    }
+                                    com.anipulse.app.ui.common.SecureDialogWindow(flagSecure = true)
                                     Text("Войти как $nick?")
                                 },
                                 confirmButton = {
                                     TextButton(
                                         onClick = {
-                                            settings.authToken = token
-                                            settings.authNick = nick
-                                            settings.authEmail = me.email
-                                            settings.avatarId = me.avatar
-                                            settings.authAdmin = me.admin
-                                            lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                                runCatching { syncRepository.get().syncAll() }
-                                            }
-                                            sendBroadcast(Intent(ACTION_AUTH_CHANGED).setPackage(packageName))
                                             pendingLogin = null
-                                            Toast.makeText(this@MainActivity, "Добро пожаловать, $nick!", Toast.LENGTH_LONG).show()
+                                            val newUserId = me.userId.takeIf { it > 0L }
+                                                ?: token.substringBefore('.').toLongOrNull()?.takeIf { it > 0L }
+                                                ?: 0L
+                                            val prevOwner = com.anipulse.app.data.PlayerUiPrefs.getLastSyncOwnerUserId(this@MainActivity)
+                                            val switchingAccount = newUserId > 0L && prevOwner != 0L && prevOwner != newUserId
+                                            if (switchingAccount) {
+                                                // Смена аккаунта через OAuth без предварительного logout:
+                                                // сбрасываем локальные данные прежнего аккаунта ДО записи нового токена.
+                                                settings.clearAuth()
+                                                com.anipulse.app.data.PlayerUiPrefs.clearAccountScopedData(this@MainActivity)
+                                                com.anipulse.app.notify.NotifyWorker.syncSchedule(this@MainActivity, false)
+                                            }
+                                            lifecycleScope.launch {
+                                                if (switchingAccount) {
+                                                    kotlinx.coroutines.withContext(
+                                                        kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable,
+                                                    ) {
+                                                        runCatching { syncRepository.get().clearLocalData() }
+                                                    }
+                                                }
+                                                settings.authToken = token
+                                                settings.authNick = nick
+                                                settings.authEmail = me.email
+                                                settings.avatarId = me.avatar
+                                                settings.authAdmin = me.admin
+                                                sendBroadcast(Intent(ACTION_AUTH_CHANGED).setPackage(packageName))
+                                                Toast.makeText(this@MainActivity, "Добро пожаловать, $nick!", Toast.LENGTH_LONG).show()
+                                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                    runCatching { syncRepository.get().syncAll() }
+                                                }
+                                            }
                                         },
                                         modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
                                     ) { Text("Войти") }
@@ -258,6 +269,7 @@ class MainActivity : ComponentActivity() {
                                 },
                                 title = { Text("Приложение завершилось с ошибкой") },
                                 text = {
+                                    com.anipulse.app.ui.common.SecureDialogWindow(flagSecure = false)
                                     val detail = crash.summary.ifBlank { "неизвестная ошибка" }
                                     Text(
                                         "В прошлый раз произошёл сбой ($detail). " +
@@ -275,6 +287,7 @@ class MainActivity : ComponentActivity() {
                                                     text = crash.reportText,
                                                     device = crash.device,
                                                     osVersion = crash.osVersion,
+                                                    appVersion = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
                                                 )
                                                 runCatching { gateway.sendBugReport(bearer, body) }
                                                     .onSuccess {
@@ -320,6 +333,7 @@ class MainActivity : ComponentActivity() {
                                 onDismissRequest = { rustoreUpdateDownloaded = false },
                                 title = { Text("Обновление загружено") },
                                 text = {
+                                    com.anipulse.app.ui.common.SecureDialogWindow(flagSecure = false)
                                     Text(
                                         "Новая версия AniPulse готова к установке. " +
                                             "Перезапустить приложение, чтобы применить обновление?"
@@ -414,7 +428,7 @@ class MainActivity : ComponentActivity() {
     /** Возврат OAuth и переходы по ссылкам anipulsetv.ru/anime/... и /watch/... */
     private fun handleAuthDeepLink(intent: Intent?) {
         val uri = intent?.data ?: return
-        if (uri.scheme != "https" || uri.host != "anipulsetv.ru") return
+        if (!isTrustedAppLinkOrigin(uri.scheme, uri.host, uri.userInfo, uri.port)) return
         if (uri.path == "/auth/android-callback") {
             // Сбрасываем data, чтобы при пересоздании Activity одноразовый код не отправился повторно.
             intent.data = null
@@ -426,6 +440,9 @@ class MainActivity : ComponentActivity() {
             }
             when {
                 !code.isNullOrBlank() -> {
+                    // Валидируем формат кода ДО сброса pendingOAuthAtMs, чтобы мусорный Intent
+                    // от стороннего приложения не мог сорвать легитимный OAuth-вход.
+                    if (!isValidOAuthCode(code)) return
                     val startedAt = settings.pendingOAuthAtMs
                     settings.pendingOAuthAtMs = 0L
                     val ageMs = System.currentTimeMillis() - startedAt
@@ -440,7 +457,11 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 linkedLabel != null -> {
+                    val startedAt = settings.pendingOAuthAtMs
+                    val ageMs = System.currentTimeMillis() - startedAt
+                    if (startedAt <= 0L || ageMs !in 0L..OAUTH_CALLBACK_WINDOW_MS) return
                     settings.pendingOAuthAtMs = 0L
+                    sendBroadcast(Intent(ACTION_AUTH_CHANGED).setPackage(packageName))
                     Toast.makeText(this, "Сервис привязан: $linkedLabel", Toast.LENGTH_LONG).show()
                 }
             }
@@ -455,7 +476,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun exchangeAndPromptLogin(code: String) {
-        if (code.length !in 32..128) return
+        if (!isValidOAuthCode(code)) return
         lifecycleScope.launch {
             val response = runCatching {
                 gateway.exchangeOAuthCode(com.anipulse.app.data.OAuthCodeRequest(code))
@@ -485,6 +506,23 @@ class MainActivity : ComponentActivity() {
 }
 
 internal data class AnimeDeepLink(val animeId: Long, val episode: Int? = null)
+
+internal fun isTrustedAppLinkOrigin(
+    scheme: String?,
+    host: String?,
+    userInfo: String?,
+    port: Int,
+): Boolean {
+    if (!scheme.equals("https", ignoreCase = true)) return false
+    if (!host.equals("anipulsetv.ru", ignoreCase = true)) return false
+    if (!userInfo.isNullOrEmpty()) return false
+    return port == -1 || port == 443
+}
+
+internal fun isValidOAuthCode(code: String?): Boolean {
+    if (code.isNullOrEmpty() || code.length !in 32..128) return false
+    return code.all { ch -> ch.code in 0x21..0x7E }
+}
 
 private val ANIME_PATH_RE = Regex("^/anime/(\\d+)(?:-[^/]*)?(?:/seriya/(\\d+))?/?$")
 private val WATCH_PATH_RE = Regex("^/watch/(\\d+)(?:/(\\d+))?/?$")

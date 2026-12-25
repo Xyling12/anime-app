@@ -76,7 +76,12 @@ class AnimeLibApp : Application(), coil.ImageLoaderFactory {
             // данные аккаунта даже после того, как экран закрылся. MainActivity показывает
             // пользователю причину, а планирование гасится здесь — до первого запуска.
             if (!com.anipulse.app.data.AppIntegrity.isSignatureValid(this)) {
-                runCatching { WorkManager.getInstance(this).cancelUniqueWork(NotifyWorker.WORK_NAME) }
+                runCatching {
+                    val wm = WorkManager.getInstance(this)
+                    wm.cancelUniqueWork(NotifyWorker.WORK_NAME)
+                    wm.cancelUniqueWork(com.anipulse.app.notify.AnnouncementWorker.WORK_NAME)
+                    wm.cancelAllWork()
+                }
                 return@Thread
             }
             NotifyWorker.ensureChannels(this)

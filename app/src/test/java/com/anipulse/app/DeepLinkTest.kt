@@ -34,4 +34,27 @@ class DeepLinkTest {
         assertNull(parseAnimeDeepLinkId("/anime/0"))
         assertNull(parseAnimeDeepLinkId("/anime/not-a-number"))
     }
+
+    @Test
+    fun `validates trusted App Link origin strictly`() {
+        org.junit.Assert.assertTrue(isTrustedAppLinkOrigin("https", "anipulsetv.ru", null, -1))
+        org.junit.Assert.assertTrue(isTrustedAppLinkOrigin("https", "anipulsetv.ru", "", 443))
+        org.junit.Assert.assertFalse(isTrustedAppLinkOrigin("http", "anipulsetv.ru", null, -1))
+        org.junit.Assert.assertFalse(isTrustedAppLinkOrigin("https", "evil.example", null, -1))
+        org.junit.Assert.assertFalse(isTrustedAppLinkOrigin("https", "anipulsetv.ru", "attacker", -1))
+        org.junit.Assert.assertFalse(isTrustedAppLinkOrigin("https", "anipulsetv.ru", null, 8443))
+        org.junit.Assert.assertFalse(isTrustedAppLinkOrigin("https", "anipulsetv.ru", null, 8080))
+    }
+
+    @Test
+    fun `validates OAuth callback code length and ASCII characters`() {
+        org.junit.Assert.assertTrue(isValidOAuthCode("a".repeat(32)))
+        org.junit.Assert.assertTrue(isValidOAuthCode("0123456789abcdef".repeat(4)))
+        org.junit.Assert.assertFalse(isValidOAuthCode(null))
+        org.junit.Assert.assertFalse(isValidOAuthCode(""))
+        org.junit.Assert.assertFalse(isValidOAuthCode("short-code"))
+        org.junit.Assert.assertFalse(isValidOAuthCode("a".repeat(129)))
+        org.junit.Assert.assertFalse(isValidOAuthCode("a".repeat(20) + " " + "b".repeat(20)))
+        org.junit.Assert.assertFalse(isValidOAuthCode("a".repeat(20) + "\n" + "b".repeat(20)))
+    }
 }

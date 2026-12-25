@@ -260,6 +260,11 @@ class SettingsStore @Inject constructor(
             .remove("auth_email")
             .remove("auth_admin")
             .remove("pending_oauth_at_ms")
+            .remove("avatar_id")
+            .remove("episode_notify_ids")
+            .remove("notify_state_json")
+            .remove("recent_searches")
+            .remove("chat_notify_mode")
             .commit()
     }
 
@@ -275,14 +280,6 @@ class SettingsStore @Inject constructor(
             prefs.edit().putString("analytics_install_id", generated).apply()
             return generated
         }
-
-    /**
-     * Режим уведомлений чата: "all" — все сообщения, "mentions" — только @упоминания (дефолт),
-     * "off" — тишина. Использует будущий воркер пушей.
-     */
-    var chatNotifyMode: String
-        get() = prefs.getString("chat_notify_mode", "mentions") ?: "mentions"
-        set(v) = prefs.edit().putString("chat_notify_mode", v).apply()
 
     var episodeNotifyIds: Set<String>
         get() = prefs.getStringSet("episode_notify_ids", emptySet())?.toSet() ?: emptySet()
