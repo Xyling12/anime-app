@@ -59,7 +59,7 @@ before(async () => {
   fs.writeFileSync(path.join(data, 'users.json'), JSON.stringify({
     seq: 4,
     users: [
-      { id: 1, nick: 'RegularUser', email: 'regular@test.local', pass: hash('Pass-Regular-1'), emailVerified: true, linked: {} },
+      { id: 1, nick: 'RegularUser', email: 'regular@anipulse-fixture.org', pass: hash('Pass-Regular-1'), emailVerified: true, linked: {} },
       { id: 2, nick: 'OAuthHappy', email: 'yandex_202@social.anipulse', pass: hash('Random-OAuth-2'), linked: { yandex: '202' }, tv: 0 },
       { id: 3, nick: 'OAuthLock', email: 'vk_303@social.anipulse', pass: hash('Random-OAuth-3'), linked: { vk: '303' }, tv: 0 },
       { id: 4, nick: 'OAuthTaken', email: 'yandex_404@social.anipulse', pass: hash('Random-OAuth-4'), linked: { yandex: '404' }, tv: 0 },
@@ -76,6 +76,7 @@ before(async () => {
       ANIPULSE_PORT: String(port),
       KODIK_TOKEN: 'test',
       ANIPULSE_SYNC_WRITE_DELAY_MS: '0',
+      ANIPULSE_SKIP_MX_CHECK: '1',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -103,28 +104,28 @@ test('bind-email: guards reject unauthenticated, non-social, invalid, and occupi
   assert.equal((await api('/alapi/auth/bind-email-request', 'POST', { email: 'a@b.ru' })).status, 401);
 
   const regularTok = makeTestToken(1);
-  assert.equal((await api('/alapi/auth/bind-email-request', 'POST', { email: 'other@test.local' }, regularTok)).status, 400);
+  assert.equal((await api('/alapi/auth/bind-email-request', 'POST', { email: 'other@anipulse-fixture.org' }, regularTok)).status, 400);
 
   const takenTok = makeTestToken(4);
   assert.equal((await api('/alapi/auth/bind-email-request', 'POST', { email: 'bad@social.anipulse' }, takenTok)).status, 400);
   assert.equal((await api('/alapi/auth/bind-email-request', 'POST', { email: 'not-an-email' }, takenTok)).status, 400);
-  assert.equal((await api('/alapi/auth/bind-email-request', 'POST', { email: 'regular@test.local' }, takenTok)).status, 409);
+  assert.equal((await api('/alapi/auth/bind-email-request', 'POST', { email: 'regular@anipulse-fixture.org' }, takenTok)).status, 409);
 });
 
 test('bind-email: happy path verifies email, sets password, rotates token, preserves OAuth link', async () => {
   const oldTok = makeTestToken(2, 0);
-  const reqRes = await api('/alapi/auth/bind-email-request', 'POST', { email: 'neon-bind@test.local' }, oldTok);
+  const reqRes = await api('/alapi/auth/bind-email-request', 'POST', { email: 'neon-bind@anipulse-fixture.org' }, oldTok);
   assert.equal(reqRes.status, 200);
 
   // До подтверждения почта не меняется.
   const beforeUser = readUsers().users.find(u => u.id === 2);
   assert.equal(beforeUser.email, 'yandex_202@social.anipulse');
-  assert.equal(beforeUser.bindEmailPending, 'neon-bind@test.local');
+  assert.equal(beforeUser.bindEmailPending, 'neon-bind@anipulse-fixture.org');
   assert.match(beforeUser.bindEmailCode, /^\d{6}$/);
 
   // Слабый пароль отклоняется.
   const weak = await api('/alapi/auth/bind-email-confirm', 'POST', {
-    email: 'neon-bind@test.local',
+    email: 'neon-bind@anipulse-fixture.org',
     code: beforeUser.bindEmailCode,
     password: 'short', // gitleaks:allow
   }, oldTok);
@@ -132,12 +133,12 @@ test('bind-email: happy path verifies email, sets password, rotates token, prese
 
   // Успешное подтверждение.
   const ok = await api('/alapi/auth/bind-email-confirm', 'POST', {
-    email: 'neon-bind@test.local',
+    email: 'neon-bind@anipulse-fixture.org',
     code: beforeUser.bindEmailCode,
     password: 'NewStrongPassword123', // gitleaks:allow
   }, oldTok);
   assert.equal(ok.status, 200);
-  assert.equal(ok.body.email, 'neon-bind@test.local');
+  assert.equal(ok.body.email, 'neon-bind@anipulse-fixture.org');
   assert.equal(ok.body.emailVerified, true);
   assert.ok(ok.body.token);
 
@@ -146,12 +147,12 @@ test('bind-email: happy path verifies email, sets password, rotates token, prese
   // Новый токен валиден и привязка yandex сохранена.
   const meRes = await api('/alapi/auth/me', 'GET', undefined, ok.body.token);
   assert.equal(meRes.status, 200);
-  assert.equal(meRes.body.email, 'neon-bind@test.local');
+  assert.equal(meRes.body.email, 'neon-bind@anipulse-fixture.org');
   assert.deepEqual(meRes.body.linked, ['yandex']);
 
   // Вход по новой почте и паролю работает.
   const loginRes = await api('/alapi/auth/login', 'POST', {
-    login: 'neon-bind@test.local',
+    login: 'neon-bind@anipulse-fixture.org',
     password: 'NewStrongPassword123', // gitleaks:allow
   });
   assert.equal(loginRes.status, 200);
@@ -160,17 +161,17 @@ test('bind-email: happy path verifies email, sets password, rotates token, prese
 
 test('bind-email: 5 wrong codes invalidate pending code and return 429', async () => {
   const tok = makeTestToken(3, 0);
-  assert.equal((await api('/alapi/auth/bind-email-request', 'POST', { email: 'lock-bind@test.local' }, tok)).status, 200);
+  assert.equal((await api('/alapi/auth/bind-email-request', 'POST', { email: 'lock-bind@anipulse-fixture.org' }, tok)).status, 200);
   for (let i = 0; i < 4; i++) {
     const res = await api('/alapi/auth/bind-email-confirm', 'POST', {
-      email: 'lock-bind@test.local',
+      email: 'lock-bind@anipulse-fixture.org',
       code: '000000',
       password: 'ValidPassword123', // gitleaks:allow
     }, tok);
     assert.equal(res.status, 400);
   }
   const fifth = await api('/alapi/auth/bind-email-confirm', 'POST', {
-    email: 'lock-bind@test.local',
+    email: 'lock-bind@anipulse-fixture.org',
     code: '000000',
     password: 'ValidPassword123', // gitleaks:allow
   }, tok);
@@ -182,12 +183,7 @@ test('bind-email: 5 wrong codes invalidate pending code and return 429', async (
 });
 
 test('shikimori sanitizer normalizes 9-decimal score strings and strips null aliases', () => {
-  const src = fs.readFileSync(path.join(root, 'server/gateway.js'), 'utf8');
-  const start = src.indexOf('function normalizeShikimoriScore(');
-  const end = src.indexOf('const UPSTREAMS =');
-  assert.ok(start > 0 && end > start);
-  const ctx = {};
-  vm.runInNewContext(src.slice(start, end), ctx);
+  const { normalizeShikimoriScore, sanitizeShikimoriPayload } = require('../upstream-http');
 
   const sample = {
     id: 21,
@@ -196,12 +192,12 @@ test('shikimori sanitizer normalizes 9-decimal score strings and strips null ali
     japanese: [null, 'ワンピース'],
     anime: { score: '0.000000000', synonyms: [null, 'OP'] },
   };
-  ctx.sanitizeShikimoriPayload(sample);
+  sanitizeShikimoriPayload(sample);
   assert.equal(sample.score, '8.72');
   assert.deepEqual(sample.english, ['One Piece']);
   assert.deepEqual(sample.japanese, ['ワンピース']);
   assert.equal(sample.anime.score, '0.0');
   assert.deepEqual(sample.anime.synonyms, ['OP']);
-  assert.equal(ctx.normalizeShikimoriScore('8.72'), '8.72');
-  assert.equal(ctx.normalizeShikimoriScore(null), null);
+  assert.equal(normalizeShikimoriScore('8.72'), '8.72');
+  assert.equal(normalizeShikimoriScore(null), null);
 });

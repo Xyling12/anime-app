@@ -123,7 +123,7 @@ test('donate unit helpers validate labels, durations, signatures and monthly cou
   assert.equal(supporterDaysForAmount(250), 75);
   assert.equal(supporterDaysForAmount(1500), 365);
 
-  const valid = {
+  const validLegacy = {
     notification_type: 'card-incoming',
     operation_id: 'op-100',
     amount: '250.00',
@@ -133,10 +133,39 @@ test('donate unit helpers validate labels, durations, signatures and monthly cou
     codepro: 'false',
     label: 'ap_1',
   };
-  valid.sha1_hash = signYooMoney(valid);
-  assert.equal(verifyYooMoneyNotification(valid, fixtureKey).ok, true);
-  assert.equal(verifyYooMoneyNotification({ ...valid, amount: '999.00' }, fixtureKey).ok, false);
-  assert.equal(verifyYooMoneyNotification({ ...valid, codepro: 'true', sha1_hash: signYooMoney({ ...valid, codepro: 'true' }) }, fixtureKey).reason, 'codepro_protected');
+  validLegacy.sha1_hash = signYooMoney(validLegacy);
+  // По умолчанию устаревший SHA-1 без HMAC-SHA256 `sign` отклонён
+  const defaultLegacyCheck = verifyYooMoneyNotification(validLegacy, fixtureKey);
+  assert.equal(defaultLegacyCheck.ok, false);
+  assert.equal(defaultLegacyCheck.reason, 'legacy_sha1_disabled');
+
+  // При явном opt-in legacy SHA-1 проверяется и ограничивает withdrawAmount <= amount * 1.06
+  assert.equal(verifyYooMoneyNotification(validLegacy, fixtureKey, { allowLegacySha1: true }).ok, true);
+  assert.equal(verifyYooMoneyNotification({ ...validLegacy, amount: '999.00' }, fixtureKey, { allowLegacySha1: true }).ok, false);
+  const inflatedLegacy = { ...validLegacy, amount: '100.00', withdraw_amount: '9999.00' };
+  inflatedLegacy.sha1_hash = signYooMoney(inflatedLegacy);
+  const boundedLegacy = verifyYooMoneyNotification(inflatedLegacy, fixtureKey, { allowLegacySha1: true });
+  assert.equal(boundedLegacy.ok, true);
+  assert.equal(boundedLegacy.withdrawAmount, 106);
+
+  // `operation_id === 'test-notification'` считается тестом даже без `test_notification=true`
+  const opTestPayload = { ...validLegacy, operation_id: 'test-notification' };
+  delete opTestPayload.sha1_hash;
+  opTestPayload.sign = computeYooMoneySign(opTestPayload, fixtureKey);
+  const opTestRes = verifyYooMoneyNotification(opTestPayload, fixtureKey);
+  assert.equal(opTestRes.ok, true);
+  assert.equal(opTestRes.isTest, true);
+
+  // Пустой operation_id на боевом вебхуке отклоняется
+  const emptyOp = { ...validLegacy, operation_id: '' };
+  delete emptyOp.sha1_hash;
+  emptyOp.sign = computeYooMoneySign(emptyOp, fixtureKey);
+  assert.equal(verifyYooMoneyNotification(emptyOp, fixtureKey).reason, 'missing_operation_id');
+
+  const codeproSigned = { ...validLegacy, codepro: 'true' };
+  delete codeproSigned.sha1_hash;
+  codeproSigned.sign = computeYooMoneySign(codeproSigned, fixtureKey);
+  assert.equal(verifyYooMoneyNotification(codeproSigned, fixtureKey).reason, 'codepro_protected');
 
   const now = Date.now();
   const sLow = buildDonateSummary([], { history: [{ operationId: '1', at: now }, { operationId: '2', at: now }] }, { nowMs: now });
@@ -169,13 +198,32 @@ test('YooMoney webhook grants supporter status, syncs across endpoints and stays
   const deniedFrame = await api('/alapi/profile/supporter', 'POST', { frame: 'sakura' }, tokenUser1);
   assert.equal(deniedFrame.status, 403);
 
-  // 2. Битая подпись вебхука отклоняется
+  // 2. Битая подпись и неподписанный SHA-1 без opt-in отклоняются
   const badRes = await fetch(baseUrl + '/alapi/donate/yoomoney-webhook', {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ operation_id: 'bad', sha1_hash: '0'.repeat(40) }).toString(),
   });
   assert.equal(badRes.status, 403);
+  assert.equal((await badRes.json()).reason, 'legacy_sha1_disabled');
+
+  const sha1OnlyPayload = {
+    notification_type: 'card-incoming',
+    operation_id: 'ym-sha1-blocked',
+    amount: '250.00',
+    currency: '643',
+    datetime: '2026-12-07T18:00:30Z',
+    sender: '',
+    codepro: 'false',
+    label: 'ap_1',
+  };
+  sha1OnlyPayload.sha1_hash = signYooMoney(sha1OnlyPayload);
+  const sha1Blocked = await fetch(baseUrl + '/alapi/donate/yoomoney-webhook', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(sha1OnlyPayload).toString(),
+  });
+  assert.equal(sha1Blocked.status, 403);
 
   // 3. Тестовое уведомление ЮMoney возвращает 200 и не начисляет статус
   const testPayload = {
@@ -189,7 +237,7 @@ test('YooMoney webhook grants supporter status, syncs across endpoints and stays
     label: 'ap_1',
     test_notification: 'true',
   };
-  testPayload.sha1_hash = signYooMoney(testPayload);
+  testPayload.sign = computeYooMoneySign(testPayload, fixtureKey);
   const testRes = await fetch(baseUrl + '/alapi/donate/yoomoney-webhook', {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -211,7 +259,7 @@ test('YooMoney webhook grants supporter status, syncs across endpoints and stays
     codepro: 'false',
     label: 'ap_1_web',
   };
-  realPayload.sha1_hash = signYooMoney(realPayload);
+  realPayload.sign = computeYooMoneySign(realPayload, fixtureKey);
   const okRes = await fetch(baseUrl + '/alapi/donate/yoomoney-webhook', {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },

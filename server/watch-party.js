@@ -114,9 +114,17 @@ function createWatchPartyHub() {
     };
   }
 
+  function isClientBackpressured(res) {
+    return !res || res.writableEnded || res.destroyed || (Number(res.writableLength) || 0) > 65536;
+  }
+
   function broadcast(room, eventName, payload) {
     const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
     for (const client of Array.from(room.clients)) {
+      if (isClientBackpressured(client.res)) {
+        detachClient(room, client, { forceDestroy: (Number(client.res && client.res.writableLength) || 0) > 65536 });
+        continue;
+      }
       try {
         client.res.write(frame);
       } catch (_) {
@@ -125,14 +133,24 @@ function createWatchPartyHub() {
     }
   }
 
-  function detachClient(room, client) {
+  function detachClient(room, client, { forceDestroy = false } = {}) {
+    if (client.pingTimer) {
+      clearInterval(client.pingTimer);
+      client.pingTimer = null;
+    }
     if (!room.clients.delete(client)) return;
-    if (client.pingTimer) clearInterval(client.pingTimer);
     totalSse = Math.max(0, totalSse - 1);
     const ipCount = (sseByIp.get(client.ip) || 1) - 1;
     if (ipCount <= 0) sseByIp.delete(client.ip);
     else sseByIp.set(client.ip, ipCount);
-    try { client.res.end(); } catch (_) {}
+    try {
+      const backpressured = forceDestroy || (Number(client.res && client.res.writableLength) || 0) > 65536;
+      if (backpressured && client.res && typeof client.res.destroy === 'function') {
+        client.res.destroy();
+      } else if (client.res && typeof client.res.end === 'function') {
+        client.res.end();
+      }
+    } catch (_) {}
   }
 
   function destroyRoom(code, reason = 'closed') {
@@ -217,7 +235,7 @@ function createWatchPartyHub() {
     return snapshot(room, nowMs);
   }
 
-  function getRoomSnapshot(rawCode, nowMs = Date.now()) {
+  function getLiveRoom(rawCode, nowMs = Date.now()) {
     const code = normalizeRoomCode(rawCode);
     if (!code) return null;
     const room = rooms.get(code);
@@ -226,13 +244,32 @@ function createWatchPartyHub() {
       destroyRoom(code, 'expired');
       return null;
     }
-    return snapshot(room, nowMs);
+    return room;
+  }
+
+  function hasRoom(rawCode, nowMs = Date.now()) {
+    return Boolean(getLiveRoom(rawCode, nowMs));
+  }
+
+  function closeRoomsByHost(hostUserId) {
+    const target = String(hostUserId);
+    let closed = 0;
+    for (const [code, room] of Array.from(rooms.entries())) {
+      if (room.hostUserId === target) {
+        destroyRoom(code, 'host_deleted');
+        closed++;
+      }
+    }
+    return closed;
+  }
+
+  function getRoomSnapshot(rawCode, nowMs = Date.now()) {
+    const room = getLiveRoom(rawCode, nowMs);
+    return room ? snapshot(room, nowMs) : null;
   }
 
   function syncRoom(rawCode, hostUserId, patch = {}, nowMs = Date.now()) {
-    const code = normalizeRoomCode(rawCode);
-    if (!code) return { error: 'not_found', status: 404 };
-    const room = rooms.get(code);
+    const room = getLiveRoom(rawCode, nowMs);
     if (!room) return { error: 'not_found', status: 404 };
     if (room.hostUserId !== String(hostUserId)) {
       return { error: 'forbidden', status: 403 };
@@ -268,9 +305,7 @@ function createWatchPartyHub() {
   }
 
   function addChatMessage(rawCode, { userId = null, nick = 'Гость', plusActive = false, patronActive = false, text = '' }, nowMs = Date.now()) {
-    const code = normalizeRoomCode(rawCode);
-    if (!code) return { error: 'not_found', status: 404 };
-    const room = rooms.get(code);
+    const room = getLiveRoom(rawCode, nowMs);
     if (!room) return { error: 'not_found', status: 404 };
 
     const safeText = cleanText(text, 280);
@@ -307,9 +342,8 @@ function createWatchPartyHub() {
     return { ok: true };
   }
 
-  function attachSse(rawCode, req, res, { ip = 'unknown', userId = null, nick = 'Гость', plusActive = false, patronActive = false }) {
-    const code = normalizeRoomCode(rawCode);
-    const room = code ? rooms.get(code) : null;
+  function attachSse(rawCode, req, res, { ip = 'unknown', userId = null, nick = 'Гость', plusActive = false, patronActive = false }, nowMs = Date.now()) {
+    const room = getLiveRoom(rawCode, nowMs);
     if (!room) return { error: 'not_found', status: 404 };
     if (room.clients.size >= MAX_MEMBERS_PER_ROOM) {
       return { error: 'room_full', status: 429 };
@@ -336,11 +370,10 @@ function createWatchPartyHub() {
       pingTimer: null,
     };
     room.clients.add(client);
-    room.lastActivityAt = Date.now();
+    room.lastActivityAt = nowMs;
     totalSse++;
     sseByIp.set(ip, (sseByIp.get(ip) || 0) + 1);
 
-    const nowMs = Date.now();
     try {
       res.write(`event: state\ndata: ${JSON.stringify(snapshot(room, nowMs))}\n\n`);
     } catch (_) {
@@ -351,17 +384,14 @@ function createWatchPartyHub() {
       participants: publicMembers(room),
       participantCount: Math.max(1, publicMembers(room).length),
     });
+    if (!room.clients.has(client)) {
+      return { ok: true };
+    }
 
-    client.pingTimer = setInterval(() => {
-      try {
-        res.write(': ping\n\n');
-      } catch (_) {
-        detachClient(room, client);
-      }
-    }, SSE_PING_MS);
-    if (typeof client.pingTimer.unref === 'function') client.pingTimer.unref();
-
-    req.on('close', () => {
+    let disconnected = false;
+    const onDisconnect = () => {
+      if (disconnected) return;
+      disconnected = true;
       detachClient(room, client);
       if (rooms.has(room.code)) {
         broadcast(room, 'members', {
@@ -369,7 +399,24 @@ function createWatchPartyHub() {
           participantCount: Math.max(1, publicMembers(room).length),
         });
       }
-    });
+    };
+
+    client.pingTimer = setInterval(() => {
+      if (isClientBackpressured(res)) {
+        onDisconnect();
+        return;
+      }
+      try {
+        res.write(': ping\n\n');
+      } catch (_) {
+        onDisconnect();
+      }
+    }, SSE_PING_MS);
+    if (typeof client.pingTimer.unref === 'function') client.pingTimer.unref();
+
+    req.on('close', onDisconnect);
+    res.on('close', onDisconnect);
+    res.on('error', onDisconnect);
 
     return { ok: true };
   }
@@ -380,10 +427,12 @@ function createWatchPartyHub() {
 
   return {
     createRoom,
+    hasRoom,
     getRoomSnapshot,
     syncRoom,
     addChatMessage,
     closeRoom,
+    closeRoomsByHost,
     attachSse,
     sweepExpired,
     stats,

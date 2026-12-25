@@ -123,7 +123,14 @@ before(async () => {
   baseUrl = `http://127.0.0.1:${portNum}`;
   gateway = spawn(process.execPath, [path.join(root, 'server', 'gateway.js')], {
     cwd: root,
-    env: { ...process.env, ANIPULSE_DATA_DIR: data, ANIPULSE_PORT: String(portNum), KODIK_TOKEN: 'test' },
+    env: {
+      ...process.env,
+      ANIPULSE_DATA_DIR: data,
+      ANIPULSE_PORT: String(portNum),
+      KODIK_TOKEN: 'test',
+      ANIPULSE_SKIP_MX_CHECK: '1',
+      ANIPULSE_ANALYTICS_WRITE_DELAY_MS: '0',
+    },
   });
   await new Promise((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error('start timeout')), 10000);
@@ -412,7 +419,7 @@ test('backup.js excludes secrets and symlinks and supports AES-256-GCM encryptio
       // На Windows без прав разработчика создание symlink может быть запрещено
     }
 
-    const plainArchive = await createBackup({ dataDir: bData, backupDir: bOut, keyFile: null });
+    const plainArchive = await createBackup({ dataDir: bData, backupDir: bOut, keyFile: null, allowUnencrypted: true });
     assert.ok(plainArchive.endsWith('.json.gz'));
     const bundle = JSON.parse(zlib.gunzipSync(fs.readFileSync(plainArchive)).toString('utf8'));
     assert.equal(bundle['users.json'], '{"users":[1]}');
@@ -449,11 +456,11 @@ test('H-01: concurrent registrations never collide on user.id or drop records', 
   const [r1, r2] = await Promise.all([
     reqJson('/alapi/auth/register', {
       method: 'POST',
-      body: { nick: 'RaceUserOne', email: 'race1@example.test', password: PASS, acceptTerms: true, privacyConsent: true },
+      body: { nick: 'RaceUserOne', email: 'race1@anipulse-fixture.org', password: PASS, acceptTerms: true, privacyConsent: true },
     }),
     reqJson('/alapi/auth/register', {
       method: 'POST',
-      body: { nick: 'RaceUserTwo', email: 'race2@example.test', password: PASS, acceptTerms: true, privacyConsent: true },
+      body: { nick: 'RaceUserTwo', email: 'race2@anipulse-fixture.org', password: PASS, acceptTerms: true, privacyConsent: true },
     }),
   ]);
   assert.equal(r1.status, 200);
@@ -469,7 +476,7 @@ test('M-01: reserved and malformed nicks are rejected on registration', async ()
   for (const badNick of ['AniPulse', 'admin', 'Bad<script>', 'Two  Spaces', 'Zero\u200BWidth', '__proto__']) {
     const r = await reqJson('/alapi/auth/register', {
       method: 'POST',
-      body: { nick: badNick, email: `bad-${Math.random().toString(36).slice(2)}@example.test`, password: PASS, acceptTerms: true, privacyConsent: true },
+      body: { nick: badNick, email: `bad-${Math.random().toString(36).slice(2)}@anipulse-fixture.org`, password: PASS, acceptTerms: true, privacyConsent: true },
     });
     assert.equal(r.status, 400, `nick ${JSON.stringify(badNick)} must be rejected`);
   }

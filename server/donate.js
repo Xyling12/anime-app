@@ -194,9 +194,11 @@ function computeYooMoneySign(params, secret) {
 /**
  * Проверяет подпись HTTP-уведомления ЮMoney:
  * 1) Актуальный стандарт с 2026 года — `sign` (HMAC-SHA256, 64 hex-символа).
- * 2) Устаревший фолбэк — `sha1_hash` (SHA-1, 40 hex-символов), если `sign` не передан.
+ * 2) Устаревший фолбэк `sha1_hash` отключён по умолчанию и включается только
+ *    явным флагом `ANIPULSE_YOOMONEY_ALLOW_LEGACY_SHA1=1` с ограничением
+ *    `withdrawAmount <= amount * 1.06`.
  */
-function verifyYooMoneyNotification(params, secret) {
+function verifyYooMoneyNotification(params, secret, options = {}) {
   if (!secret || typeof secret !== 'string' || !secret.trim()) {
     return { ok: false, reason: 'secret_not_configured' };
   }
@@ -204,7 +206,12 @@ function verifyYooMoneyNotification(params, secret) {
     return { ok: false, reason: 'empty_params' };
   }
 
+  const allowLegacySha1 = options.allowLegacySha1 !== undefined
+    ? Boolean(options.allowLegacySha1)
+    : process.env.ANIPULSE_YOOMONEY_ALLOW_LEGACY_SHA1 === '1';
+
   const providedSign = String(params.sign || '').trim().toLowerCase();
+  let usedLegacySha1 = false;
   if (providedSign) {
     if (!/^[a-f0-9]{64}$/.test(providedSign)) {
       return { ok: false, reason: 'bad_sign_format' };
@@ -216,6 +223,10 @@ function verifyYooMoneyNotification(params, secret) {
       return { ok: false, reason: 'sign_mismatch' };
     }
   } else {
+    if (!allowLegacySha1) {
+      return { ok: false, reason: 'legacy_sha1_disabled' };
+    }
+    usedLegacySha1 = true;
     const provided = String(params.sha1_hash || '').trim().toLowerCase();
     if (!/^[a-f0-9]{40}$/.test(provided)) {
       return { ok: false, reason: 'bad_hash_format' };
@@ -248,17 +259,29 @@ function verifyYooMoneyNotification(params, secret) {
   if (String(params.unaccepted || '').toLowerCase() === 'true') {
     return { ok: false, reason: 'unaccepted' };
   }
-  const isTest = String(params.test_notification || '').toLowerCase() === 'true';
+  const operationId = String(params.operation_id || '').trim();
+  const isTest = String(params.test_notification || '').toLowerCase() === 'true'
+    || operationId === 'test-notification';
+  if (!isTest && !operationId) {
+    return { ok: false, reason: 'missing_operation_id' };
+  }
   if (!isTest && String(params.currency || '') !== '643') {
     return { ok: false, reason: 'unsupported_currency' };
+  }
+  const amount = Math.max(0, Number(params.amount || 0) || 0);
+  let withdrawAmount = Number(params.withdraw_amount || params.amount || 0);
+  if (!Number.isFinite(withdrawAmount) || withdrawAmount < 0) withdrawAmount = amount;
+  if (usedLegacySha1) {
+    const maxAllowedWithdraw = Math.round(amount * 1.06 * 100) / 100;
+    withdrawAmount = Math.min(withdrawAmount, maxAllowedWithdraw);
   }
   const meta = parseDonateLabelMeta(params.label);
   return {
     ok: true,
     isTest,
-    operationId: String(params.operation_id || '').trim(),
-    amount: Number(params.amount || 0),
-    withdrawAmount: Number(params.withdraw_amount || params.amount || 0),
+    operationId,
+    amount,
+    withdrawAmount,
     userId: meta.userId,
     kind: meta.kind,
     planId: meta.planId,

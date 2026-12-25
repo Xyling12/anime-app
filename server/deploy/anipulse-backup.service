@@ -10,7 +10,7 @@ Environment=ANIPULSE_DATA_DIR=/opt/anipulse
 Environment=ANIPULSE_BACKUP_DIR=/opt/anipulse/backups
 Environment=ANIPULSE_BACKUP_KEY_FILE=/etc/anipulse/backup.key
 ExecStart=/usr/bin/node /opt/anipulse/backup.js
-MemoryMax=256M
+MemoryMax=512M
 NoNewPrivileges=true
 PrivateTmp=true
 PrivateDevices=true

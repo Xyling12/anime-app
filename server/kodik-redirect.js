@@ -41,6 +41,9 @@ function needsResolve(url) {
 function fetchRedirect(targetUrl, proxyUrl, timeoutMs = 8000) {
   return new Promise((resolve, reject) => {
     const target = new URL(targetUrl);
+    if (target.protocol !== 'https:' || (target.port && target.port !== '443') || target.username || target.password) {
+      return reject(new Error('invalid front target URL'));
+    }
     let done = false;
     let cleanup = () => {};
     const finish = (fn, value) => { if (!done) { done = true; clearTimeout(timer); cleanup(); fn(value); } };
@@ -106,7 +109,14 @@ function fetchRedirect(targetUrl, proxyUrl, timeoutMs = 8000) {
 function targetFrom(url, { status, location }) {
   if (!(status >= 300 && status < 400 && location)) throw new Error(`front answered ${status}`);
   const next = new URL(location, url);
-  if (next.protocol !== 'https:' || !ALLOWED_TARGET.test(next.hostname) || FRONT_HOST.test(next.hostname)) {
+  if (
+    next.protocol !== 'https:'
+    || (next.port && next.port !== '443')
+    || next.username
+    || next.password
+    || !ALLOWED_TARGET.test(next.hostname)
+    || FRONT_HOST.test(next.hostname)
+  ) {
     throw new Error('unexpected redirect target');
   }
   return next.toString();

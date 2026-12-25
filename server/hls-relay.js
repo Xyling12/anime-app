@@ -8,8 +8,12 @@ const fs = require('fs');
 const http = require('http');
 const https = require('https');
 const { URL } = require('url');
-const { createSafeLookup } = require('./proxy-security');
-const { verifySignedRelayPath } = require('./hls-sign');
+const { createSafeLookup, normalizeRateLimitIp } = require('./proxy-security');
+const {
+  isAllowedHlsHost,
+  buildSignedRelayUrl,
+  verifySignedRelayPath,
+} = require('./hls-sign');
 
 const PORT = Number(process.env.HLS_RELAY_PORT || 8095);
 const HOST = process.env.HLS_RELAY_HOST || '127.0.0.1';
@@ -18,6 +22,15 @@ const TG_NOTIFY_CONFIG_PATH = process.env.ANIPULSE_TG_NOTIFY_FILE || '/etc/anipu
 const SECRET = process.env.ANIPULSE_EDGE_SECRET || (() => {
   try { return fs.readFileSync(SECRET_PATH, 'utf8').trim(); } catch (_) { return ''; }
 })();
+
+const MAX_TG_RESPONSE_BYTES = 256 * 1024;
+const MAX_HLS_REDIRECTS = 2;
+const SAFE_RANGE_RE = /^bytes=(?:\d+-\d*|-\d+)(?:,\s*(?:\d+-\d*|-\d+)){0,3}$/i;
+
+function isValidRangeHeader(raw) {
+  const s = String(raw || '').trim();
+  return s.length > 0 && s.length <= 128 && SAFE_RANGE_RE.test(s);
+}
 
 function loadTgNotifyConfig() {
   try {
@@ -67,6 +80,13 @@ function readJsonBody(req, maxBytes = 16384) {
 function callTelegramBotApi(botToken, method, bodyObj) {
   return new Promise((resolve, reject) => {
     const payload = Buffer.from(JSON.stringify(bodyObj), 'utf8');
+    let settled = false;
+    const finish = (fn, val) => {
+      if (!settled) {
+        settled = true;
+        fn(val);
+      }
+    };
     const tgReq = https.request({
       hostname: 'api.telegram.org',
       port: 443,
@@ -76,18 +96,29 @@ function callTelegramBotApi(botToken, method, bodyObj) {
         'Content-Type': 'application/json; charset=utf-8',
         'Content-Length': payload.length,
       },
+      lookup: safeLookup,
       agent,
     }, (tgRes) => {
       const chunks = [];
-      tgRes.on('data', (d) => chunks.push(d));
+      let received = 0;
+      tgRes.on('data', (d) => {
+        received += d.length;
+        if (received > MAX_TG_RESPONSE_BYTES) {
+          tgReq.destroy(new Error('telegram response too large'));
+          return finish(reject, new Error('telegram response too large'));
+        }
+        chunks.push(d);
+      });
+      tgRes.on('error', (err) => finish(reject, err));
+      tgRes.on('aborted', () => finish(reject, new Error('telegram response aborted')));
       tgRes.on('end', () => {
         let parsed = null;
         try { parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch (_) {}
-        resolve({ status: tgRes.statusCode || 502, ok: Boolean(parsed && parsed.ok), description: parsed?.description || '' });
+        finish(resolve, { status: tgRes.statusCode || 502, ok: Boolean(parsed && parsed.ok), description: parsed?.description || '' });
       });
     });
     tgReq.setTimeout(10000, () => tgReq.destroy(new Error('telegram timeout')));
-    tgReq.on('error', reject);
+    tgReq.on('error', (err) => finish(reject, err));
     tgReq.write(payload);
     tgReq.end();
   });
@@ -122,7 +153,8 @@ const activeStreamsByIp = new Map();
 
 function relayClientIp(req) {
   const xff = String(req.headers['x-forwarded-for'] || '').split(',').map((s) => s.trim()).filter(Boolean);
-  return xff[xff.length - 1] || req.socket?.remoteAddress || 'unknown';
+  const raw = xff[xff.length - 1] || req.socket?.remoteAddress || 'unknown';
+  return normalizeRateLimitIp(raw);
 }
 
 function tgNotifyRateLimited() {
@@ -240,6 +272,77 @@ function corsHeaders() {
   };
 }
 
+/**
+ * Переписывает абсолютные и относительные URI внутри .m3u8 плейлиста
+ * в подписанные относительные пути `/hls/<exp>/<sig>/<host><path>`, чтобы
+ * после редиректа CDN сегменты, ключи и варианты качества корректно проходили релей.
+ */
+function rewriteHlsPlaylist(text, baseUrl, { secret, ttlSec, nowSec } = {}) {
+  if (!secret || !baseUrl) return text;
+  const dummyOrigin = 'https://relay.invalid';
+  const signRef = (rawUri) => {
+    const trimmed = String(rawUri || '').trim();
+    if (!trimmed) return rawUri;
+    let resolved;
+    try {
+      const urlInput = (!trimmed.startsWith('/') && !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed))
+        ? `./${trimmed}`
+        : trimmed;
+      resolved = new URL(urlInput, baseUrl);
+    } catch (_) {
+      return rawUri;
+    }
+    if (
+      resolved.protocol !== 'https:'
+      || (resolved.port && resolved.port !== '443')
+      || resolved.username
+      || resolved.password
+      || !isAllowedHlsHost(resolved.hostname)
+    ) {
+      return rawUri;
+    }
+    const signed = buildSignedRelayUrl(resolved.toString(), {
+      relayOrigin: dummyOrigin,
+      secret,
+      ...(ttlSec ? { ttlSec } : {}),
+      ...(nowSec ? { nowSec } : {}),
+    });
+    return signed.startsWith(dummyOrigin + '/') ? signed.slice(dummyOrigin.length) : rawUri;
+  };
+
+  return String(text || '').split('\n').map((rawLine) => {
+    const hasCr = rawLine.endsWith('\r');
+    const line = hasCr ? rawLine.slice(0, -1) : rawLine;
+    const trimmed = line.trim();
+    if (!trimmed) return rawLine;
+    if (trimmed.startsWith('#')) {
+      const rewritten = line.replace(/URI="([^"]+)"/g, (_m, uri) => `URI="${signRef(uri)}"`);
+      return hasCr ? rewritten + '\r' : rewritten;
+    }
+    const rewritten = signRef(trimmed);
+    return hasCr ? rewritten + '\r' : rewritten;
+  }).join('\n');
+}
+
+function isSafeRedirectTarget(rawLocation, baseUrl) {
+  let next;
+  try {
+    next = new URL(rawLocation, baseUrl);
+  } catch (_) {
+    return null;
+  }
+  if (
+    next.protocol !== 'https:'
+    || (next.port && next.port !== '443')
+    || next.username
+    || next.password
+    || !isAllowedHlsHost(next.hostname)
+  ) {
+    return null;
+  }
+  return next;
+}
+
 function handleRequest(req, res) {
   const pathOnly = String(req.url || '').split('?', 1)[0];
   if (pathOnly === '/internal/tg-notify') {
@@ -269,6 +372,7 @@ function handleRequest(req, res) {
   activeStreamsByIp.set(ip, ipStreams + 1);
   let released = false;
   let deadlineTimer = null;
+  let currentUpstreamReq = null;
   const releaseSlot = () => {
     if (released) return;
     released = true;
@@ -279,68 +383,159 @@ function handleRequest(req, res) {
     else activeStreamsByIp.set(ip, cur);
   };
 
-  const target = new URL(check.upstreamUrl);
-  const headers = {
+  const baseHeaders = {
     'User-Agent': UA,
     Accept: '*/*',
   };
-  if (req.headers.range) headers.Range = String(req.headers.range);
+  if (!check.isPlaylist && req.headers.range && isValidRangeHeader(req.headers.range)) {
+    baseHeaders.Range = String(req.headers.range).trim();
+  }
   const maxBytes = check.isPlaylist ? MAX_PLAYLIST_BYTES : MAX_SEGMENT_BYTES;
 
-  const upstreamReq = https.request({
-    protocol: target.protocol,
-    hostname: target.hostname,
-    port: 443,
-    path: target.pathname + target.search,
-    method: req.method,
-    headers,
-    lookup: safeLookup,
-    agent,
-  }, (upstreamRes) => {
-    const declaredLen = Number(upstreamRes.headers['content-length'] || 0);
-    if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
-      upstreamRes.resume();
-      upstreamReq.destroy(new Error('segment too large'));
+  const fetchUpstream = (targetUrl, redirectCount) => {
+    if (released) return;
+    const target = targetUrl instanceof URL ? targetUrl : new URL(targetUrl);
+    const upstreamReq = https.request({
+      protocol: target.protocol,
+      hostname: target.hostname,
+      port: 443,
+      path: target.pathname + target.search,
+      method: req.method,
+      headers: baseHeaders,
+      lookup: safeLookup,
+      agent,
+    }, (upstreamRes) => {
+      const status = upstreamRes.statusCode || 502;
+      if ([301, 302, 303, 307, 308].includes(status)) {
+        upstreamRes.resume();
+        if (redirectCount >= MAX_HLS_REDIRECTS || !upstreamRes.headers.location) {
+          releaseSlot();
+          if (!res.headersSent) {
+            res.writeHead(502, corsHeaders());
+            res.end('too many upstream redirects');
+          }
+          return;
+        }
+        const nextUrl = isSafeRedirectTarget(upstreamRes.headers.location, target);
+        if (!nextUrl) {
+          releaseSlot();
+          if (!res.headersSent) {
+            res.writeHead(502, corsHeaders());
+            res.end('invalid upstream redirect');
+          }
+          return;
+        }
+        return fetchUpstream(nextUrl, redirectCount + 1);
+      }
+
+      const declaredLen = Number(upstreamRes.headers['content-length'] || 0);
+      if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+        upstreamRes.resume();
+        upstreamReq.destroy(new Error('segment too large'));
+        releaseSlot();
+        if (!res.headersSent) {
+          res.writeHead(502, corsHeaders());
+          res.end('segment too large');
+        }
+        return;
+      }
+
+      const outHeaders = { ...corsHeaders() };
+      outHeaders['content-type'] = safeMediaContentType(upstreamRes.headers['content-type']);
+      outHeaders['Cache-Control'] = check.isPlaylist
+        ? 'no-cache'
+        : 'public, max-age=300';
+
+      if (req.method === 'HEAD') {
+        for (const h of ['content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified']) {
+          if (upstreamRes.headers[h]) outHeaders[h] = upstreamRes.headers[h];
+        }
+        res.writeHead(status, outHeaders);
+        upstreamRes.resume();
+        releaseSlot();
+        return res.end();
+      }
+
+      if (check.isPlaylist && status === 200) {
+        const chunks = [];
+        let received = 0;
+        upstreamRes.on('data', (chunk) => {
+          received += chunk.length;
+          if (received > maxBytes) {
+            upstreamReq.destroy(new Error('playlist too large'));
+            if (!res.headersSent) {
+              res.writeHead(502, corsHeaders());
+              res.end('playlist too large');
+            } else if (!res.destroyed) {
+              res.destroy();
+            }
+            releaseSlot();
+            return;
+          }
+          chunks.push(chunk);
+        });
+        upstreamRes.on('error', () => {
+          releaseSlot();
+          if (!res.headersSent) {
+            res.writeHead(502, corsHeaders());
+            res.end('upstream error');
+          } else if (!res.destroyed) {
+            res.destroy();
+          }
+        });
+        upstreamRes.on('end', () => {
+          if (released || res.headersSent) return;
+          const rawText = Buffer.concat(chunks).toString('utf8');
+          const rewritten = rewriteHlsPlaylist(rawText, target.toString(), { secret: SECRET });
+          const outBuf = Buffer.from(rewritten, 'utf8');
+          outHeaders['content-length'] = String(outBuf.length);
+          res.writeHead(status, outHeaders);
+          res.end(outBuf);
+          releaseSlot();
+        });
+        return;
+      }
+
+      for (const h of ['content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified']) {
+        if (upstreamRes.headers[h]) outHeaders[h] = upstreamRes.headers[h];
+      }
+      res.writeHead(status, outHeaders);
+      let sentBytes = 0;
+      upstreamRes.on('data', (chunk) => {
+        sentBytes += chunk.length;
+        if (sentBytes > maxBytes) {
+          upstreamReq.destroy(new Error('segment too large'));
+          if (!res.destroyed) res.destroy();
+          releaseSlot();
+        }
+      });
+      upstreamRes.on('error', () => {
+        if (!res.destroyed) res.destroy();
+        releaseSlot();
+      });
+      upstreamRes.on('end', releaseSlot);
+      upstreamRes.pipe(res);
+    });
+
+    currentUpstreamReq = upstreamReq;
+    upstreamReq.setTimeout(20000, () => {
+      upstreamReq.destroy(new Error('upstream timeout'));
+    });
+    upstreamReq.on('error', () => {
+      if (currentUpstreamReq !== upstreamReq) return;
       releaseSlot();
       if (!res.headersSent) {
         res.writeHead(502, corsHeaders());
-        res.end('segment too large');
-      }
-      return;
-    }
-    const outHeaders = { ...corsHeaders() };
-    outHeaders['content-type'] = safeMediaContentType(upstreamRes.headers['content-type']);
-    for (const h of ['content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified']) {
-      if (upstreamRes.headers[h]) outHeaders[h] = upstreamRes.headers[h];
-    }
-    outHeaders['Cache-Control'] = check.isPlaylist
-      ? 'no-cache'
-      : 'public, max-age=300';
-    res.writeHead(upstreamRes.statusCode || 502, outHeaders);
-    if (req.method === 'HEAD') {
-      upstreamRes.resume();
-      releaseSlot();
-      return res.end();
-    }
-    let sentBytes = 0;
-    upstreamRes.on('data', (chunk) => {
-      sentBytes += chunk.length;
-      if (sentBytes > maxBytes) {
-        upstreamReq.destroy(new Error('segment too large'));
-        if (!res.destroyed) res.destroy();
-        releaseSlot();
+        res.end('upstream error');
+      } else if (!res.destroyed) {
+        res.destroy();
       }
     });
-    upstreamRes.on('error', () => {
-      if (!res.destroyed) res.destroy();
-      releaseSlot();
-    });
-    upstreamRes.on('end', releaseSlot);
-    upstreamRes.pipe(res);
-  });
+    upstreamReq.end();
+  };
 
   deadlineTimer = setTimeout(() => {
-    upstreamReq.destroy(new Error('segment deadline exceeded'));
+    if (currentUpstreamReq) currentUpstreamReq.destroy(new Error('segment deadline exceeded'));
     if (!res.headersSent) {
       res.writeHead(504, corsHeaders());
       res.end('upstream deadline');
@@ -351,36 +546,35 @@ function handleRequest(req, res) {
   }, SEGMENT_DEADLINE_MS);
   if (typeof deadlineTimer.unref === 'function') deadlineTimer.unref();
 
-  upstreamReq.setTimeout(20000, () => {
-    upstreamReq.destroy(new Error('upstream timeout'));
-  });
-  upstreamReq.on('error', () => {
-    releaseSlot();
-    if (!res.headersSent) {
-      res.writeHead(502, corsHeaders());
-      res.end('upstream error');
-    } else if (!res.destroyed) {
-      res.destroy();
-    }
-  });
   res.on('finish', releaseSlot);
   res.on('close', () => {
     releaseSlot();
-    if (!res.writableEnded) upstreamReq.destroy();
+    if (!res.writableEnded && currentUpstreamReq) currentUpstreamReq.destroy();
   });
   req.on('close', () => {
     if (!res.writableEnded) {
       releaseSlot();
-      upstreamReq.destroy();
+      if (currentUpstreamReq) currentUpstreamReq.destroy();
     }
   });
-  upstreamReq.end();
+
+  fetchUpstream(check.upstreamUrl, 0);
 }
 
-const server = http.createServer(handleRequest);
-server.headersTimeout = 15_000;
-server.requestTimeout = 30_000;
-server.keepAliveTimeout = 5_000;
-server.listen(PORT, HOST, () => {
-  console.log(`anipulse-hls-relay listening on ${HOST}:${PORT} (secret=${SECRET ? 'ok' : 'missing'})`);
-});
+if (require.main === module) {
+  const server = http.createServer(handleRequest);
+  server.headersTimeout = 15_000;
+  server.requestTimeout = 30_000;
+  server.keepAliveTimeout = 5_000;
+  server.listen(PORT, HOST, () => {
+    console.log(`anipulse-hls-relay listening on ${HOST}:${PORT} (secret=${SECRET ? 'ok' : 'missing'})`);
+  });
+}
+
+module.exports = {
+  isValidRangeHeader,
+  isSafeRedirectTarget,
+  rewriteHlsPlaylist,
+  relayClientIp,
+  handleRequest,
+};

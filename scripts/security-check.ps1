@@ -315,7 +315,7 @@ try {
 
 if ($RemoteStat) {
   Write-Host "`n=== 5. Read-Only проверка прав доступа на боевых VPS (-RemoteStat) ===" -ForegroundColor Cyan
-  $moscowOut = ssh -o BatchMode=yes -o ConnectTimeout=15 root@anipulsetv.ru "stat -c '%a|%U:%G|%n' /opt/anipulse/auth-secret /opt/anipulse/edge-proxy-secret /opt/anipulse/kodik-proxy /opt/anipulse/kodik-token /opt/anipulse/oauth.json /opt/anipulse/smtp.json /opt/anipulse/yoomoney-secret /opt/anipulse/users.json /opt/anipulse/donations.json /opt/anipulse/notifications.json /opt/anipulse/kodik-check.js 2>/dev/null"
+  $moscowOut = ssh -o BatchMode=yes -o ConnectTimeout=15 root@anipulsetv.ru "stat -c '%a|%U:%G|%n' /opt/anipulse/auth-secret /opt/anipulse/edge-proxy-secret /opt/anipulse/kodik-proxy /opt/anipulse/kodik-token /opt/anipulse/oauth.json /opt/anipulse/smtp.json /opt/anipulse/yoomoney-secret /opt/anipulse/users.json /opt/anipulse/donations.json /opt/anipulse/notifications.json /opt/anipulse/kodik-check.js 2>/dev/null && { [ ! -e /opt/anipulse/tg-bridge-secret ] || stat -c '%a|%U:%G|%n' /opt/anipulse/tg-bridge-secret 2>/dev/null; }"
   if ($LASTEXITCODE -ne 0 -or -not $moscowOut) {
     Write-Fail "Moscow VPS: не удалось выполнить read-only проверку stat"
   } else {
@@ -325,7 +325,7 @@ if ($RemoteStat) {
       $parts = $line -split '\|', 3
       if ($parts.Count -lt 3) { continue }
       $mode = $parts[0]; $owner = $parts[1]; $fname = Split-Path $parts[2] -Leaf
-      if ($fname -in @("auth-secret","edge-proxy-secret","kodik-proxy","kodik-token","oauth.json","smtp.json","yoomoney-secret","users.json")) {
+      if ($fname -in @("auth-secret","edge-proxy-secret","tg-bridge-secret","kodik-proxy","kodik-token","oauth.json","smtp.json","yoomoney-secret","users.json")) {
         if ($mode -ne "600" -and $mode -ne "400" -and $mode -ne "440") {
           $badSecrets += "${fname}($mode)"
         }
@@ -345,7 +345,7 @@ if ($RemoteStat) {
     }
   }
 
-  $nlOut = ssh -o BatchMode=yes -o ConnectTimeout=15 root@anipulsetv.duckdns.org "stat -c '%a|%U:%G|%n' /etc/caddy/anipulse-edge-secret.caddy /etc/anipulse/edge-proxy-secret /etc/anipulse/tg-notify.json /etc/anipulse/secrets/* /opt/anipulse/AnimuPuls_TG/.env 2>/dev/null"
+  $nlOut = ssh -o BatchMode=yes -o ConnectTimeout=15 root@anipulsetv.duckdns.org "stat -c '%a|%U:%G|%n' /etc/caddy/anipulse-edge-secret.caddy /etc/anipulse/edge-proxy-secret /etc/anipulse/tg-notify.json /etc/anipulse/secrets/* /opt/anipulse/AnimuPuls_TG/.env 2>/dev/null && { [ ! -e /etc/anipulse/tg-bridge-secret ] || stat -c '%a|%U:%G|%n' /etc/anipulse/tg-bridge-secret 2>/dev/null; }"
   if ($LASTEXITCODE -ne 0 -or -not $nlOut) {
     Write-Fail "NL Edge VPS: не удалось выполнить read-only проверку stat"
   } else {

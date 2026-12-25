@@ -71,7 +71,7 @@ test('steady heartbeats and first opens are buffered and persisted cleanly on fl
 });
 
 test('installs map is capped and evicts oldest lastSeen while keeping totalInstalls accurate', () => {
-  assert.equal(analytics.MAX_INSTALLS, 100_000);
+  assert.equal(analytics.MAX_INSTALLS, 25_000);
   const now = Date.UTC(2026, 7, 4, 10, 0, 0);
   const store = {
     installs: {

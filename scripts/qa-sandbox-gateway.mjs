@@ -583,6 +583,7 @@ async function main() {
       ANIPULSE_PORT: String(gatewayPort),
       ANIPULSE_DEV_CORS: '1',
       ANIPULSE_SYNC_WRITE_DELAY_MS: '0',
+      ANIPULSE_SKIP_MX_CHECK: '1',
       ANIPULSE_PUBLIC_URL: cfg.publicUrl,
       KODIK_TOKEN: 'test',
     },

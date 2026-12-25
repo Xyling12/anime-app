@@ -61,7 +61,7 @@ before(async () => {
     seq: 2,
     users: [
       {
-        id: 1, nick: 'Alice', email: 'alice@example.test', pass: passwordHash(password),
+        id: 1, nick: 'Alice', email: 'alice@anipulse-fixture.org', pass: passwordHash(password),
         linked: { yandex: 'external-alice' }, emailVerified: true, customAvatar: true,
       },
       {
@@ -132,6 +132,7 @@ before(async () => {
       ANIPULSE_DATA_DIR: dataDir,
       ANIPULSE_PORT: String(port),
       KODIK_TOKEN: 'test-token',
+      ANIPULSE_SKIP_MX_CHECK: '1',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -240,7 +241,7 @@ test('a deleted nickname and email can be registered again with a new immutable 
     token: null,
     body: {
       nick: 'Alice',
-      email: 'alice@example.test',
+      email: 'alice@anipulse-fixture.org',
       password,
       acceptTerms: true,
       privacyConsent: true,

@@ -109,7 +109,8 @@ www.anipulsetv.ru {
 anipulsetv.ru {
 	import security_headers
 	import block_sensitive
-	encode zstd gzip
+	@not_sse not path /alapi/rooms/*/stream
+	encode @not_sse zstd gzip
 	header {
 		X-Frame-Options "DENY"
 		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://mc.yandex.ru https://yastatic.net; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' https: wss://mc.yandex.ru wss://mc.yandex.com; frame-src 'self' blob: https://mc.yandex.ru https://mc.yandex.com https://kodik.info https://*.kodik.info https://kodikplayer.com; worker-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self' https://yoomoney.ru"
@@ -186,6 +187,11 @@ anipulsetv.ru {
 		reverse_proxy 127.0.0.1:8080 {
 			header_up -X-Anipulse-Edge-Secret
 			header_up -X-Anipulse-Client-IP
+		}
+	}
+	handle /alapi/rooms/*/stream {
+		reverse_proxy 127.0.0.1:8090 {
+			flush_interval -1
 		}
 	}
 	handle /alapi/* {
@@ -278,7 +284,10 @@ app.xn--c1acbe2apap.com {
 	handle /license/* {
 		header X-Robots-Tag "noindex, nofollow"
 		header Content-Security-Policy "default-src 'none'; sandbox"
-		reverse_proxy 127.0.0.1:8080
+		reverse_proxy 127.0.0.1:8080 {
+			header_up -X-Anipulse-Edge-Secret
+			header_up -X-Anipulse-Client-IP
+		}
 	}
 	handle /alapi/* {
 		header X-Robots-Tag "noindex, nofollow"

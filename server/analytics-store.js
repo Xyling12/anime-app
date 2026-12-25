@@ -5,13 +5,23 @@ const path = require('path');
 
 const DAY_MS = 86400000;
 const DAY_RETENTION_DAYS = 120;
+const DAY_FOLD_AFTER_DAYS = 31;
+const WEB_BOUNCE_RETENTION_DAYS = 35;
 const INSTALL_RETENTION_DAYS = 180;
-const MAX_INSTALLS = 100_000;
+const MAX_INSTALLS = 25_000;
 const FLUSH_DELAY_MS = 120000;
 const MAX_DEFER_MS = 300000;
 const PRUNE_INTERVAL_MS = 15 * 60 * 1000;
 
 const storeCache = new Map();
+
+function saveDelayMs() {
+  if (process.env.ANIPULSE_ANALYTICS_WRITE_DELAY_MS !== undefined) {
+    const n = Number(process.env.ANIPULSE_ANALYTICS_WRITE_DELAY_MS);
+    if (Number.isFinite(n) && n >= 0) return n;
+  }
+  return FLUSH_DELAY_MS;
+}
 
 function emptyStore() {
   return { installs: {}, archivedInstalls: 0, days: {}, totalDownloads: 0, lastWeeklyReport: null };
@@ -35,9 +45,9 @@ function load(file) {
   }
 }
 
-function save(file, value) {
-  const temporary = file + '.tmp';
-  fs.writeFileSync(temporary, JSON.stringify(value));
+function saveSync(file, value) {
+  const temporary = `${file}.sync.tmp.${process.pid}`;
+  fs.writeFileSync(temporary, JSON.stringify(value), { mode: 0o600 });
   fs.renameSync(temporary, file);
 }
 
@@ -49,7 +59,17 @@ function readDiskEntry(resolved) {
   const store = load(resolved);
   let mtimeMs = 0;
   try { mtimeMs = fs.statSync(resolved).mtimeMs; } catch (_) {}
-  return { store, dirty: false, dirtySince: 0, timer: null, mtimeMs, lastPruneAt: 0 };
+  return {
+    store,
+    dirty: false,
+    dirtySince: 0,
+    generation: 0,
+    persistedGeneration: 0,
+    timer: null,
+    inFlight: null,
+    mtimeMs,
+    lastPruneAt: 0,
+  };
 }
 
 function getEntry(file) {
@@ -60,7 +80,7 @@ function getEntry(file) {
     storeCache.set(key, entry);
     return entry;
   }
-  if (!entry.dirty) {
+  if (!entry.dirty && entry.persistedGeneration >= entry.generation && !entry.inFlight) {
     try {
       const stat = fs.statSync(key);
       if (stat.mtimeMs !== entry.mtimeMs) {
@@ -69,7 +89,17 @@ function getEntry(file) {
       }
     } catch (error) {
       if (error.code === 'ENOENT') {
-        entry = { store: emptyStore(), dirty: false, dirtySince: 0, timer: null, mtimeMs: 0, lastPruneAt: 0 };
+        entry = {
+          store: emptyStore(),
+          dirty: false,
+          dirtySince: 0,
+          generation: 0,
+          persistedGeneration: 0,
+          timer: null,
+          inFlight: null,
+          mtimeMs: 0,
+          lastPruneAt: 0,
+        };
         storeCache.set(key, entry);
       }
     }
@@ -85,7 +115,7 @@ function flush(file) {
     clearTimeout(entry.timer);
     entry.timer = null;
   }
-  if (!entry.dirty) return false;
+  if (!entry.dirty && entry.persistedGeneration >= entry.generation) return false;
   if (!fs.existsSync(path.dirname(key))) {
     storeCache.delete(key);
     return false;
@@ -95,11 +125,96 @@ function flush(file) {
     prune(entry.store, now);
     entry.lastPruneAt = now;
   }
-  save(key, entry.store);
+  const targetGen = entry.generation;
+  saveSync(key, entry.store);
   try { entry.mtimeMs = fs.statSync(key).mtimeMs; } catch (_) {}
-  entry.dirty = false;
-  entry.dirtySince = 0;
+  entry.persistedGeneration = Math.max(entry.persistedGeneration, targetGen);
+  if (entry.persistedGeneration >= entry.generation) {
+    entry.dirty = false;
+    entry.dirtySince = 0;
+  }
   return true;
+}
+
+function flushAsync(file) {
+  const key = cacheKey(file);
+  const entry = storeCache.get(key);
+  if (!entry) return Promise.resolve(false);
+  if (entry.timer) {
+    clearTimeout(entry.timer);
+    entry.timer = null;
+  }
+  if (saveDelayMs() === 0) {
+    return Promise.resolve(flush(key));
+  }
+  if (!entry.dirty && entry.persistedGeneration >= entry.generation) {
+    return Promise.resolve(false);
+  }
+  if (entry.inFlight) return entry.inFlight;
+
+  let done = false;
+  let run;
+  run = (async () => {
+    let wrote = false;
+    try {
+      while (entry.persistedGeneration < entry.generation) {
+        if (!fs.existsSync(path.dirname(key))) {
+          done = true;
+          if (entry.inFlight === run) entry.inFlight = null;
+          storeCache.delete(key);
+          return wrote;
+        }
+        const now = Date.now();
+        if (!entry.lastPruneAt || now - entry.lastPruneAt >= PRUNE_INTERVAL_MS) {
+          prune(entry.store, now);
+          entry.lastPruneAt = now;
+        }
+        const targetGen = entry.generation;
+        const temporary = `${key}.tmp.${process.pid}`;
+        await fs.promises.writeFile(temporary, JSON.stringify(entry.store), { mode: 0o600 });
+        if (entry.persistedGeneration >= targetGen) {
+          try { await fs.promises.unlink(temporary); } catch (_) {}
+          continue;
+        }
+        await fs.promises.rename(temporary, key);
+        entry.persistedGeneration = Math.max(entry.persistedGeneration, targetGen);
+        try {
+          const stat = await fs.promises.stat(key);
+          entry.mtimeMs = stat.mtimeMs;
+        } catch (_) {}
+        wrote = true;
+      }
+      if (entry.persistedGeneration >= entry.generation) {
+        entry.dirty = false;
+        entry.dirtySince = 0;
+        done = true;
+        if (entry.inFlight === run) entry.inFlight = null;
+      }
+      return wrote;
+    } catch (err) {
+      done = true;
+      if (entry.inFlight === run) entry.inFlight = null;
+      if (err && err.code === 'ENOENT' && !fs.existsSync(path.dirname(key))) {
+        storeCache.delete(key);
+        return false;
+      }
+      entry.dirty = true;
+      if (!entry.dirtySince) entry.dirtySince = Date.now();
+      console.error('analytics async flush failed:', err && (err.code || err.message));
+      const delay = saveDelayMs();
+      if (delay > 0 && !entry.timer && storeCache.get(key) === entry) {
+        entry.timer = setTimeout(() => {
+          entry.timer = null;
+          void flushAsync(key);
+        }, delay);
+        if (typeof entry.timer.unref === 'function') entry.timer.unref();
+      }
+      return false;
+    }
+  })();
+
+  if (!done) entry.inFlight = run;
+  return run;
 }
 
 function flushAll() {
@@ -112,17 +227,23 @@ process.once('beforeExit', flushAll);
 
 function scheduleFlush(file, entry, immediate = false) {
   const key = cacheKey(file);
+  const delay = saveDelayMs();
   if (!entry.dirty) entry.dirtySince = Date.now();
   entry.dirty = true;
-  if (immediate || Date.now() - entry.dirtySince >= MAX_DEFER_MS) {
+  entry.generation += 1;
+  if (delay === 0) {
     flush(key);
+    return;
+  }
+  if (immediate || Date.now() - entry.dirtySince >= MAX_DEFER_MS) {
+    void flushAsync(key);
     return;
   }
   if (!entry.timer) {
     entry.timer = setTimeout(() => {
       entry.timer = null;
-      try { flush(key); } catch (_) {}
-    }, FLUSH_DELAY_MS);
+      void flushAsync(key);
+    }, delay);
     if (typeof entry.timer.unref === 'function') entry.timer.unref();
   }
 }
@@ -138,14 +259,41 @@ function ensureDay(store, key) {
 
 function prune(store, now, maxInstalls = MAX_INSTALLS) {
   const cutoff = dayKey(now - DAY_RETENTION_DAYS * DAY_MS);
-  for (const key of Object.keys(store.days)) {
-    if (key < cutoff) delete store.days[key];
+  const foldCutoff = dayKey(now - DAY_FOLD_AFTER_DAYS * DAY_MS);
+  for (const [key, day] of Object.entries(store.days)) {
+    if (key < cutoff) {
+      delete store.days[key];
+      continue;
+    }
+    // Сворачиваем поимённые active-словари старше 31 дня в скалярные счётчики,
+    // сохраняя статистику и сокращая объём analytics.json в разы.
+    if (key < foldCutoff && day && day.active && typeof day.active === 'object') {
+      let activeCount = 0;
+      let androidCount = 0;
+      let webCount = 0;
+      for (const platform of Object.values(day.active)) {
+        activeCount += 1;
+        if (platform === 'android') androidCount += 1;
+        else if (platform === 'web') webCount += 1;
+      }
+      day.activeCount = activeCount;
+      day.androidCount = androidCount;
+      day.webCount = webCount;
+      delete day.active;
+    }
   }
   const installCutoff = now - INSTALL_RETENTION_DAYS * DAY_MS;
+  const bounceCutoff = now - WEB_BOUNCE_RETENTION_DAYS * DAY_MS;
   let archived = Number(store.archivedInstalls) || 0;
   for (const [id, install] of Object.entries(store.installs)) {
     const seen = Number(install && install.lastSeen);
-    if (Number.isFinite(seen) && seen < installCutoff) {
+    if (!Number.isFinite(seen)) continue;
+    const isStale = seen < installCutoff;
+    const isOldWebBounce = seen < bounceCutoff
+      && install.platform === 'web'
+      && !install.userId
+      && (Number(install.totalMs) || 0) <= 60_000;
+    if (isStale || isOldWebBounce) {
       delete store.installs[id];
       archived += 1;
     }
@@ -172,6 +320,13 @@ function normalizeSource(value) {
 function normalizeDeviceType(value) {
   const s = String(value || '').trim().toLowerCase();
   return DEVICE_TYPES.has(s) ? s : '';
+}
+
+function hasInstall(file, rawInstallId) {
+  const installId = cleanText(rawInstallId, 80);
+  if (!/^[a-f0-9-]{16,80}$/i.test(installId)) return false;
+  const store = getEntry(file).store;
+  return Object.prototype.hasOwnProperty.call(store.installs, installId);
 }
 
 function recordHeartbeat(file, body, userId = null, now = Date.now()) {
@@ -204,8 +359,10 @@ function recordHeartbeat(file, body, userId = null, now = Date.now()) {
   install.online = event !== 'stop';
   store.installs[installId] = install;
   const day = ensureDay(store, dayKey(now));
-  if (Object.prototype.hasOwnProperty.call(day.active, installId) || Object.keys(day.active).length < MAX_INSTALLS) {
-    day.active[installId] = platform;
+  if (day.active && typeof day.active === 'object') {
+    if (Object.prototype.hasOwnProperty.call(day.active, installId) || Object.keys(day.active).length < MAX_INSTALLS) {
+      day.active[installId] = platform;
+    }
   }
   day.sessionMs += delta;
   if (firstOpen) day.firstOpens += 1;
@@ -223,8 +380,11 @@ function recordDownload(file, now = Date.now()) {
   const store = entry.store;
   store.totalDownloads = (Number(store.totalDownloads) || 0) + 1;
   ensureDay(store, dayKey(now)).downloads += 1;
-  prune(store, now);
-  scheduleFlush(file, entry, true);
+  if (!entry.lastPruneAt || now - entry.lastPruneAt >= PRUNE_INTERVAL_MS) {
+    prune(store, now);
+    entry.lastPruneAt = now;
+  }
+  scheduleFlush(file, entry, false);
 }
 
 function anonymizeUser(file, userId) {
@@ -242,6 +402,9 @@ function anonymizeUser(file, userId) {
 
 function period(store, days, now) {
   const active = new Set();
+  let foldedActive = 0;
+  let foldedAndroid = 0;
+  let foldedWeb = 0;
   let firstOpens = 0;
   let downloads = 0;
   let sessionMs = 0;
@@ -252,19 +415,26 @@ function period(store, days, now) {
     firstOpens += Number(day.firstOpens) || 0;
     downloads += Number(day.downloads) || 0;
     sessionMs += Number(day.sessionMs) || 0;
-    for (const [id, platform] of Object.entries(day.active || {})) {
-      active.add(id);
-      if (byPlatform[platform]) byPlatform[platform].add(id);
+    if (day.active && typeof day.active === 'object') {
+      for (const [id, platform] of Object.entries(day.active)) {
+        active.add(id);
+        if (byPlatform[platform]) byPlatform[platform].add(id);
+      }
+    } else {
+      foldedActive += Number(day.activeCount) || 0;
+      foldedAndroid += Number(day.androidCount) || 0;
+      foldedWeb += Number(day.webCount) || 0;
     }
   }
+  const activeTotal = active.size + foldedActive;
   return {
-    active: active.size,
-    android: byPlatform.android.size,
-    web: byPlatform.web.size,
+    active: activeTotal,
+    android: byPlatform.android.size + foldedAndroid,
+    web: byPlatform.web.size + foldedWeb,
     firstOpens,
     downloads,
     sessionMinutes: Math.round(sessionMs / 60000),
-    averageSessionMinutes: active.size ? Math.round(sessionMs / 60000 / active.size) : 0,
+    averageSessionMinutes: activeTotal ? Math.round(sessionMs / 60000 / activeTotal) : 0,
   };
 }
 
@@ -310,6 +480,11 @@ function weeklyMarker(now = Date.now()) {
   return dayKey(now - daysSinceMonday * DAY_MS);
 }
 
+function isWeeklyReportDue(file, now = Date.now()) {
+  const store = getEntry(file).store;
+  return store.lastWeeklyReport !== weeklyMarker(now);
+}
+
 function claimWeeklyReport(file, now = Date.now()) {
   const entry = getEntry(file);
   const store = entry.store;
@@ -327,6 +502,9 @@ module.exports = {
   dayKey,
   flush,
   flushAll,
+  flushAsync,
+  hasInstall,
+  isWeeklyReportDue,
   prune,
   recordDownload,
   recordHeartbeat,

@@ -26,9 +26,30 @@ async function mail(subject, text) {
     const nodemailer = require('/opt/anipulse/node_modules/nodemailer');
     const smtp = JSON.parse(fs.readFileSync('/opt/anipulse/smtp.json', 'utf8'));
     const to = (() => { try { return JSON.parse(fs.readFileSync('/opt/anipulse/bugreport.json', 'utf8')).to; } catch (e) { return smtp.user; } })() || smtp.user;
-    const t = nodemailer.createTransport({ host: smtp.host || 'smtp.yandex.ru', port: 465, secure: true, auth: { user: smtp.user, pass: smtp.pass } });
-    await t.sendMail({ from: `AniPulse Monitor <${smtp.user}>`, to, subject, text });
-  } catch (e) { console.error('mail failed:', e.message); }
+    const port = Number(smtp.port) || 465;
+    const secure = smtp.secure !== undefined ? Boolean(smtp.secure) : port === 465;
+    const fromAddr = String(smtp.from || smtp.user || '').trim();
+    const t = nodemailer.createTransport({
+      host: smtp.host || 'smtp.yandex.ru',
+      port,
+      secure,
+      connectionTimeout: 10_000,
+      greetingTimeout: 10_000,
+      socketTimeout: 20_000,
+      auth: { user: smtp.user, pass: smtp.pass },
+    });
+    await t.sendMail({
+      from: fromAddr.includes('<') ? fromAddr : `AniPulse Monitor <${fromAddr}>`,
+      ...(smtp.replyTo ? { replyTo: smtp.replyTo } : {}),
+      to,
+      subject,
+      text,
+      headers: {
+        'Auto-Submitted': 'auto-generated',
+        'X-Auto-Response-Suppress': 'All',
+      },
+    });
+  } catch (e) { console.error('mail failed:', e.responseCode || e.code || 'unknown'); }
 }
 
 (async () => {
@@ -55,6 +76,6 @@ async function mail(subject, text) {
     await mail('✅ AniPulse: Kodik снова работает', 'Извлечение видео восстановилось.');
   }
   st.ok = ok;
-  fs.writeFileSync(STATUS_FILE, JSON.stringify(st));
+  fs.writeFileSync(STATUS_FILE, JSON.stringify(st), { mode: 0o600 });
   console.log(ok ? 'kodik OK' : 'kodik FAIL: ' + detail);
 })();

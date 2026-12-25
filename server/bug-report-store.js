@@ -55,19 +55,26 @@ function buildBugReportRecord({ text, contact = '', device = '', osVersion = '',
   };
 }
 
+const MAX_FILE_BYTES = 4 * 1024 * 1024;
+
 function recordBugReport(filePath, entry, { maxEntries = 2000 } = {}) {
   const dir = path.dirname(filePath);
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const line = JSON.stringify(entry) + '\n';
   fs.appendFileSync(filePath, line, { encoding: 'utf8', mode: 0o600 });
 
-  // Периодическая авторотация, чтобы файл не раздувался бесконечно
+  // Периодическая авторотация и жёсткий лимит размера файла (4 МБ)
   try {
     const stat = fs.statSync(filePath);
-    if (stat.size > maxEntries * 1024) {
+    if (stat.size > MAX_FILE_BYTES || stat.size > maxEntries * 1024) {
       const lines = fs.readFileSync(filePath, 'utf8').split('\n').filter(Boolean);
-      if (lines.length > maxEntries + 200) {
-        const kept = lines.slice(-maxEntries).join('\n') + '\n';
+      if (stat.size > MAX_FILE_BYTES || lines.length > maxEntries + 200) {
+        const keptLines = lines.slice(-maxEntries);
+        let kept = keptLines.join('\n') + (keptLines.length ? '\n' : '');
+        while (Buffer.byteLength(kept, 'utf8') > MAX_FILE_BYTES && keptLines.length > 1) {
+          keptLines.shift();
+          kept = keptLines.join('\n') + '\n';
+        }
         const tmp = filePath + '.tmp.' + process.pid;
         fs.writeFileSync(tmp, kept, { encoding: 'utf8', mode: 0o600 });
         fs.renameSync(tmp, filePath);
@@ -75,6 +82,37 @@ function recordBugReport(filePath, entry, { maxEntries = 2000 } = {}) {
     }
   } catch (_) {}
   return entry;
+}
+
+function anonymizeUser(filePath, userId) {
+  const uid = Number(userId);
+  if (!Number.isSafeInteger(uid) || uid <= 0 || !fs.existsSync(filePath)) return 0;
+  const raw = fs.readFileSync(filePath, 'utf8');
+  let changed = 0;
+  const outLines = [];
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const obj = JSON.parse(trimmed);
+      if (Number(obj.userId) === uid) {
+        obj.userId = null;
+        obj.contact = '';
+        changed += 1;
+        outLines.push(JSON.stringify(obj));
+      } else {
+        outLines.push(trimmed);
+      }
+    } catch (_) {
+      outLines.push(trimmed);
+    }
+  }
+  if (changed > 0) {
+    const tmp = filePath + '.tmp.' + process.pid;
+    fs.writeFileSync(tmp, outLines.join('\n') + '\n', { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmp, filePath);
+  }
+  return changed;
 }
 
 function loadBugReports(filePath, { sinceDays = 30, nowMs = Date.now() } = {}) {
@@ -210,11 +248,13 @@ if (require.main === module) {
 }
 
 module.exports = {
+  MAX_FILE_BYTES,
   extractAppVersion,
   detectKind,
   computeFingerprint,
   buildBugReportRecord,
   recordBugReport,
+  anonymizeUser,
   loadBugReports,
   summarizeBugReports,
   formatSummaryText,

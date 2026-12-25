@@ -291,6 +291,28 @@ class ByteLruCache {
   }
 }
 
+function normalizeRateLimitIp(rawIp) {
+  const ip = String(rawIp || '').trim();
+  if (!ip) return 'unknown';
+  if (ip.startsWith('::ffff:')) {
+    const mapped = ip.slice(7);
+    if (net.isIPv4(mapped)) return mapped;
+  }
+  // Для IPv6 нормализуем ключ rate-limit до подсети /64 (первые 4 хекстета),
+  // чтобы один клиент не обходил лимит перебором адресов внутри своей /64.
+  if (net.isIPv6(ip)) {
+    const clean = ip.toLowerCase().split('%', 1)[0];
+    const halves = clean.split('::');
+    const left = halves[0] ? halves[0].split(':') : [];
+    const right = halves[1] ? halves[1].split(':') : [];
+    const full = halves.length === 2
+      ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right]
+      : left;
+    return full.slice(0, 4).map((g) => (g || '0').padStart(4, '0')).join(':') + '::/64';
+  }
+  return ip;
+}
+
 module.exports = {
   ByteLruCache,
   assertSafeHttpsUrl,
@@ -299,6 +321,7 @@ module.exports = {
   isPrivateOrReservedIp,
   isSafeProxyContentType,
   isShikimoriPosterPath,
+  normalizeRateLimitIp,
   publicProxyPolicy,
   safeProxyHeaders,
 };
