@@ -122,6 +122,7 @@ import com.anipulse.app.ui.common.AgeRatingBadge
 import com.anipulse.app.ui.common.AppVisibility
 import com.anipulse.app.ui.common.DonateMilestoneDialog
 import com.anipulse.app.ui.common.DonateSupportDialog
+import com.anipulse.app.ui.common.GuestAuthNudgeDialog
 import com.anipulse.app.ui.common.UserCardSheet
 import com.anipulse.app.ui.common.isConstrainedDevice
 import com.anipulse.app.ui.common.rememberIsTv
@@ -172,6 +173,7 @@ private fun extractHttpErrorCode(error: PlaybackException): Int? {
 fun PlayerScreen(
     onBack: () -> Unit,
     onOpenTitle: (Long) -> Unit = {},
+    onOpenAuth: () -> Unit = {},
     viewModel: PlayerViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
@@ -247,6 +249,7 @@ fun PlayerScreen(
                 overlayActive = overlayActive,
                 onPositionTracked = { pos -> if (pos > 0L) lastSavedPositionMs = pos },
                 onBack = onBack,
+                onOpenAuth = onOpenAuth,
             )
         }
         if (state.loading) {
@@ -311,6 +314,7 @@ private fun NativePlayer(
     overlayActive: Boolean,
     onPositionTracked: (Long) -> Unit,
     onBack: () -> Unit,
+    onOpenAuth: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
@@ -367,6 +371,7 @@ private fun NativePlayer(
     var mediaReadyStreamKey by remember { mutableStateOf<String?>(null) }
     var lastCloudSyncAtMs by remember { mutableLongStateOf(0L) }
     var isScrubbing by remember { mutableStateOf(false) }
+    var guestAuthPromptCount by remember { mutableIntStateOf(0) }
     var milestonePromptCount by remember { mutableIntStateOf(0) }
     var milestoneDonateDialogOpen by remember { mutableStateOf(false) }
 
@@ -563,6 +568,17 @@ private fun NativePlayer(
             controlsVisible = true
             if (fromEnded) episodeFinishedHandled = true
             Toast.makeText(context, "Таймер сна: серия завершена", Toast.LENGTH_SHORT).show()
+        } else if (
+            viewModel.hasNext() &&
+            PlayerUiPrefs.shouldShowGuestAuthNudge(
+                context = context,
+                isLoggedIn = currentState.userId > 0L,
+                watchedCount = watchedCount,
+            )
+        ) {
+            episodeFinishedHandled = true
+            exo.pause()
+            guestAuthPromptCount = watchedCount
         } else if (
             BuildConfig.ENABLE_OTA &&
             viewModel.hasNext() &&
@@ -1971,6 +1987,30 @@ private fun NativePlayer(
             )
         }
 
+        if (guestAuthPromptCount > 0) {
+            GuestAuthNudgeDialog(
+                watchedCount = guestAuthPromptCount,
+                nextEpisode = if (viewModel.hasNext()) state.episode + 1 else null,
+                isTv = isTv,
+                onSignIn = {
+                    PlayerUiPrefs.dismissGuestAuthNudge(context)
+                    guestAuthPromptCount = 0
+                    onOpenAuth()
+                },
+                onContinue = {
+                    PlayerUiPrefs.dismissGuestAuthNudge(context)
+                    guestAuthPromptCount = 0
+                    if (viewModel.hasNext()) {
+                        pendingResumeMs = 0L
+                        pendingResumeEpisode = -1
+                        preservePlayWhenReady = null
+                        loadedStreamKey = null
+                        mediaReadyStreamKey = null
+                        viewModel.nextEpisode()
+                    }
+                },
+            )
+        }
         if (BuildConfig.ENABLE_OTA && milestonePromptCount > 0) {
             DonateMilestoneDialog(
                 watchedCount = milestonePromptCount,

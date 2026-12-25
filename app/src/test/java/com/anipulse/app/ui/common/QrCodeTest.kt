@@ -25,6 +25,8 @@ class QrCodeTest {
 
         val quickpayUrl = buildYooMoneyQuickpayUrl(amountRub = 250, userId = 42L)
         assertEquals("https://anipulsetv.ru/alapi/donate/pay?sum=250&type=AC&uid=42", quickpayUrl)
+        val cloudTipsUrl = buildCloudTipsPayUrl(amountRub = 499, userId = 42L, plan = "plus3m")
+        assertEquals("https://anipulsetv.ru/alapi/donate/cloudtips-pay?sum=499&plan=plus3m&uid=42", cloudTipsUrl)
         val payMatrix = QrCodeEncoder.encode(quickpayUrl)
         assertTrue(payMatrix.size >= 29)
         assertFinderPattern(payMatrix, 0, 0)
@@ -35,11 +37,13 @@ class QrCodeTest {
     @Test
     fun `supporter days calculation matches server contract`() {
         assertEquals(0, supporterDaysForAmount(20))
-        assertEquals(30, supporterDaysForAmount(50))
-        assertEquals(30, supporterDaysForAmount(100))
-        assertEquals(31, supporterDaysForAmount(102))
-        assertEquals(75, supporterDaysForAmount(250))
-        assertEquals(365, supporterDaysForAmount(1500))
+        assertEquals(8, supporterDaysForAmount(50))
+        assertEquals(15, supporterDaysForAmount(100))
+        assertEquals(30, supporterDaysForAmount(199))
+        assertEquals(38, supporterDaysForAmount(250))
+        assertEquals(75, supporterDaysForAmount(500))
+        assertEquals(226, supporterDaysForAmount(1500))
+        assertEquals(365, supporterDaysForAmount(2500))
     }
 
     private fun assertFinderPattern(m: QrCodeEncoder.QrMatrix, left: Int, top: Int) {

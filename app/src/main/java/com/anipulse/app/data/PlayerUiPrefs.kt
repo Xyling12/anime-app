@@ -17,6 +17,7 @@ object PlayerUiPrefs {
     private const val KEY_ACTIVE_PROFILE = "active_family_profile"
     private const val KEY_END_DONATE_DISMISSED_UNTIL = "end_donate_dismissed_until"
     private const val KEY_MILESTONE_DISMISSED_UNTIL = "milestone_donate_dismissed_until"
+    private const val KEY_GUEST_AUTH_DISMISSED_UNTIL = "guest_auth_nudge_dismissed_until"
     private const val KEY_DISMISSED_ANNOUNCEMENT = "dismissed_announcement_id"
     private const val KEY_PUSHED_ANNOUNCEMENT = "pushed_announcement_id"
     private const val KEY_LAST_SYNC_OWNER_USER_ID = "last_sync_owner_user_id"
@@ -25,6 +26,8 @@ object PlayerUiPrefs {
 
     const val MILESTONE_EPISODES_THRESHOLD = 10
     const val MILESTONE_COOLDOWN_DAYS = 30
+    const val GUEST_AUTH_NUDGE_THRESHOLD = 2
+    const val GUEST_AUTH_NUDGE_COOLDOWN_DAYS = 14
 
     val accentThemeFlow = kotlinx.coroutines.flow.MutableStateFlow("default")
     val previewAccentFlow = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
@@ -210,9 +213,13 @@ object PlayerUiPrefs {
         prefs(context).edit().putLong(KEY_MILESTONE_DISMISSED_UNTIL, until).apply()
     }
 
-    /** Склонение для заголовка «5 серий без единой рекламы». */
-    fun formatMilestoneEpisodes(count: Int): String {
-        val n = count.coerceAtLeast(MILESTONE_EPISODES_THRESHOLD)
+    /** Склонение для заголовка «10 серий без единой рекламы». */
+    fun formatMilestoneEpisodes(count: Int): String =
+        formatWatchedEpisodes(count.coerceAtLeast(MILESTONE_EPISODES_THRESHOLD))
+
+    /** Склонение количества просмотренных серий для любых count >= 1. */
+    fun formatWatchedEpisodes(count: Int): String {
+        val n = count.coerceAtLeast(1)
         val mod100 = n % 100
         val mod10 = n % 10
         return when {
@@ -221,6 +228,21 @@ object PlayerUiPrefs {
             mod10 in 2..4 -> "$n серии"
             else -> "$n серий"
         }
+    }
+
+    fun shouldShowGuestAuthNudge(
+        context: Context,
+        isLoggedIn: Boolean,
+        watchedCount: Int,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        if (isLoggedIn || watchedCount < GUEST_AUTH_NUDGE_THRESHOLD) return false
+        return prefs(context).getLong(KEY_GUEST_AUTH_DISMISSED_UNTIL, 0L) <= nowMs
+    }
+
+    fun dismissGuestAuthNudge(context: Context, days: Int = GUEST_AUTH_NUDGE_COOLDOWN_DAYS) {
+        val until = System.currentTimeMillis() + days.coerceAtLeast(1) * 24L * 3600_000L
+        prefs(context).edit().putLong(KEY_GUEST_AUTH_DISMISSED_UNTIL, until).apply()
     }
 
     /**

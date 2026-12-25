@@ -116,10 +116,11 @@ after(async () => {
   await require('./_cleanup').stopChildAndCleanup(gateway, data);
 });
 
-test('donate helpers handle unified Keeper plans (100/270/500/990), stretch goals and single TG tag', () => {
+test('donate helpers handle unified Keeper plans (199/499/899/1490), legacy alias plus5m, stretch goals and single TG tag', () => {
   assert.deepEqual(parseDonateLabelMeta('ap_7_plus1m'), { userId: 7, kind: 'plus', planId: 'plus1m' });
   assert.deepEqual(parseDonateLabelMeta('ap_7_plus3m'), { userId: 7, kind: 'plus', planId: 'plus3m' });
-  assert.deepEqual(parseDonateLabelMeta('ap_7_plus5m'), { userId: 7, kind: 'plus', planId: 'plus5m' });
+  assert.deepEqual(parseDonateLabelMeta('ap_7_plus6m'), { userId: 7, kind: 'plus', planId: 'plus6m' });
+  assert.deepEqual(parseDonateLabelMeta('ap_7_plus5m'), { userId: 7, kind: 'plus', planId: 'plus6m' });
   assert.deepEqual(parseDonateLabelMeta('ap_7_plus1y'), { userId: 7, kind: 'plus', planId: 'plus1y' });
   assert.deepEqual(parseDonateLabelMeta('ap_7_don'), { userId: 7, kind: 'patron', planId: null });
   assert.deepEqual(parseDonateLabelMeta('ap_7'), { userId: 7, kind: 'legacy', planId: null });
@@ -132,12 +133,16 @@ test('donate helpers handle unified Keeper plans (100/270/500/990), stretch goal
   assert.ok(paidTag.length <= 16);
 
   const qpPlus = buildYooMoneyQuickpayParams({ receiver: '4100119648189567', amountRub: 10, userId: 7, plan: 'plus3m' });
-  assert.equal(qpPlus.get('sum'), '270');
+  assert.equal(qpPlus.get('sum'), '499');
   assert.equal(qpPlus.get('label'), 'ap_7_plus3m');
 
-  const qp5m = buildYooMoneyQuickpayParams({ receiver: '4100119648189567', amountRub: 10, userId: 7, plan: 'plus5m' });
-  assert.equal(qp5m.get('sum'), '500');
-  assert.equal(qp5m.get('label'), 'ap_7_plus5m');
+  const qp6m = buildYooMoneyQuickpayParams({ receiver: '4100119648189567', amountRub: 10, userId: 7, plan: 'plus6m' });
+  assert.equal(qp6m.get('sum'), '899');
+  assert.equal(qp6m.get('label'), 'ap_7_plus6m');
+
+  const qpLegacy5m = buildYooMoneyQuickpayParams({ receiver: '4100119648189567', amountRub: 10, userId: 7, plan: 'plus5m' });
+  assert.equal(qpLegacy5m.get('sum'), '899');
+  assert.equal(qpLegacy5m.get('label'), 'ap_7_plus6m');
 
   const now = Date.now();
   const stage2 = buildDonateSummary([], { history: [{ operationId: '1', at: now, amount: 3250 }] }, { nowMs: now });
@@ -153,7 +158,7 @@ test('Plus subscription payment, anti-tamper sum, themes, banner upload, moments
   assert.equal((await api('/alapi/profile/supporter', 'POST', { bannerPreset: 'tokyo' }, tokenFree)).status, 403);
   assert.equal((await api('/alapi/moments', 'POST', { animeId: 52991, episode: 1, timeSec: 120 }, tokenFree)).status, 403);
 
-  // 2. Заниженная сумма для plus1y (100 ₽ вместо 990 ₽) НЕ даёт год — фолбэк на 30 дней
+  // 2. Заниженная сумма для plus1y (100 ₽ вместо 1490 ₽) НЕ даёт год — фолбэк на 15 дней
   const tampered = {
     notification_type: 'card-incoming',
     operation_id: 'ym-plus-tamper',
@@ -173,14 +178,14 @@ test('Plus subscription payment, anti-tamper sum, themes, banner upload, moments
   });
   const tJson = await tRes.json();
   assert.equal(tRes.status, 200);
-  assert.equal(tJson.days, 30);
+  assert.equal(tJson.days, 15);
 
-  // 3. Честная оплата plus3m (270 ₽) включает единый срочный статус «Хранитель» на 90 дней
+  // 3. Честная оплата plus3m (499 ₽) включает единый срочный статус «Хранитель» на 90 дней
   const plus3m = {
     notification_type: 'card-incoming',
     operation_id: 'ym-plus-3m',
-    amount: '261.90',
-    withdraw_amount: '270.00',
+    amount: '484.03',
+    withdraw_amount: '499.00',
     currency: '643',
     datetime: '2026-12-20T12:05:00Z',
     sender: '',
@@ -248,7 +253,7 @@ test('Plus subscription payment, anti-tamper sum, themes, banner upload, moments
   assert.equal(mDel.status, 200);
   assert.equal((await api('/alapi/moments', 'GET', null, tokenFree)).body.moments.length, 0);
 
-  // 7. Доп. поддержка 500 ₽ продлевает единый срочный статус «Хранитель» на 150 дней (единый тег `Хранитель`)
+  // 7. Доп. поддержка 500 ₽ продлевает единый срочный статус «Хранитель» на 75 дней (единый тег `Хранитель`)
   const beforeDonUntil = mePlus.body.supporter.until;
   const donPayload = {
     notification_type: 'card-incoming',
@@ -269,12 +274,12 @@ test('Plus subscription payment, anti-tamper sum, themes, banner upload, moments
   });
   assert.equal(dRes.status, 200);
   const dJson = await dRes.json();
-  assert.equal(dJson.days, 150);
+  assert.equal(dJson.days, 75);
   const meBoth = await api('/alapi/auth/me', 'GET', null, tokenFree);
   assert.equal(meBoth.body.supporter.plusActive, true);
   assert.equal(meBoth.body.supporter.patronActive, true);
   assert.equal(meBoth.body.supporter.tier, 'keeper');
-  assert.ok(meBoth.body.supporter.until >= beforeDonUntil + 149 * 24 * 3600 * 1000);
+  assert.ok(meBoth.body.supporter.until >= beforeDonUntil + 74 * 24 * 3600 * 1000);
   assert.equal(meBoth.body.supporter.tgTag, 'Хранитель');
 
   // 8. Привязка Telegram: внутренние эндпоинты требуют X-Anipulse-Edge-Secret
@@ -355,8 +360,8 @@ test('concurrent duplicate YooMoney webhooks credit Keeper days strictly once', 
   const dup = {
     notification_type: 'card-incoming',
     operation_id: 'ym-race-check-001',
-    amount: '97.00',
-    withdraw_amount: '100.00',
+    amount: '193.03',
+    withdraw_amount: '199.00',
     currency: '643',
     datetime: '2026-12-22T12:00:00Z',
     sender: '',

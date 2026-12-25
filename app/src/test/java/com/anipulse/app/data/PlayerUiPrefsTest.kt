@@ -18,6 +18,17 @@ class PlayerUiPrefsTest {
     }
 
     @Test
+    fun formatWatchedEpisodes_declinesRussianNounsFromOne() {
+        assertEquals("1 серия", PlayerUiPrefs.formatWatchedEpisodes(0))
+        assertEquals("1 серия", PlayerUiPrefs.formatWatchedEpisodes(1))
+        assertEquals("2 серии", PlayerUiPrefs.formatWatchedEpisodes(2))
+        assertEquals("3 серии", PlayerUiPrefs.formatWatchedEpisodes(3))
+        assertEquals("5 серий", PlayerUiPrefs.formatWatchedEpisodes(5))
+        assertEquals("11 серий", PlayerUiPrefs.formatWatchedEpisodes(11))
+        assertEquals("21 серия", PlayerUiPrefs.formatWatchedEpisodes(21))
+    }
+
+    @Test
     fun diffNewlyUnlockedAchievements_seedsSilentlyAndEmitsOnlyNewIds() {
         assertEquals(
             emptyList<String>(),

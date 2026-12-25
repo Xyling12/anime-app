@@ -95,7 +95,7 @@ fun DonateSupportDialog(
     val isDirect = BuildConfig.ENABLE_OTA
     val isSupporter = supporter?.active == true
     val canSaveFrame = isSupporter && onUpdateSupporter != null
-    var amountInput by rememberSaveable { mutableStateOf("270") }
+    var amountInput by rememberSaveable { mutableStateOf("499") }
     var previewFrame by rememberSaveable { mutableStateOf(supporter?.frame ?: "kitsune") }
     var directWalletExpanded by rememberSaveable { mutableStateOf(false) }
     val donateConfig = remember { DonateConfigCache.latest }
@@ -103,17 +103,17 @@ fun DonateSupportDialog(
     val selectedFrame = if (canSaveFrame) supporter?.frame ?: "kitsune" else previewFrame
     val amount = amountInput.toIntOrNull()?.takeIf { it in 10..50_000 }
     val effectivePlan: String = when (amount) {
-        100 -> "plus1m"
-        270 -> "plus3m"
-        500 -> "plus5m"
-        990 -> "plus1y"
+        199 -> "plus1m"
+        499 -> "plus3m"
+        899 -> "plus6m"
+        1490 -> "plus1y"
         else -> "don"
     }
     val days = when (amount) {
-        100 -> 30
-        270 -> 90
-        500 -> 150
-        990 -> 365
+        199 -> 30
+        499 -> 90
+        899 -> 180
+        1490 -> 365
         else -> amount?.let(::supporterDaysForAmount) ?: 0
     }
     val amountFocus = remember { FocusRequester() }
@@ -262,17 +262,17 @@ fun DonateSupportDialog(
                                 ) {
                                     PRESET_AMOUNTS.forEach { preset ->
                                         val label = when (preset) {
-                                            100 -> "100 ₽ · 1 мес"
-                                            270 -> "270 ₽ · 3 мес"
-                                            500 -> "500 ₽ · 5 мес"
-                                            990 -> "990 ₽ · 1 год"
+                                            199 -> "199 ₽ · 1 мес"
+                                            499 -> "499 ₽ · 3 мес"
+                                            899 -> "899 ₽ · 6 мес"
+                                            1490 -> "1 490 ₽ · 1 год"
                                             else -> "$preset ₽"
                                         }
                                         PillChip(
                                             selected = amount == preset,
                                             onClick = { amountInput = preset.toString() },
                                             label = label,
-                                            modifier = if (isTv && preset == 270) Modifier.focusRequester(amountFocus) else Modifier,
+                                            modifier = if (isTv && preset == 499) Modifier.focusRequester(amountFocus) else Modifier,
                                         )
                                     }
                                 }
@@ -293,7 +293,7 @@ fun DonateSupportDialog(
                                     text = when {
                                         amount == null -> "Введите целую сумму от 10 до 50 000 ₽."
                                         days > 0 -> "Статус «Хранитель» на $days дн. без автосписаний. После окончания срока статус, оформление, доска на Главной и тег в @anipulsetv снимаются автоматически (данные сохраняются)."
-                                        else -> "От 50 ₽ автоматически выдаётся статус «Хранитель» (минимум на 30 дн.)."
+                                        else -> "От 50 ₽ автоматически выдаётся статус «Хранитель» (от 8 дн., 199 ₽ = 30 дн.)."
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (amount == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -325,31 +325,79 @@ fun DonateSupportDialog(
                             }
                         } else {
                             amounts(Modifier.fillMaxWidth())
-                            Button(
-                                onClick = {
-                                    amount?.let {
-                                        openExternalUrl(context, buildYooMoneyQuickpayUrl(it, userId, paymentType = "AC", plan = effectivePlan))
-                                    }
-                                },
-                                enabled = amount != null,
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp),
-                            ) {
-                                Text(
-                                    text = if (amount != null) {
-                                        "Поддержать серверы · $amount ₽"
-                                    } else {
-                                        "Перевести картой РФ (ЮMoney)"
+                            val sbpEnabled = donateConfig?.providers?.sbp == true
+                            if (sbpEnabled) {
+                                Button(
+                                    onClick = {
+                                        amount?.let {
+                                            openExternalUrl(context, buildCloudTipsPayUrl(it, userId, plan = effectivePlan))
+                                        }
                                     },
-                                    textAlign = TextAlign.Center,
-                                    fontWeight = FontWeight.Bold,
+                                    enabled = amount != null,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Text(
+                                        text = if (amount != null) {
+                                            "Оплатить по СБП · $amount ₽"
+                                        } else {
+                                            "Оплатить по СБП (CloudTips)"
+                                        },
+                                        textAlign = TextAlign.Center,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                                Text(
+                                    "СБП, T-Pay и карты РФ (CloudTips) · без автосписаний",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        amount?.let {
+                                            openExternalUrl(context, buildYooMoneyQuickpayUrl(it, userId, paymentType = "AC", plan = effectivePlan))
+                                        }
+                                    },
+                                    enabled = amount != null,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Text(
+                                        text = if (amount != null) {
+                                            "Оплатить картой РФ (ЮMoney) · $amount ₽"
+                                        } else {
+                                            "Перевести картой РФ (ЮMoney)"
+                                        },
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
+                            } else {
+                                Button(
+                                    onClick = {
+                                        amount?.let {
+                                            openExternalUrl(context, buildYooMoneyQuickpayUrl(it, userId, paymentType = "AC", plan = effectivePlan))
+                                        }
+                                    },
+                                    enabled = amount != null,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Text(
+                                        text = if (amount != null) {
+                                            "Поддержать серверы · $amount ₽"
+                                        } else {
+                                            "Перевести картой РФ (ЮMoney)"
+                                        },
+                                        textAlign = TextAlign.Center,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                                Text(
+                                    "МИР, Visa и Mastercard российских банков · без автосписаний",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            Text(
-                                "МИР, Visa и Mastercard российских банков · без автосписаний",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
                             OutlinedButton(
                                 onClick = {
                                     amount?.let {

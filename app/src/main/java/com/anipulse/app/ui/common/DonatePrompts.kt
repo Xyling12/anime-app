@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -129,6 +130,105 @@ fun DonateMilestoneDialog(
                     ) {
                         Text(
                             text = if (nextEpisode != null) "Смотреть серию $nextEpisode" else "Смотреть дальше",
+                            textAlign = TextAlign.Center,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Мягкое предложение войти в бесплатный аккаунт для гостей после 2 досмотренных серий.
+ * Показывается не чаще раза в 14 дней, работает и в direct, и в rustore.
+ * На Android TV фокус сразу на продолжении просмотра.
+ */
+@Composable
+fun GuestAuthNudgeDialog(
+    watchedCount: Int,
+    nextEpisode: Int? = null,
+    isTv: Boolean = rememberIsTv(),
+    onSignIn: () -> Unit,
+    onContinue: () -> Unit,
+) {
+    val continueFocus = remember { FocusRequester() }
+    LaunchedEffect(isTv) {
+        if (isTv) {
+            runCatching { continueFocus.requestFocus() }
+        }
+    }
+
+    Dialog(onDismissRequest = onContinue) {
+        SecureDialogWindow(flagSecure = false)
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = Color(0xFF12121D),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(DONATE_PINK.copy(alpha = .10f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Outlined.PersonOutline,
+                        contentDescription = null,
+                        tint = Color(0xFFFF7CA3),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+
+                Text(
+                    text = "Сохраните историю просмотра",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                )
+
+                Text(
+                    text = "Вы уже посмотрели ${PlayerUiPrefs.formatWatchedEpisodes(watchedCount)} — войдите в бесплатный аккаунт (Яндекс, VK или почта), чтобы не потерять прогресс, синхронизировать список «Моё» между устройствами и получать уведомления о новых сериях.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White.copy(alpha = 0.78f),
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onSignIn,
+                        modifier = Modifier
+                            .weight(1f)
+                            .tvFocusHighlight(RoundedCornerShape(12.dp), borderColor = Color.White),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = .18f)),
+                        contentPadding = PaddingValues(vertical = 11.dp),
+                    ) {
+                        Text(
+                            text = if (isTv) "Войти по QR" else "Войти и сохранить",
+                            textAlign = TextAlign.Center,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Button(
+                        onClick = onContinue,
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(continueFocus)
+                            .tvFocusHighlight(RoundedCornerShape(12.dp), borderColor = Color.White),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = DONATE_PINK, contentColor = DONATE_ON_PINK),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 11.dp),
+                    ) {
+                        Text(
+                            text = if (nextEpisode != null) "Смотреть серию $nextEpisode" else "Позже",
                             textAlign = TextAlign.Center,
                             fontWeight = FontWeight.Bold,
                         )

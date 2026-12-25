@@ -641,6 +641,10 @@ fun AnimeLibRoot(
                                 popUpTo("player") { inclusive = true }
                             }
                         },
+                        onOpenAuth = {
+                            navController.switchTabToRoot("profile")
+                            navController.getBackStackEntry("profile").savedStateHandle["openAuthMode"] = "login"
+                        },
                     )
                 }
             }
