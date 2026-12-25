@@ -477,7 +477,7 @@ class TitleViewModel @Inject constructor(
     }
 
     /** Подготовить сессию воспроизведения перед переходом в плеер. */
-    fun prepareSession(episode: Int, startOver: Boolean = false) {
+    fun prepareSession(episode: Int, startOver: Boolean = false, watchRoomCode: String? = null) {
         val d = _state.value
         session.start(
             animeId = animeId,
@@ -489,6 +489,7 @@ class TitleViewModel @Inject constructor(
             totalEpisodes = episodeCount(),
             startOver = startOver,
             rating = d.details?.rating,
+            watchRoomCode = watchRoomCode,
         )
     }
 

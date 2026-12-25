@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.background
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -64,6 +65,7 @@ class MainActivity : ComponentActivity() {
     private var pendingLogin by mutableStateOf<Pair<String, com.anipulse.app.data.MeResponse>?>(null)
     private var pendingWidgetAnimeId by mutableStateOf<Long?>(null)
     private var pendingWidgetEpisode by mutableStateOf<Int?>(null)
+    private var pendingWidgetRoomCode by mutableStateOf<String?>(null)
     private var rustoreUpdateDownloaded by mutableStateOf(false)
 
     override fun onStart() {
@@ -153,9 +155,11 @@ class MainActivity : ComponentActivity() {
                 AnimeLibRoot(
                     pendingAnimeId = pendingWidgetAnimeId,
                     pendingEpisode = pendingWidgetEpisode,
+                    pendingRoomCode = pendingWidgetRoomCode,
                     onConsumePendingAnimeId = {
                         pendingWidgetAnimeId = null
                         pendingWidgetEpisode = null
+                        pendingWidgetRoomCode = null
                     },
                 )
                 if (showLaunchSplash) {
@@ -166,7 +170,7 @@ class MainActivity : ComponentActivity() {
 
                 // Объяснение для тех, кого обновление разлогинило. Без него выход из аккаунта
                 // без всякого действия пользователя читается как поломка приложения.
-                var reauthNotice by remember { mutableStateOf(settings.reauthNoticePending) }
+                var reauthNotice by rememberSaveable { mutableStateOf(settings.reauthNoticePending) }
                 var pendingCrash by remember { mutableStateOf<com.anipulse.app.data.CrashRecord?>(null) }
                 var sendingCrash by remember { mutableStateOf(false) }
                 LaunchedEffect(Unit) {
@@ -176,7 +180,10 @@ class MainActivity : ComponentActivity() {
                 }
 
                 if (reauthNotice || pendingLogin != null || pendingCrash != null || rustoreUpdateDownloaded) {
-                    AnimeLibTheme(darkTheme = settings.isDarkTheme) {
+                    val savedAccent by com.anipulse.app.data.PlayerUiPrefs.accentThemeFlow.collectAsState()
+                    val previewAccent by com.anipulse.app.data.PlayerUiPrefs.previewAccentFlow.collectAsState()
+                    val activeAccent = previewAccent ?: savedAccent
+                    AnimeLibTheme(darkTheme = settings.isDarkTheme, accentTheme = activeAccent) {
                         if (reauthNotice) {
                             AlertDialog(
                                 onDismissRequest = {
@@ -319,7 +326,7 @@ class MainActivity : ComponentActivity() {
                                             storeUpdateHelper?.completeUpdate()
                                         },
                                         colors = ButtonDefaults.buttonColors(
-                                            containerColor = androidx.compose.ui.graphics.Color(0xFFFF4D8D),
+                                            containerColor = androidx.compose.material3.MaterialTheme.colorScheme.primary,
                                         ),
                                         modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
                                     ) { Text("Установить") }
@@ -388,6 +395,7 @@ class MainActivity : ComponentActivity() {
             intent?.removeExtra("extra_episode")
             pendingWidgetAnimeId = animeId
             pendingWidgetEpisode = episode
+            pendingWidgetRoomCode = null
         }
     }
 
@@ -440,11 +448,12 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
-        val deepLink = parseAnimeDeepLink(uri.path)
+        val deepLink = parseAnimeDeepLink(uri.path, uri.getQueryParameter("room"))
         if (deepLink != null) {
             intent.data = null
             pendingWidgetAnimeId = deepLink.animeId
             pendingWidgetEpisode = deepLink.episode
+            pendingWidgetRoomCode = deepLink.roomCode
         }
     }
 
@@ -535,7 +544,18 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-internal data class AnimeDeepLink(val animeId: Long, val episode: Int? = null)
+internal data class AnimeDeepLink(
+    val animeId: Long,
+    val episode: Int? = null,
+    val roomCode: String? = null,
+)
+
+private val WATCH_ROOM_CODE_RE = Regex("^[A-HJ-NP-Z2-9]{6}$")
+
+internal fun parseWatchRoomCode(raw: String?): String? {
+    val clean = raw?.trim()?.uppercase(java.util.Locale.ROOT)?.takeIf { it.length == 6 } ?: return null
+    return clean.takeIf { WATCH_ROOM_CODE_RE.matches(it) }
+}
 
 internal fun isTrustedAppLinkOrigin(
     scheme: String?,
@@ -558,12 +578,15 @@ internal fun isValidOAuthCode(code: String?): Boolean {
 private val ANIME_PATH_RE = Regex("^/anime/(\\d+)(?:-[^/]*)?(?:/seriya/(\\d+))?/?$")
 private val WATCH_PATH_RE = Regex("^/watch/(\\d+)(?:/(\\d+))?/?$")
 
-internal fun parseAnimeDeepLink(path: String?): AnimeDeepLink? {
+internal fun parseAnimeDeepLink(path: String?, roomQuery: String? = null): AnimeDeepLink? {
     val clean = path?.trim()?.trimEnd('/') ?: return null
-    val match = ANIME_PATH_RE.matchEntire(clean) ?: WATCH_PATH_RE.matchEntire(clean) ?: return null
+    val watchMatch = WATCH_PATH_RE.matchEntire(clean)
+    val match = watchMatch ?: ANIME_PATH_RE.matchEntire(clean) ?: return null
     val animeId = match.groupValues[1].toLongOrNull()?.takeIf { it > 0L } ?: return null
-    val episode = match.groupValues.getOrNull(2)?.takeIf { it.isNotEmpty() }?.toIntOrNull()?.takeIf { it > 0 }
-    return AnimeDeepLink(animeId = animeId, episode = episode)
+    val parsedEpisode = match.groupValues.getOrNull(2)?.takeIf { it.isNotEmpty() }?.toIntOrNull()?.takeIf { it > 0 }
+    val roomCode = if (watchMatch != null) parseWatchRoomCode(roomQuery) else null
+    val episode = parsedEpisode ?: if (roomCode != null) 1 else null
+    return AnimeDeepLink(animeId = animeId, episode = episode, roomCode = roomCode)
 }
 
 internal fun parseAnimeDeepLinkId(path: String?): Long? = parseAnimeDeepLink(path)?.animeId

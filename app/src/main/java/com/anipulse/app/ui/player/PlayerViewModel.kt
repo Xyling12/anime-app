@@ -91,6 +91,7 @@ class PlayerViewModel @Inject constructor(
 
     companion object {
         private const val MAX_AUTO_STREAM_REFRESHES = 2
+        private val WATCH_ROOM_CODE_RE = Regex("^[A-HJ-NP-Z2-9]{6}$")
         // Независимый от lifecycle ViewModel IO-скоуп: гарантирует сохранение прогресса при закрытии плеера.
         private val persistScope = kotlinx.coroutines.CoroutineScope(
             kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
@@ -201,6 +202,11 @@ class PlayerViewModel @Inject constructor(
         loadComments()
         loadNextSequel()
         loadSupporterMeta()
+        val initialRoom = session.watchRoomCode
+        session.watchRoomCode = null
+        if (!initialRoom.isNullOrBlank()) {
+            joinWatchRoom(initialRoom)
+        }
     }
 
     private fun loadSupporterMeta() {
@@ -722,17 +728,27 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun joinWatchRoom(rawCode: String) {
-        val code = rawCode.trim().uppercase()
-        if (code.length != 6) {
-            _state.update { it.copy(watchRoomError = "Введите 6-значный код комнаты") }
+        val code = rawCode.trim().uppercase(java.util.Locale.ROOT)
+        if (!WATCH_ROOM_CODE_RE.matches(code)) {
+            _state.update { it.copy(watchRoomError = "Введите корректный 6-значный код комнаты") }
             return
         }
         _state.update { it.copy(watchRoomBusy = true, watchRoomError = null) }
         viewModelScope.launch {
             runCatching { gateway.getWatchRoom(code) }.onSuccess { res ->
-                if (res.ok && res.room != null) {
-                    _state.update { it.copy(watchRoom = res.room, watchRoomBusy = false, watchRoomError = null) }
-                    startWatchRoomPolling(res.room.code)
+                val room = res.room
+                if (res.ok && room != null) {
+                    if (room.animeId > 0L && animeId > 0L && room.animeId != animeId) {
+                        _state.update {
+                            it.copy(
+                                watchRoomBusy = false,
+                                watchRoomError = "Эта комната создана для другого тайтла (ID ${room.animeId})",
+                            )
+                        }
+                        return@onSuccess
+                    }
+                    _state.update { it.copy(watchRoom = room, watchRoomBusy = false, watchRoomError = null) }
+                    startWatchRoomPolling(room.code)
                 } else {
                     _state.update { it.copy(watchRoomBusy = false, watchRoomError = res.error ?: "Комната не найдена") }
                 }

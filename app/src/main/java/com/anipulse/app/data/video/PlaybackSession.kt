@@ -20,6 +20,8 @@ class PlaybackSession @Inject constructor() {
     var startOver: Boolean = false
     /** Одноразовая стартовая позиция в мс (например, переход к сохранённому моменту). */
     var startPositionMs: Long? = null
+    /** Одноразовый 6-символьный код комнаты «Смотреть вместе» из App Link `?room=`. */
+    var watchRoomCode: String? = null
     var rating: String? = null
 
     fun start(
@@ -33,6 +35,7 @@ class PlaybackSession @Inject constructor() {
         startOver: Boolean,
         rating: String? = null,
         startPositionMs: Long? = null,
+        watchRoomCode: String? = null,
     ) {
         this.animeId = animeId
         this.title = title
@@ -44,6 +47,7 @@ class PlaybackSession @Inject constructor() {
         this.startOver = startOver
         this.rating = rating
         this.startPositionMs = startPositionMs
+        this.watchRoomCode = watchRoomCode
     }
 
     fun selectedDub(): Dub? = dubs.firstOrNull { it.id == selectedDubId } ?: dubs.firstOrNull()

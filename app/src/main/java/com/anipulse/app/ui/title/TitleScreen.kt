@@ -63,6 +63,7 @@ fun TitleScreen(
     onOpenTitle: (Long) -> Unit = {},
     onGenreClick: (Long) -> Unit = {},
     resumeEpisode: Int = 0,
+    resumeRoomCode: String = "",
     viewModel: TitleViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
@@ -77,12 +78,22 @@ fun TitleScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    var resumePending by rememberSaveable(resumeEpisode) { mutableStateOf(resumeEpisode > 0) }
+    var resumePending by rememberSaveable(resumeEpisode, resumeRoomCode) {
+        mutableStateOf(resumeEpisode > 0 || resumeRoomCode.isNotBlank())
+    }
+    var resumeRoomPending by rememberSaveable(resumeEpisode, resumeRoomCode) {
+        mutableStateOf(resumeRoomCode.takeIf { it.isNotBlank() })
+    }
     val readyToResume = !state.isLoading && !state.loadingDubs && state.dubs.isNotEmpty()
     LaunchedEffect(resumePending, readyToResume) {
         if (resumePending && readyToResume) {
+            val room = resumeRoomPending
             resumePending = false
-            viewModel.prepareSession(resumeEpisode.coerceIn(1, viewModel.episodeCount().coerceAtLeast(1)))
+            resumeRoomPending = null
+            viewModel.prepareSession(
+                episode = (resumeEpisode.takeIf { it > 0 } ?: 1).coerceIn(1, viewModel.episodeCount().coerceAtLeast(1)),
+                watchRoomCode = room,
+            )
             onPlay()
         }
     }

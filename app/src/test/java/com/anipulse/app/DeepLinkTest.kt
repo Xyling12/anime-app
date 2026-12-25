@@ -58,4 +58,26 @@ class DeepLinkTest {
         org.junit.Assert.assertFalse(isValidOAuthCode("a".repeat(20) + "+" + "b".repeat(20)))
         org.junit.Assert.assertFalse(isValidOAuthCode("a".repeat(20) + "/" + "b".repeat(20)))
     }
+
+    @Test
+    fun `parses and validates Watch Party room query on watch deep links only`() {
+        assertEquals(
+            AnimeDeepLink(5114L, 12, "AB23CD"),
+            parseAnimeDeepLink("/watch/5114/12", "ab23cd"),
+        )
+        assertEquals(
+            AnimeDeepLink(5114L, 1, "HJKM92"),
+            parseAnimeDeepLink("/watch/5114", " HJKM92 "),
+        )
+        // На /anime/* параметр ?room= игнорируется; невалидные символы (0/1/I/O) и длина != 6 отбрасываются.
+        assertEquals(AnimeDeepLink(5114L, 12, null), parseAnimeDeepLink("/anime/5114/seriya/12", "AB23CD"))
+        assertEquals(AnimeDeepLink(5114L, 12, null), parseAnimeDeepLink("/watch/5114/12", "0O1IAB"))
+        assertEquals(AnimeDeepLink(5114L, 12, null), parseAnimeDeepLink("/watch/5114/12", "SHORT"))
+        assertNull(parseAnimeDeepLink("/watch/0/1", "AB23CD"))
+        assertNull(parseWatchRoomCode(null))
+        assertNull(parseWatchRoomCode("ABC123"))
+        assertNull(parseWatchRoomCode("AB23C!"))
+        assertEquals("AB23CD", parseWatchRoomCode("AB23CD\n"))
+        assertEquals("ZXCV89", parseWatchRoomCode("zxcv89"))
+    }
 }

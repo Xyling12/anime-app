@@ -106,6 +106,7 @@ private val tabs = listOf(
 fun AnimeLibRoot(
     pendingAnimeId: Long? = null,
     pendingEpisode: Int? = null,
+    pendingRoomCode: String? = null,
     onConsumePendingAnimeId: () -> Unit = {},
     menuViewModel: RootMenuViewModel = androidx.hilt.navigation.compose.hiltViewModel(),
 ) {
@@ -130,14 +131,28 @@ fun AnimeLibRoot(
         }
 
         val navController = rememberNavController()
-        androidx.compose.runtime.LaunchedEffect(pendingAnimeId, pendingEpisode) {
+        androidx.compose.runtime.LaunchedEffect(pendingAnimeId, pendingEpisode, pendingRoomCode) {
             val id = pendingAnimeId ?: return@LaunchedEffect
             val ep = pendingEpisode ?: 0
+            val room = pendingRoomCode.orEmpty()
             onConsumePendingAnimeId()
-            val route = if (ep > 0) "title/$id?resumeEpisode=$ep" else "title/$id"
+            val route = when {
+                room.isNotEmpty() -> "title/$id?resumeEpisode=${if (ep > 0) ep else 1}&roomCode=$room"
+                ep > 0 -> "title/$id?resumeEpisode=$ep"
+                else -> "title/$id"
+            }
             navController.navigate(route) {
-                if (ep > 0) {
-                    popUpTo("title/{animeId}?resumeEpisode={resumeEpisode}") { inclusive = true }
+                if (ep > 0 || room.isNotEmpty()) {
+                    val hasTitle = runCatching {
+                        navController.getBackStackEntry("title/{animeId}?resumeEpisode={resumeEpisode}&roomCode={roomCode}")
+                    }.isSuccess
+                    val hasPlayer = runCatching {
+                        navController.getBackStackEntry("player")
+                    }.isSuccess
+                    when {
+                        hasTitle -> popUpTo("title/{animeId}?resumeEpisode={resumeEpisode}&roomCode={roomCode}") { inclusive = true }
+                        hasPlayer -> popUpTo("player") { inclusive = true }
+                    }
                 } else {
                     launchSingleTop = true
                 }
@@ -588,16 +603,18 @@ fun AnimeLibRoot(
                 }
 
                 composable(
-                    "title/{animeId}?resumeEpisode={resumeEpisode}",
+                    "title/{animeId}?resumeEpisode={resumeEpisode}&roomCode={roomCode}",
                     arguments = listOf(
                         navArgument("animeId") { type = NavType.LongType },
                         navArgument("resumeEpisode") { type = NavType.IntType; defaultValue = 0 },
+                        navArgument("roomCode") { type = NavType.StringType; defaultValue = "" },
                     ),
                     enterTransition = { pushEnter }, exitTransition = { pushExit },
                     popEnterTransition = { pushPopEnter }, popExitTransition = { pushPopExit },
                 ) { entry ->
                     TitleScreen(
                         resumeEpisode = entry.arguments?.getInt("resumeEpisode") ?: 0,
+                        resumeRoomCode = entry.arguments?.getString("roomCode").orEmpty(),
                         onBack = { navController.popBackStack() },
                         onPlay = { navController.navigate("player") },
                         onOpenTitle = { id -> navController.navigate("title/$id") },

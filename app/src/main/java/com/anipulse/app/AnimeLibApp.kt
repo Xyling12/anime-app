@@ -23,12 +23,13 @@ class AnimeLibApp : Application(), coil.ImageLoaderFactory {
 
     /**
      * Общий загрузчик картинок поверх единого OkHttpClient-пула: до 2 повторов при сетевом сбое/5xx.
-     * Собственный DiskCache Coil (96 МБ) избавляет от дублирования кэша картинок в http_cache.
+     * Собственный DiskCache Coil (48/96 МБ) избавляет от дублирования кэша картинок в http_cache.
      */
     override fun newImageLoader(): coil.ImageLoader {
         val baseClient = EntryPointAccessors
             .fromApplication(this, AppHttpEntryPoint::class.java)
             .okHttpClient()
+        val isConstrained = com.anipulse.app.ui.common.isConstrainedDevice(this)
         return coil.ImageLoader.Builder(this)
             .okHttpClient {
                 baseClient.newBuilder()
@@ -52,15 +53,17 @@ class AnimeLibApp : Application(), coil.ImageLoaderFactory {
                     }
                     .build()
             }
+            .allowRgb565(true)
+            .bitmapFactoryMaxParallelism(if (isConstrained) 2 else 4)
             .diskCache {
                 coil.disk.DiskCache.Builder()
                     .directory(cacheDir.resolve("image_cache"))
-                    .maxSizeBytes(96L * 1024L * 1024L)
+                    .maxSizeBytes(if (isConstrained) 48L * 1024L * 1024L else 96L * 1024L * 1024L)
                     .build()
             }
             .memoryCache {
                 coil.memory.MemoryCache.Builder(this)
-                    .maxSizePercent(0.20)
+                    .maxSizePercent(if (isConstrained) 0.10 else 0.18)
                     .build()
             }
             .crossfade(false)
