@@ -28,6 +28,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -90,13 +91,15 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         }
         ctx.deleteSharedPreferences("anipulse_notify_state")
 
-        val subscribed = settings.episodeNotifyIds.take(10)
+        val subscribed = settings.episodeNotifyIds.take(30)
         if (subscribed.isEmpty()) return
         val state = runCatching { JSONObject(rawState ?: "{}") }.getOrElse { JSONObject() }
         var changed = false
 
-        val fetched = subscribed.chunked(3).flatMap { chunk ->
-            coroutineScope {
+        val fetched = mutableListOf<Pair<String, JSONObject?>?>()
+        subscribed.chunked(3).forEachIndexed { chunkIndex, chunk ->
+            if (chunkIndex > 0) delay(150L)
+            val batch = coroutineScope {
                 chunk.map { animeId ->
                     async {
                         val body = httpGet(http, "${Api.SHIKIMORI}api/animes/$animeId") ?: return@async null
@@ -104,6 +107,7 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                     }
                 }.awaitAll()
             }
+            fetched.addAll(batch)
         }
 
         for (pair in fetched) {
@@ -114,7 +118,15 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             val prev = state.optInt(animeId, -1)
             if (prev in 0 until aired && status == "ongoing") {
                 val title = obj.optString("russian").ifBlank { obj.optString("name") }
-                notify(ctx, "episodes", animeId.toIntOrNull() ?: animeId.hashCode(), "Вышла серия $aired", title)
+                val animeIdLong = animeId.toLongOrNull() ?: 0L
+                notify(
+                    ctx = ctx,
+                    channel = "episodes",
+                    id = animeId.toIntOrNull() ?: animeId.hashCode(),
+                    animeIdLong = animeIdLong,
+                    title = "Вышла серия $aired",
+                    text = title,
+                )
             }
             if (prev != aired) {
                 state.put(animeId, aired)
@@ -131,10 +143,26 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         }
     }.getOrNull()
 
-    private fun notify(ctx: Context, channel: String, id: Int, title: String, text: String) {
+    private fun notify(
+        ctx: Context,
+        channel: String,
+        id: Int,
+        animeIdLong: Long,
+        title: String,
+        text: String,
+    ) {
         val channelId = if (channel == "chat") channel else "${channel}_pulse"
-        val intent = Intent(ctx, MainActivity::class.java)
-        val pi = PendingIntent.getActivity(ctx, 0, intent, PendingIntent.FLAG_IMMUTABLE)
+        val intent = Intent(ctx, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (animeIdLong > 0L) putExtra("extra_anime_id", animeIdLong)
+        }
+        val requestCode = if (animeIdLong > 0L) animeIdLong.toInt() else id
+        val pi = PendingIntent.getActivity(
+            ctx,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
         val n = NotificationCompat.Builder(ctx, channelId)
             .setSmallIcon(R.drawable.ic_stat_anipulse)
             .setContentTitle(title)

@@ -23,7 +23,7 @@ internal fun resolveKnownAgeRatingBadge(rating: String?): AgeRatingBadgeInfo? =
         "g" -> AgeRatingBadgeInfo("0+", Color(0xE62E7D32))
         "pg" -> AgeRatingBadgeInfo("6+", Color(0xE60277BD))
         "pg_13" -> AgeRatingBadgeInfo("12+", Color(0xE6455A64))
-        "r" -> AgeRatingBadgeInfo("16+", Color(0xE6EF6C00))
+        "r" -> AgeRatingBadgeInfo("16+", Color(0xE6C85000))
         "r_plus", "rx" -> AgeRatingBadgeInfo("18+", Color(0xE6B71C1C))
         else -> null
     }

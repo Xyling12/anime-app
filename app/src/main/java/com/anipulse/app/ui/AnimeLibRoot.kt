@@ -2,6 +2,7 @@ package com.anipulse.app.ui
 
 import com.anipulse.app.ui.common.topSafePadding
 import com.anipulse.app.ui.common.tvFocusHighlight
+import com.anipulse.app.ui.common.tvOverscanSafe
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.Role
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
@@ -236,9 +238,16 @@ fun AnimeLibRoot(
         }
 
         val announcement by menuViewModel.activeAnnouncement.collectAsState()
+        val sessionExpired by menuViewModel.sessionExpired.collectAsState()
         val adaptive = com.anipulse.app.ui.common.rememberAdaptiveLayout()
+        val isPlayerRoute = currentDestination?.route == "player"
 
-        Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .then(if (!isPlayerRoute) Modifier.tvOverscanSafe() else Modifier),
+        ) {
         Row(Modifier.fillMaxSize()) {
             if (currentTab != null && adaptive.useNavigationRail) {
                 androidx.compose.material3.NavigationRail(
@@ -357,14 +366,14 @@ fun AnimeLibRoot(
                                 color = MaterialTheme.colorScheme.outlineVariant,
                             )
                             Row(
-                                Modifier.fillMaxWidth().navigationBarsPadding().height(64.dp),
+                                Modifier.fillMaxWidth().navigationBarsPadding().heightIn(min = 64.dp),
                                 horizontalArrangement = Arrangement.SpaceEvenly,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 tabs.forEach { tab ->
                                     val selected = tab.route == currentTab.route
                                     Box(
-                                        Modifier.weight(1f).fillMaxSize()
+                                        Modifier.weight(1f).heightIn(min = 64.dp)
                                             .tvFocusHighlight(androidx.compose.foundation.shape.RoundedCornerShape(8.dp), scaleFocused = 1f)
                                             .selectable(selected = selected, role = Role.Tab) { navController.switchTab(tab.route) },
                                     ) {
@@ -380,7 +389,7 @@ fun AnimeLibRoot(
                                             )
                                         }
                                         Column(
-                                            Modifier.fillMaxSize(),
+                                            Modifier.align(Alignment.Center).padding(vertical = 6.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                             verticalArrangement = Arrangement.Center,
                                         ) {
@@ -404,6 +413,16 @@ fun AnimeLibRoot(
             },
         ) { padding ->
         Column(Modifier.fillMaxSize().padding(if (currentTab != null) padding else androidx.compose.foundation.layout.PaddingValues(0.dp))) {
+            if (currentTab != null && sessionExpired) {
+                SessionExpiredBanner(
+                    onSignIn = {
+                        menuViewModel.dismissSessionExpired()
+                        navController.switchTabToRoot("profile")
+                        navController.getBackStackEntry("profile").savedStateHandle["openAuthMode"] = "login"
+                    },
+                    onDismiss = { menuViewModel.dismissSessionExpired() },
+                )
+            }
             if (currentTab?.route == "home") {
                 announcement?.let { ann ->
                     AnnouncementBanner(
@@ -496,12 +515,13 @@ fun AnimeLibRoot(
                     )
                 }
                 composable("catalog") { entry ->
-                    val initialGenreId = remember(entry) {
-                        entry.savedStateHandle.remove<Long>("initialGenreId")
-                    }
+                    val initialGenreId by remember(entry) {
+                        entry.savedStateHandle.getStateFlow<Long?>("initialGenreId", null)
+                    }.collectAsState()
                     CatalogScreen(
                         onTitleClick = { id -> navController.navigate("title/$id") },
                         initialGenreId = initialGenreId,
+                        onConsumeInitialGenreId = { entry.savedStateHandle["initialGenreId"] = null as Long? },
                     )
                 }
                 composable("schedule") { entry ->
@@ -515,14 +535,15 @@ fun AnimeLibRoot(
                     )
                 }
                 composable("library") { entry ->
-                    val initialFilter = remember(entry) {
-                        entry.savedStateHandle.remove<String>("initialFilter")
-                    }
+                    val initialFilter by remember(entry) {
+                        entry.savedStateHandle.getStateFlow<String?>("initialFilter", null)
+                    }.collectAsState()
                     com.anipulse.app.ui.library.LibraryScreen(
                         onTitleClick = { id -> navController.navigate("title/$id") },
                         onResume = { id, episode -> navController.navigate("title/$id?resumeEpisode=$episode") },
                         onPlayDownloaded = { navController.navigate("player") },
                         initialFilter = initialFilter,
+                        onConsumeInitialFilter = { entry.savedStateHandle["initialFilter"] = null as String? },
                     )
                 }
                 composable("profile") { entry ->
@@ -532,6 +553,9 @@ fun AnimeLibRoot(
                     val requestedSupportSettings by remember(entry) {
                         entry.savedStateHandle.getStateFlow("openSupportSettings", false)
                     }.collectAsState()
+                    val requestedAuthMode by remember(entry) {
+                        entry.savedStateHandle.getStateFlow<String?>("openAuthMode", null)
+                    }.collectAsState()
                     com.anipulse.app.ui.profile.ProfileScreen(
                         isDarkTheme = isDarkTheme,
                         onThemeToggle = { menuViewModel.toggleDarkTheme() },
@@ -539,6 +563,8 @@ fun AnimeLibRoot(
                         onConsumeRequestedRankings = { entry.savedStateHandle["homeRankings"] = null as Boolean? },
                         requestedSupportSettings = requestedSupportSettings,
                         onConsumeRequestedSupportSettings = { entry.savedStateHandle["openSupportSettings"] = false },
+                        requestedAuthMode = requestedAuthMode,
+                        onConsumeRequestedAuthMode = { entry.savedStateHandle["openAuthMode"] = null as String? },
                         onOpenPlusHub = { tab, openSupport ->
                             navController.navigate("plus_hub?tab=$tab&openSupport=$openSupport")
                         },
@@ -612,6 +638,44 @@ fun AnimeLibRoot(
 }
 
 @Composable
+private fun SessionExpiredBanner(
+    onSignIn: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    androidx.compose.material3.Surface(
+        color = com.anipulse.app.ui.theme.AniPulseTokens.CardSurface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Сессия истекла — войдите снова для синхронизации. Локальные данные сохранены.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            androidx.compose.material3.TextButton(
+                onClick = onSignIn,
+                modifier = Modifier.tvFocusHighlight(androidx.compose.foundation.shape.RoundedCornerShape(8.dp)),
+            ) {
+                Text("Войти", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+            }
+            androidx.compose.material3.IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(48.dp).tvFocusHighlight(CircleShape),
+            ) {
+                Icon(Icons.Filled.Close, contentDescription = "Закрыть уведомление", modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+@Composable
 private fun AnnouncementBanner(
     ann: com.anipulse.app.data.AnnouncementDto,
     onAction: () -> Unit,
@@ -627,13 +691,13 @@ private fun AnnouncementBanner(
         }
     }
     androidx.compose.material3.Surface(
-        color = Color(0xFF1F1B2B),
+        color = com.anipulse.app.ui.theme.AniPulseTokens.CardSurface,
         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
         shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -646,9 +710,9 @@ private fun AnnouncementBanner(
                 )
                 androidx.compose.material3.IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(30.dp).tvFocusHighlight(CircleShape),
+                    modifier = Modifier.size(48.dp).tvFocusHighlight(CircleShape),
                 ) {
-                    Icon(Icons.Filled.Close, contentDescription = "Закрыть объявление", modifier = Modifier.size(16.dp))
+                    Icon(Icons.Filled.Close, contentDescription = "Закрыть объявление", modifier = Modifier.size(18.dp))
                 }
             }
             Text(

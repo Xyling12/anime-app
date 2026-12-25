@@ -2,6 +2,7 @@ package com.anipulse.app.ui.player
 
 import android.app.ActivityManager
 import android.content.Context
+import android.os.Build
 
 /** Профиль буферизации ExoPlayer с жёстким лимитом памяти против OOM на 32-bit ТВ и бюджетниках. */
 data class PlayerBufferConfig(
@@ -15,8 +16,19 @@ data class PlayerBufferConfig(
 
 object PlayerBufferPolicy {
     private const val MB = 1024 * 1024
+    private const val TWO_GB_BYTES = 2L * 1024L * 1024L * 1024L
 
-    fun compute(memoryClassMb: Int, isLowRamDevice: Boolean): PlayerBufferConfig = when {
+    fun compute(
+        memoryClassMb: Int,
+        isLowRamDevice: Boolean,
+        is32Bit: Boolean = false,
+        totalRamBytes: Long = Long.MAX_VALUE,
+    ): PlayerBufferConfig = when {
+        is32Bit || totalRamBytes in 1L..TWO_GB_BYTES -> PlayerBufferConfig(
+            minBufferMs = 10_000,
+            maxBufferMs = 24_000,
+            targetBufferBytes = 14 * MB,
+        )
         isLowRamDevice || memoryClassMb <= 192 -> PlayerBufferConfig(
             minBufferMs = 15_000,
             maxBufferMs = 30_000,
@@ -38,6 +50,19 @@ object PlayerBufferPolicy {
         val am = context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val memoryClass = am?.memoryClass ?: 192
         val isLowRam = am?.isLowRamDevice ?: false
-        return compute(memoryClassMb = memoryClass, isLowRamDevice = isLowRam)
+        val is32Bit = Build.SUPPORTED_64_BIT_ABIS.isEmpty()
+        val totalRamBytes = if (am != null) {
+            val memInfo = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(memInfo)
+            memInfo.totalMem.takeIf { it > 0L } ?: Long.MAX_VALUE
+        } else {
+            Long.MAX_VALUE
+        }
+        return compute(
+            memoryClassMb = memoryClass,
+            isLowRamDevice = isLowRam,
+            is32Bit = is32Bit,
+            totalRamBytes = totalRamBytes,
+        )
     }
 }

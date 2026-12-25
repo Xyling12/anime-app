@@ -36,14 +36,16 @@ const BLOCKED_ANIME_IDS = new Set([
 
 const UA = 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36';
 const FETCH_DEADLINE_MS = 30_000;
-const DIRECT_BLOCK_BACKOFF_MS = 5 * 60 * 1000;
+const DIRECT_BLOCK_BACKOFF_MS = 45 * 60 * 1000;
+const DIRECT_PROBE_TIMEOUT_MS = 2000;
+const ANILIST_COVER_DEADLINE_MS = 4000;
 
 const TTL_MS = 10 * 60 * 1000;
 const TITLE_TTL_MS = 30 * 60 * 1000;
 const ANISKIP_TTL_MS = 60 * 60 * 1000;
 const ANISKIP_NEG_TTL_MS = 10 * 60 * 1000;
 const STALE_TTL_MS = 24 * 60 * 60 * 1000;
-const IMG_TTL_MS = 30 * 60 * 1000;
+const IMG_TTL_MS = 6 * 60 * 60 * 1000;
 const POSTER_TTL_MS = 24 * 60 * 60 * 1000;
 
 const PROXY_FALLBACK_HOSTS = new Set([
@@ -52,9 +54,28 @@ const PROXY_FALLBACK_HOSTS = new Set([
   'api.jikan.moe',
   's4.anilist.co',
   'cdn.myanimelist.net',
+  'graphql.anilist.co',
 ]);
 
 const ALLOWED_PROXY_CONNECT_HOSTS = new Set([...PROXY_FALLBACK_HOSTS, 'kodik-api.com']);
+
+const DETERMINISTIC_UPSTREAM_ERRORS = [
+  'upstream response too large',
+  'too many redirects',
+  'upstream redirect host is not allowed',
+  'private or reserved upstream address',
+  'upstream resolved to a private or reserved address',
+  'only https upstreams are allowed',
+  'non-standard upstream port is not allowed',
+  'upstream credentials in url are not allowed',
+  'local upstream is not allowed',
+];
+
+function isDeterministicUpstreamError(err) {
+  const msg = String(err && err.message || '').toLowerCase();
+  if (!msg) return false;
+  return DETERMINISTIC_UPSTREAM_ERRORS.some((marker) => msg.includes(marker));
+}
 
 function normalizeShikimoriScore(raw) {
   if (typeof raw !== 'string') return raw;
@@ -130,7 +151,7 @@ function stripCrossOriginAuthHeaders(headers) {
   );
 }
 
-function createUpstreamHttp({ kodikProxy = '' } = {}) {
+function createUpstreamHttp({ kodikProxy = '', fetchDirectImpl = null, fetchProxyImpl = null } = {}) {
   const safeLookup = createSafeLookup();
   const proxyPreferredHosts = new Map();
   const shikiLimiter = createRateLimiter({
@@ -271,7 +292,8 @@ function createUpstreamHttp({ kodikProxy = '' } = {}) {
             const keepMethod = upstream.statusCode === 307 || upstream.statusCode === 308;
             const nextHeaders = next.origin === target.origin ? extraHeaders : stripCrossOriginAuthHeaders(extraHeaders);
             upstream.resume();
-            const leftMs = Math.max(1500, timeoutMs - (Date.now() - startedAt));
+            const leftMs = timeoutMs - (Date.now() - startedAt);
+            if (leftMs <= 0) return finish(reject, new Error('proxy timeout'));
             return finish(resolve, fetchHttpsViaProxy(next.toString(), proxyUrl, leftMs, maxBytes, {
               method: keepMethod ? method : 'GET', body: keepMethod ? body : null,
               headers: nextHeaders, redirects: redirects + 1, redirectAllowed,
@@ -299,30 +321,47 @@ function createUpstreamHttp({ kodikProxy = '' } = {}) {
     });
   }
 
+  const directTransport = fetchDirectImpl || fetchFollowDirect;
+  const proxyTransport = fetchProxyImpl || fetchHttpsViaProxy;
+
   async function fetchFollow(urlStr, opts = {}) {
     const u = assertSafeHttpsUrl(urlStr);
     const canProxy = Boolean(kodikProxy) && opts.useProxy !== false && PROXY_FALLBACK_HOSTS.has(u.hostname);
-    if (!canProxy) return fetchFollowDirect(urlStr, opts);
+    if (!canProxy) return directTransport(urlStr, opts);
     const now = Date.now();
-    const deadlineAt = opts.deadlineAt || (now + FETCH_DEADLINE_MS);
-    const remainingMs = Math.max(1500, deadlineAt - now);
+    const hasExplicitDeadline = Number.isFinite(opts.deadlineAt);
+    const deadlineAt = hasExplicitDeadline ? opts.deadlineAt : (now + FETCH_DEADLINE_MS);
+    const remainingMs = deadlineAt - now;
+    if (remainingMs <= 0) throw new Error('upstream deadline exceeded');
     const proxyOpts = {
       method: opts.method || 'GET', body: opts.body || null, headers: opts.headers || {},
       redirectAllowed: opts.redirectAllowed || ((from, to) => from.hostname === to.hostname),
     };
     const maxBytes = opts.maxBytes || 8 * 1024 * 1024;
     if (now < (proxyPreferredHosts.get(u.hostname) || 0)) {
+      const preferredTimeout = Math.min(12_000, hasExplicitDeadline ? remainingMs : Math.max(1500, remainingMs));
       try {
-        return await fetchHttpsViaProxy(urlStr, kodikProxy, Math.min(12_000, remainingMs), maxBytes, proxyOpts);
-      } catch (_) {
-        return fetchFollowDirect(urlStr, { ...opts, deadlineAt: Math.min(deadlineAt, Date.now() + 5000) });
+        return await proxyTransport(urlStr, kodikProxy, preferredTimeout, maxBytes, proxyOpts);
+      } catch (proxyErr) {
+        if (isDeterministicUpstreamError(proxyErr)) throw proxyErr;
+        const directLeft = deadlineAt - Date.now();
+        if (directLeft <= 100) throw new Error('upstream deadline exceeded');
+        const directRes = await directTransport(urlStr, { ...opts, deadlineAt: Math.min(deadlineAt, Date.now() + 5000) });
+        proxyPreferredHosts.delete(u.hostname);
+        return directRes;
       }
     }
     try {
-      return await fetchFollowDirect(urlStr, { ...opts, deadlineAt: Math.min(deadlineAt, now + 4500) });
-    } catch (_) {
+      return await directTransport(urlStr, { ...opts, deadlineAt: Math.min(deadlineAt, now + DIRECT_PROBE_TIMEOUT_MS) });
+    } catch (directErr) {
+      if (isDeterministicUpstreamError(directErr)) throw directErr;
       proxyPreferredHosts.set(u.hostname, Date.now() + DIRECT_BLOCK_BACKOFF_MS);
-      return fetchHttpsViaProxy(urlStr, kodikProxy, Math.min(12_000, Math.max(4000, deadlineAt - Date.now())), maxBytes, proxyOpts);
+      const proxyLeft = deadlineAt - Date.now();
+      if (proxyLeft <= 100) throw new Error('upstream deadline exceeded');
+      const proxyTimeout = hasExplicitDeadline
+        ? Math.min(12_000, proxyLeft)
+        : Math.min(12_000, Math.max(4000, proxyLeft));
+      return proxyTransport(urlStr, kodikProxy, proxyTimeout, maxBytes, proxyOpts);
     }
   }
 
@@ -331,7 +370,7 @@ function createUpstreamHttp({ kodikProxy = '' } = {}) {
     for (let attempt = 0; attempt <= retries; attempt++) {
       if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 300 * attempt));
       try { last = await fetchFollow(target, options); } catch (error) {
-        if (attempt === retries) throw error;
+        if (attempt === retries || isDeterministicUpstreamError(error)) throw error;
         continue;
       }
       if (last.status < 500 || last.status > 599) return last;
@@ -375,7 +414,11 @@ function createUpstreamHttp({ kodikProxy = '' } = {}) {
         variables: { m: Number(id) },
       });
       const response = await fetchFollow('https://graphql.anilist.co', {
-        method: 'POST', body, headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, maxBytes: 256 * 1024,
+        method: 'POST',
+        body,
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        maxBytes: 256 * 1024,
+        deadlineAt: Date.now() + ANILIST_COVER_DEADLINE_MS,
       });
       return JSON.parse(response.body.toString())?.data?.Media?.coverImage?.large || null;
     } catch (_) { return null; }
@@ -490,14 +533,16 @@ function createUpstreamHttp({ kodikProxy = '' } = {}) {
 
   return {
     safeLookup, shikiTurn, fetchFollowDirect, fetchHttpsViaProxy,
-    fetchFollow, fetchJsonUpstream, fetchKodikApi, resolvePoster, resolveFallbackPoster, prunePosterCache,
+    fetchFollow, fetchJsonUpstream, fetchKodikApi, anilistCover,
+    resolvePoster, resolveFallbackPoster, prunePosterCache, proxyPreferredHosts,
   };
 }
 
 module.exports = {
-  UPSTREAMS, BLOCKED_ANIME_IDS, UA, TTL_MS, TITLE_TTL_MS, ANISKIP_TTL_MS,
+  UPSTREAMS, BLOCKED_ANIME_IDS, UA, DIRECT_BLOCK_BACKOFF_MS, DIRECT_PROBE_TIMEOUT_MS,
+  ANILIST_COVER_DEADLINE_MS, TTL_MS, TITLE_TTL_MS, ANISKIP_TTL_MS,
   ANISKIP_NEG_TTL_MS, STALE_TTL_MS, IMG_TTL_MS, POSTER_TTL_MS,
   PROXY_FALLBACK_HOSTS, ALLOWED_PROXY_CONNECT_HOSTS,
   normalizeShikimoriScore, sanitizeShikimoriPayload, filterBlockedAnimePayload,
-  jsonTtl, createUpstreamHttp,
+  jsonTtl, isDeterministicUpstreamError, createUpstreamHttp,
 };

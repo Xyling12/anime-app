@@ -9,6 +9,7 @@ import android.content.Context
 object PlayerUiPrefs {
     private const val PREFS_NAME = "anipulse_player_ui"
     private const val KEY_ANIME4K = "anime4k_enabled"
+    private const val KEY_ANIME4K_INIT_PENDING = "anime4k_init_pending"
     private const val KEY_AUTO_SKIP_ENDING = "auto_skip_ending"
     private const val KEY_DOWNLOAD_QUALITY = "download_quality"
     private const val KEY_ACCENT_THEME = "plus_accent_theme"
@@ -80,7 +81,48 @@ object PlayerUiPrefs {
         prefs(context).getBoolean(KEY_ANIME4K, false)
 
     fun setAnime4kEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_ANIME4K, enabled).apply()
+        val editor = prefs(context).edit().putBoolean(KEY_ANIME4K, enabled)
+        if (!enabled) editor.putBoolean(KEY_ANIME4K_INIT_PENDING, false)
+        editor.apply()
+    }
+
+    fun isAnime4kInitPending(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_ANIME4K_INIT_PENDING, false)
+
+    /**
+     * Предохранитель против краш-лупа EGL/GPU драйвера:
+     * выставляется синхронно (`commit`) прямо перед созданием Anime4KSurfaceView
+     * и сбрасывается после успешного `onSurfaceReady`.
+     */
+    @android.annotation.SuppressLint("ApplySharedPref")
+    fun setAnime4kInitPending(context: Context, pending: Boolean) {
+        val editor = prefs(context).edit().putBoolean(KEY_ANIME4K_INIT_PENDING, pending)
+        if (pending) editor.commit() else editor.apply()
+    }
+
+    /**
+     * Проверяет, безопасно ли запускать Anime4K при открытии плеера.
+     * Возвращает пару `(enabled, autoDisabledByCircuitBreaker)`.
+     */
+    fun resolveInitialAnime4kEnabled(context: Context, supported: Boolean): Pair<Boolean, Boolean> {
+        val sp = prefs(context)
+        if (!supported) {
+            if (sp.getBoolean(KEY_ANIME4K, false) || sp.getBoolean(KEY_ANIME4K_INIT_PENDING, false)) {
+                sp.edit()
+                    .putBoolean(KEY_ANIME4K, false)
+                    .putBoolean(KEY_ANIME4K_INIT_PENDING, false)
+                    .apply()
+            }
+            return false to false
+        }
+        if (sp.getBoolean(KEY_ANIME4K_INIT_PENDING, false)) {
+            sp.edit()
+                .putBoolean(KEY_ANIME4K, false)
+                .putBoolean(KEY_ANIME4K_INIT_PENDING, false)
+                .apply()
+            return false to true
+        }
+        return sp.getBoolean(KEY_ANIME4K, false) to false
     }
 
     fun isAutoSkipEnding(context: Context): Boolean =

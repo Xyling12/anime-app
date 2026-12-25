@@ -68,9 +68,10 @@ class GatewayFailoverInterceptor(
             resp
         } catch (e: IOException) {
             if (!canRetryRequest(original, e)) throw e
+            val fallbackResp = chain.proceed(rewriteToFallback(original))
             useFallbackUntilMs.set(clockMs() + fallbackTtlMs)
             onFallbackChanged?.invoke(true)
-            chain.proceed(rewriteToFallback(original))
+            fallbackResp
         }
     }
 

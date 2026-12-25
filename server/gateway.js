@@ -41,6 +41,7 @@ const {
   normalizeRateLimitIp,
   publicProxyPolicy,
   safeProxyHeaders,
+  triggerStaleRefresh,
 } = require('./proxy-security');
 const { createWatchPartyHub } = require('./watch-party');
 const {
@@ -104,12 +105,17 @@ const {
 } = require('./stats-and-ranking');
 const { kodikDecode } = require('./kodik-decode');
 const {
+  PREQUEL_KODIK_HIT_TTL_MS,
+  PREQUEL_KODIK_EMPTY_TTL_MS,
+  PREQUEL_KODIK_MAX_HOPS,
   kodikSelectedEpisode,
   parseKodikPlayerDubs,
   parseKodikSearchDubs,
   mergeKodikDubs,
   extractKodikEpisodeOffset,
-  applyKodikEpisodeOffsetToDubs,
+  prequelKodikCacheTtlMs,
+  kodikFindCacheTtlMs,
+  createPrequelKodikResolver,
 } = require('./kodik-dubs');
 const { resolveBlockedFront, normalizeProxy, needsResolve } = require('./kodik-redirect');
 
@@ -135,18 +141,21 @@ const {
   prunePosterCache,
 } = createUpstreamHttp({ kodikProxy: KODIK_PROXY });
 
-const cache = new ByteLruCache({ maxBytes: 32 * 1024 * 1024, maxEntries: 200 });
-// JSON — в отдельном кэше. В общем на 200 записей его вытесняли картинки, а
+const cache = new ByteLruCache({ maxBytes: 32 * 1024 * 1024, maxEntries: 600 });
+// JSON — в отдельном кэше. В общем кэше его вытесняли картинки, а
 // минутный срок означал, что почти каждый просмотр карточки шёл в Shikimori,
 // и под нагрузкой тот отвечал 429 — карточки падали. Описание тайтла за
 // полчаса не меняется; при отказе источника отдаём копию до суток давности.
 const jsonCache = new ByteLruCache({ maxBytes: 16 * 1024 * 1024, maxEntries: 2500 });
 const proxyInflight = new Map();
 const MAX_PROXY_INFLIGHT = 12;
+const MAX_IMAGE_INFLIGHT = 16;
 const MAX_ANISKIP_INFLIGHT = 4;
-// Запросы, реально ушедшие наружу. Ждущие очереди к Shikimori сюда не входят:
-// иначе очередь занимала бы все места, и шлюз отвечал бы «занят» на всплесках.
+// Запросы, реально ушедшие наружу. Изображения идут по отдельному семафору,
+// чтобы всплеск загрузки постеров не вытеснял JSON/SSR-запросы каталога.
+// Ждущие очереди к Shikimori сюда не входят: иначе очередь занимала бы все места.
 let activeUpstream = 0;
+let activeImageUpstream = 0;
 let activeAniskipUpstream = 0;
 
 // Периодическая чистка кэшей, счётчиков, комнат Watch Party и сброс lastSeen.
@@ -175,8 +184,9 @@ function runKodikCached(key, ttlMs, loader, shouldCache = null) {
   if (pending) return pending;
   pending = (async () => {
     const body = await loader();
-    if (!shouldCache || shouldCache(body)) {
-      kodikShortCache.set(key, { body, exp: Date.now() + ttlMs });
+    const resolvedTtl = typeof ttlMs === 'function' ? ttlMs(body) : ttlMs;
+    if (resolvedTtl > 0 && (!shouldCache || shouldCache(body))) {
+      kodikShortCache.set(key, { body, exp: Date.now() + resolvedTtl });
     }
     return { body, cacheHit: false };
   })();
@@ -184,8 +194,6 @@ function runKodikCached(key, ttlMs, loader, shouldCache = null) {
   pending.then(() => kodikInflight.delete(key), () => kodikInflight.delete(key));
   return pending;
 }
-
-const MERGED_PREQUEL_KINDS = new Set(['tv', 'ona', 'ova', 'tv_special']);
 
 async function fetchKodikDirectDubs(id) {
   const [playerApiRes, searchApiRes] = await Promise.allSettled([
@@ -222,118 +230,61 @@ async function fetchKodikDirectDubs(id) {
 
 /**
  * Фолбэк для многосезонных онгоингов/донхуа (например, «Пожиратель звёзд 3–4»),
- * у которых Kodik хранит все последующие сезоны внутри одного сериала по shikimori_id приквела.
- * Проходит до 4 звеньев Prequel в Shikimori и подхватывает озвучки только если число серий
- * в Kodik строго превышает суммарный сдвиг предыдущих сезонов.
+ * у которых Kodik хранит последующие сезоны внутри одного сериала по shikimori_id приквела.
+ * Проходит до 8 звеньев Prequel в Shikimori с защитой от циклов; пустой `[]` кэшируется
+ * на 60 сек, непустой результат — на 30 мин.
  */
-async function resolveMergedPrequelKodikDubs(targetId) {
-  const startId = Number(targetId);
-  if (!Number.isSafeInteger(startId) || startId <= 0 || BLOCKED_ANIME_IDS.has(startId)) return [];
-  try {
-    const { body } = await runKodikCached(`prequel-dubs:${startId}`, 30 * 60 * 1000, async () => {
-      let targetEpisodes = 0;
-      try {
-        if (await shikiTurn()) {
-          const metaResp = await fetchFollow(`${UPSTREAMS.shikimori}/api/animes/${startId}`, {
-            headers: { Accept: 'application/json' },
-            maxBytes: 256 * 1024,
-            deadlineAt: Date.now() + 6000,
-          });
-          if (metaResp.status === 200) {
-            const meta = JSON.parse(metaResp.body.toString('utf8'));
-            const kind = String(meta && meta.kind || '').toLowerCase();
-            if (kind && !MERGED_PREQUEL_KINDS.has(kind)) {
-              return Buffer.from('[]');
-            }
-            const eps = Number(meta && meta.episodes);
-            if (Number.isInteger(eps) && eps > 0) targetEpisodes = eps;
-          }
-        }
-      } catch {}
-
-      const visited = new Set([startId]);
-      let curId = startId;
-      let offset = 0;
-
-      for (let hop = 0; hop < 4; hop++) {
-        if (!(await shikiTurn())) break;
-        let related;
-        try {
-          const relResp = await fetchFollow(`${UPSTREAMS.shikimori}/api/animes/${curId}/related`, {
-            headers: { Accept: 'application/json' },
-            maxBytes: 512 * 1024,
-            deadlineAt: Date.now() + 6000,
-          });
-          if (relResp.status !== 200) break;
-          related = JSON.parse(relResp.body.toString('utf8'));
-        } catch {
-          break;
-        }
-        if (!Array.isArray(related)) break;
-        const prequelEntry = related.find((r) => {
-          if (!r || String(r.relation || '').toLowerCase() !== 'prequel' || !r.anime) return false;
-          const pid = Math.trunc(Number(r.anime.id));
-          if (!Number.isSafeInteger(pid) || pid <= 0 || visited.has(pid) || BLOCKED_ANIME_IDS.has(pid)) return false;
-          const pKind = String(r.anime.kind || '').toLowerCase();
-          return !pKind || MERGED_PREQUEL_KINDS.has(pKind);
-        });
-        if (!prequelEntry || !prequelEntry.anime) break;
-
-        const prev = prequelEntry.anime;
-        const prevId = Math.trunc(Number(prev.id));
-        const prevEpsRaw = Math.trunc(Number(prev.episodes));
-        const prevEps = prevEpsRaw > 0 ? prevEpsRaw : Math.trunc(Number(prev.episodes_aired));
-        if (!Number.isInteger(prevEps) || prevEps <= 0) break;
-
-        visited.add(prevId);
-        offset += prevEps;
-
-        let prevDubs = [];
-        try {
-          prevDubs = await fetchKodikDirectDubs(prevId);
-        } catch {
-          prevDubs = [];
-        }
-
-        const mapped = applyKodikEpisodeOffsetToDubs(prevDubs, offset, targetEpisodes);
-        if (mapped.length > 0) {
-          return Buffer.from(JSON.stringify(mapped));
-        }
-        // Если приквел есть в Kodik, но серий <= offset, значит сезоны не склеены — дальше не идём.
-        if (prevDubs.length > 0) break;
-        curId = prevId;
-      }
-
-      return Buffer.from('[]');
+const resolveMergedPrequelKodikDubs = createPrequelKodikResolver({
+  runCached: runKodikCached,
+  shikiTurn,
+  fetchAnimeMeta: async (id) => {
+    const metaResp = await fetchFollow(`${UPSTREAMS.shikimori}/api/animes/${id}`, {
+      headers: { Accept: 'application/json' },
+      maxBytes: 256 * 1024,
+      deadlineAt: Date.now() + 6000,
     });
-    const parsed = JSON.parse(body.toString('utf8'));
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
+    return metaResp.status === 200 ? JSON.parse(metaResp.body.toString('utf8')) : null;
+  },
+  fetchRelated: async (id) => {
+    const relResp = await fetchFollow(`${UPSTREAMS.shikimori}/api/animes/${id}/related`, {
+      headers: { Accept: 'application/json' },
+      maxBytes: 512 * 1024,
+      deadlineAt: Date.now() + 6000,
+    });
+    return relResp.status === 200 ? JSON.parse(relResp.body.toString('utf8')) : null;
+  },
+  fetchDirectDubs: fetchKodikDirectDubs,
+  blockedIds: BLOCKED_ANIME_IDS,
+  hitTtlMs: PREQUEL_KODIK_HIT_TTL_MS,
+  emptyTtlMs: PREQUEL_KODIK_EMPTY_TTL_MS,
+  maxHops: PREQUEL_KODIK_MAX_HOPS,
+});
 
 // /alapi/kodik-find?shikimoriId=X -> {link, translation, quality} (маппинг по shikimori_id)
 async function handleKodikFind(id, res) {
   try {
-    const { body, cacheHit } = await runKodikCached(`find:${id}`, 5 * 60 * 1000, async () => {
-      const r = await fetchKodikApi(`${KODIK_API}/get-player?shikimoriID=${id}&token=${KODIK_TOKEN}&title=x`);
-      const parsed = JSON.parse(r.body.toString());
-      if (!parsed.found) {
-        const mergedFallback = await resolveMergedPrequelKodikDubs(id);
-        if (mergedFallback.length > 0) {
-          const best = mergedFallback[0];
-          return Buffer.from(JSON.stringify({
-            found: true,
-            allowed: 1,
-            quality: '720p',
-            translation: best.title,
-            link: best.link,
-          }));
+    const { body, cacheHit } = await runKodikCached(
+      `find:${id}`,
+      (buf) => kodikFindCacheTtlMs(buf, 5 * 60 * 1000, PREQUEL_KODIK_EMPTY_TTL_MS),
+      async () => {
+        const r = await fetchKodikApi(`${KODIK_API}/get-player?shikimoriID=${id}&token=${KODIK_TOKEN}&title=x`);
+        const parsed = JSON.parse(r.body.toString());
+        if (!parsed.found) {
+          const mergedFallback = await resolveMergedPrequelKodikDubs(id);
+          if (mergedFallback.length > 0) {
+            const best = mergedFallback[0];
+            return Buffer.from(JSON.stringify({
+              found: true,
+              allowed: 1,
+              quality: '720p',
+              translation: best.title,
+              link: best.link,
+            }));
+          }
         }
-      }
-      return Buffer.from(JSON.stringify(parsed));
-    });
+        return Buffer.from(JSON.stringify(parsed));
+      },
+    );
     res.writeHead(200, { 'Content-Type': 'application/json', ...(cacheHit ? { 'X-Cache': 'HIT' } : {}) });
     res.end(body);
   } catch (e) {
@@ -346,13 +297,17 @@ async function handleKodikFind(id, res) {
 // /alapi/kodik-dubs?shikimoriId=X -> [{title,type,link,episodesCount}] — ВСЕ озвучки Kodik.
 async function handleKodikDubs(id, res) {
   try {
-    const { body, cacheHit } = await runKodikCached(`dubs:${id}`, 5 * 60 * 1000, async () => {
-      let merged = await fetchKodikDirectDubs(id);
-      if (merged.length === 0) {
-        merged = await resolveMergedPrequelKodikDubs(id);
-      }
-      return Buffer.from(JSON.stringify(merged));
-    });
+    const { body, cacheHit } = await runKodikCached(
+      `dubs:${id}`,
+      (buf) => prequelKodikCacheTtlMs(buf, 5 * 60 * 1000, PREQUEL_KODIK_EMPTY_TTL_MS),
+      async () => {
+        let merged = await fetchKodikDirectDubs(id);
+        if (merged.length === 0) {
+          merged = await resolveMergedPrequelKodikDubs(id);
+        }
+        return Buffer.from(JSON.stringify(merged));
+      },
+    );
     res.writeHead(200, { 'Content-Type': 'application/json', ...(cacheHit ? { 'X-Cache': 'HIT' } : {}) });
     res.end(body);
   } catch (e) {
@@ -449,7 +404,7 @@ async function handlePoster(id, res) {
   try {
     const posterPath = await resolvePoster(id);
     if (!posterPath) { res.writeHead(404); return res.end('no poster'); }
-    res.writeHead(302, { Location: posterPath });
+    res.writeHead(302, { Location: posterPath, 'Cache-Control': 'public, max-age=86400' });
     return res.end();
   } catch (e) {
     const overloaded = e.message === 'poster queue is full';
@@ -2379,7 +2334,9 @@ async function handleSync(req, res) {
   if (nowMs - (entry.rankingSamplesPrunedAt || 0) >= DAY_MS) {
     for (const progress of Object.values(entry.progress)) {
       if (progress?.ranking) {
-        progress.ranking.watchSamples = recentWatchSamples(progress.ranking, nowMs);
+        const compacted = recentWatchSamples(progress.ranking, nowMs);
+        if (compacted.length > 0) progress.ranking.watchSamples = compacted;
+        else delete progress.ranking.watchSamples;
       }
     }
     entry.rankingSamplesPrunedAt = nowMs;
@@ -2435,29 +2392,15 @@ async function handleSync(req, res) {
   let statsChanged = false;
   let trialJustGranted = false;
   if (isMainProfile) {
-    // Держим stats в users.json синхронными через lock, пишем файл только при изменении.
+    // Батчим обновления u.stats в памяти и сбрасываем в users.json раз в 5 мин
+    // и при graceful shutdown — избегаем синхронного клона и записи users.json на каждом /sync.
     const nextStats = {
       watchedEpisodes: computed.episodesWatched,
       watchMinutes: computed.watchMinutes,
       startedTitles: computed.startedTitles,
       favoritesCount: computed.favoritesCount,
     };
-    statsChanged = await withUsersLock(() => {
-      const usersDb = loadUsers();
-      const u = usersDb.users.find(x => x.id === liveUser.id);
-      if (!u) return false;
-      const prev = u.stats || {};
-      const changed =
-        prev.watchedEpisodes !== nextStats.watchedEpisodes ||
-        prev.watchMinutes !== nextStats.watchMinutes ||
-        prev.startedTitles !== nextStats.startedTitles ||
-        prev.favoritesCount !== nextStats.favoritesCount;
-      if (changed) {
-        u.stats = nextStats;
-        saveUsers(usersDb);
-      }
-      return changed;
-    });
+    statsChanged = queueUserStatsUpdate(liveUser.id, nextStats, liveUser);
     const serverStreak = computeStreaks(entry.serverWatchDays || [], nowMs).streakDays;
     if (computed.streakDays >= 7 && serverStreak >= 7) {
       trialJustGranted = await maybeGrantStreakTrial(liveUser.id, nowMs);
@@ -2783,6 +2726,7 @@ async function deleteAccountData(user) {
   watchPartyHub.closeRoomsByHost(user.id);
   lastSeenMem.delete(user.id);
   lastSeenDirty.delete(user.id);
+  pendingStatsDirty.delete(user.id);
   for (const key of [...userActionHits.keys()]) if (key.endsWith(':' + user.id)) userActionHits.delete(key);
 
   // Save the account removal last. If cleanup of any auxiliary store fails, the
@@ -2872,10 +2816,27 @@ async function handleNotifications(req, res) {
 const FRIENDS_FILE = dataPath('friends.json');
 const ONLINE_MS = 2 * 60 * 1000; // активность за 2 минуты = онлайн
 
-// Отметка активности в памяти с периодическим сбросом на диск (раз в 5 мин),
-// чтобы не вызывать синхронный saveUsers() по каждому онлайн-пользователю каждую минуту.
+// Отметка активности и буфер u.stats в памяти с периодическим сбросом на диск (раз в 5 мин),
+// чтобы не вызывать синхронный saveUsers() по каждому онлайн-пользователю и каждому /alapi/sync.
 const lastSeenMem = new Map();
 const lastSeenDirty = new Map();
+const pendingStatsDirty = new Map();
+function effectiveUserStats(u) {
+  if (!u) return null;
+  return pendingStatsDirty.get(u.id) || u.stats || null;
+}
+function queueUserStatsUpdate(userId, nextStats, existingUser = null) {
+  const prev = pendingStatsDirty.get(userId) || (existingUser && existingUser.stats) || {};
+  const changed =
+    prev.watchedEpisodes !== nextStats.watchedEpisodes ||
+    prev.watchMinutes !== nextStats.watchMinutes ||
+    prev.startedTitles !== nextStats.startedTitles ||
+    prev.favoritesCount !== nextStats.favoritesCount;
+  if (changed) {
+    pendingStatsDirty.set(userId, nextStats);
+  }
+  return changed;
+}
 function touchLastSeen(user) {
   const now = Date.now();
   if (lastSeenMem.size > 5000) {
@@ -2886,26 +2847,47 @@ function touchLastSeen(user) {
   lastSeenDirty.set(user.id, now);
 }
 function flushLastSeenToUsersSync() {
-  if (lastSeenDirty.size === 0) return;
-  const pending = new Map(lastSeenDirty);
+  if (lastSeenDirty.size === 0 && pendingStatsDirty.size === 0) return;
+  const pendingSeen = new Map(lastSeenDirty);
+  const pendingStats = new Map(pendingStatsDirty);
   lastSeenDirty.clear();
+  pendingStatsDirty.clear();
   try {
     const db = loadUsers();
     let changed = false;
     for (const u of db.users) {
-      const ts = pending.get(u.id);
+      const ts = pendingSeen.get(u.id);
       if (ts && ts > (u.lastSeen || 0)) {
         u.lastSeen = ts;
         changed = true;
       }
+      const st = pendingStats.get(u.id);
+      if (st) {
+        const prev = u.stats || {};
+        if (
+          prev.watchedEpisodes !== st.watchedEpisodes ||
+          prev.watchMinutes !== st.watchMinutes ||
+          prev.startedTitles !== st.startedTitles ||
+          prev.favoritesCount !== st.favoritesCount
+        ) {
+          u.stats = st;
+          changed = true;
+        }
+      }
     }
     if (changed) saveUsers(db);
   } catch (e) {
-    console.error('lastSeen flush failed:', e.message);
+    for (const [id, ts] of pendingSeen) {
+      if (!lastSeenDirty.has(id)) lastSeenDirty.set(id, ts);
+    }
+    for (const [id, st] of pendingStats) {
+      if (!pendingStatsDirty.has(id)) pendingStatsDirty.set(id, st);
+    }
+    console.error('lastSeen/stats flush failed:', e.message);
   }
 }
 function flushLastSeenToUsers() {
-  if (lastSeenDirty.size === 0) return Promise.resolve();
+  if (lastSeenDirty.size === 0 && pendingStatsDirty.size === 0) return Promise.resolve();
   return withUsersLock(() => {
     flushLastSeenToUsersSync();
   });
@@ -2944,7 +2926,7 @@ function publicUser(u, { showPresence = false, syncDb = null } = {}) {
     avatarRev: banned ? 0 : (u.avatarRev || 0), bio: banned ? '' : (u.bio || ''),
     createdAt: u.createdAt || null, lastSeen: null, online: showPresence && !banned && isOnline(u),
     favoriteGenre: banned ? null : (u.favoriteGenre || null),
-    stats: banned ? null : syncStatsForUser(u.id, u.stats, syncDb),
+    stats: banned ? null : syncStatsForUser(u.id, effectiveUserStats(u), syncDb),
     supporter: banned ? { active: false, frame: 'none' } : supporterCompactInfo(u),
     restricted: banned,
   };
@@ -3025,7 +3007,6 @@ async function handleProfileUpdate(req, res) {
   if (isBanned(user)) return jsonRes(res, 403, { error: banMessage(user) });
   if (tooMany(userActionHits, 'profile:' + user.id, 20, 60 * 1000)) return jsonRes(res, 429, { error: 'rate limit' });
   const b = await readBody(req);
-  const derivedStats = syncStatsForUser(user.id, null);
   const result = await withUsersLock(() => {
     const db = loadUsers();
     const u = db.users.find(x => x.id === user.id);
@@ -3038,7 +3019,11 @@ async function handleProfileUpdate(req, res) {
       u.bio = sanitizeText(b.bio, 200);
     }
     if (b && typeof b.favoriteGenre === 'string') u.favoriteGenre = sanitizeText(b.favoriteGenre, 40);
-    if (derivedStats) u.stats = derivedStats;
+    const derivedStats = syncStatsForUser(user.id, null);
+    if (derivedStats) {
+      u.stats = derivedStats;
+      pendingStatsDirty.delete(user.id);
+    }
     saveUsers(db);
     return { status: 200, body: { ok: true } };
   });
@@ -3613,6 +3598,7 @@ async function handleAdmin(req, res) {
       : null;
     res.setHeader('Cache-Control', 'no-store');
     return jsonRes(res, 200, {
+      ok: true,
       active,
       history: Array.isArray(db && db.history) ? db.history.slice(0, 10) : [],
     });
@@ -3906,9 +3892,10 @@ async function handleComments(req, res) {
         };
       }
       const rk = rankById.get(u.id);
+      const uStats = effectiveUserStats(u);
       const lv = rk
         ? { level: rk.level, levelTitle: rk.levelTitle, badge: rk.badge }
-        : getLevelInfo((u.stats && u.stats.watchedEpisodes) || 0);
+        : getLevelInfo((uStats && uStats.watchedEpisodes) || 0);
       return {
         ...rest,
         userId,
@@ -3947,9 +3934,10 @@ async function handleComments(req, res) {
     rememberAchievement(user.id, 'first_comment');
     notifyMentions(text, user, "comment:" + id);
     const rk = getLeaderboardData('all').find(x => x.userId === user.id);
+    const authorStats = effectiveUserStats(user);
     const lv = rk
       ? { level: rk.level, levelTitle: rk.levelTitle, badge: rk.badge }
-      : getLevelInfo((user.stats && user.stats.watchedEpisodes) || 0);
+      : getLevelInfo((authorStats && authorStats.watchedEpisodes) || 0);
     return jsonRes(res, 200, {
       ...cm,
       level: lv.level,
@@ -4445,18 +4433,16 @@ async function handleImportShikimori(req, res) {
   saveJson(SYNC_FILE, all);
 
   if (isMainProfile) {
-    const computed = calculateUserStats(liveUser.id, entry, { nowMs });
     await withUsersLock(() => {
       const db = loadUsers();
       const u = db.users.find(x => x.id === liveUser.id);
       if (u) {
-        u.stats = {
-          watchedEpisodes: computed.episodesWatched,
-          watchMinutes: computed.watchMinutes,
-          startedTitles: computed.startedTitles,
-          favoritesCount: computed.favoritesCount,
-        };
-        saveUsers(db);
+        const derivedStats = syncStatsForUser(liveUser.id, null);
+        if (derivedStats) {
+          u.stats = derivedStats;
+          pendingStatsDirty.delete(liveUser.id);
+          saveUsers(db);
+        }
       }
     });
     clearLeaderboardCache();
@@ -4992,6 +4978,13 @@ async function socialLogin(provider, extId, displayName, req, res, state, bindHa
   if (!existing) {
     if (!consentAccepted) {
       clearOAuthBindCookie(req, res);
+      if (web) {
+        res.writeHead(302, {
+          Location: 'https://anipulsetv.ru/auth/callback?error=consent_required',
+          'Cache-Control': 'no-store',
+        });
+        return res.end();
+      }
       res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
       return res.end('Для создания аккаунта вернитесь в AniPulse и примите условия и согласие на обработку данных.');
     }
@@ -5024,6 +5017,13 @@ async function socialLogin(provider, extId, displayName, req, res, state, bindHa
   });
   if (!user) {
     clearOAuthBindCookie(req, res);
+    if (web) {
+      res.writeHead(302, {
+        Location: 'https://anipulsetv.ru/auth/callback?error=consent_required',
+        'Cache-Control': 'no-store',
+      });
+      return res.end();
+    }
     res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
     return res.end('Для создания аккаунта вернитесь в AniPulse и примите условия и согласие на обработку данных.');
   }
@@ -5530,7 +5530,7 @@ async function route(req, res) {
       return jsonRes(res, 403, { error: 'csrf' });
     }
   }
-  if (req.url === '/.well-known/assetlinks.json') {
+  if (reqPath === '/.well-known/assetlinks.json') {
     res.setHeader('Cache-Control', 'public, max-age=3600');
     return jsonRes(res, 200, [{
       relation: ['delegate_permission/common.handle_all_urls'],
@@ -5720,23 +5720,31 @@ async function route(req, res) {
   // Сходить к источнику и положить удачный ответ в кэш. Один запрос на адрес,
   // сколько бы клиентов его ни ждали. Результат: { ok, body, ctype, noStore }
   // или { ok: false, status, error, retryAfter }.
+  const isImage = policy.kind === 'image';
   const load = () => {
     let pending = proxyInflight.get(target);
     if (pending) return pending;
     pending = (async () => {
-      if (activeUpstream >= MAX_PROXY_INFLIGHT) {
-        return { ok: false, status: 503, error: 'proxy is busy', retryAfter: '2' };
+      if (isImage) {
+        if (activeImageUpstream >= MAX_IMAGE_INFLIGHT) {
+          return { ok: false, status: 503, error: 'proxy is busy', retryAfter: '2' };
+        }
+      } else {
+        if (activeUpstream >= MAX_PROXY_INFLIGHT) {
+          return { ok: false, status: 503, error: 'proxy is busy', retryAfter: '2' };
+        }
+        if (alias === 'aniskip' && activeAniskipUpstream >= MAX_ANISKIP_INFLIGHT) {
+          return { ok: false, status: 503, error: 'aniskip busy', retryAfter: '2' };
+        }
+        if (alias === 'shikimori' && !(await shikiTurn())) {
+          return { ok: false, status: 429, error: 'upstream request failed' };
+        }
+        if (activeUpstream >= MAX_PROXY_INFLIGHT) {
+          return { ok: false, status: 503, error: 'proxy is busy', retryAfter: '2' };
+        }
       }
-      if (alias === 'aniskip' && activeAniskipUpstream >= MAX_ANISKIP_INFLIGHT) {
-        return { ok: false, status: 503, error: 'aniskip busy', retryAfter: '2' };
-      }
-      if (alias === 'shikimori' && policy.kind === 'json' && !(await shikiTurn())) {
-        return { ok: false, status: 429, error: 'upstream request failed' };
-      }
-      if (activeUpstream >= MAX_PROXY_INFLIGHT) {
-        return { ok: false, status: 503, error: 'proxy is busy', retryAfter: '2' };
-      }
-      activeUpstream++;
+      if (isImage) activeImageUpstream++;
+      else activeUpstream++;
       if (alias === 'aniskip') activeAniskipUpstream++;
       let r;
       try {
@@ -5744,7 +5752,8 @@ async function route(req, res) {
           ? fetchJsonUpstream(target, { maxBytes: policy.maxBytes })
           : fetchFollow(target, { maxBytes: policy.maxBytes }));
       } finally {
-        activeUpstream--;
+        if (isImage) activeImageUpstream--;
+        else activeUpstream--;
         if (alias === 'aniskip') activeAniskipUpstream--;
       }
       if (alias === 'aniskip' && r.status === 404) {
@@ -5798,8 +5807,8 @@ async function route(req, res) {
         body,
         ctype,
         exp,
-        // JSON при отказе источника отдаём до суток давности — см. jsonCache.
-        staleUntil: policy.kind === 'json' ? now + STALE_TTL_MS : exp,
+        // И JSON, и изображения отдаём по SWR (до 24ч) при фоновой ревалидации или сбое источника.
+        staleUntil: now + STALE_TTL_MS,
       });
       return { ok: true, body, ctype };
     })();
@@ -5815,7 +5824,11 @@ async function route(req, res) {
   if (stale && stale.status === 200) {
     res.writeHead(200, { ...safeProxyHeaders(stale.ctype), 'X-Cache': 'STALE' });
     res.end(maybeEdgeRewrite(stale.body));
-    load().catch((e) => console.error('proxy refresh error:', alias, e.message));
+    if (!proxyInflight.has(target) && Date.now() >= (stale.nextRefreshAt || 0)) {
+      triggerStaleRefresh(stale, load, {
+        onError: (e) => console.error('proxy refresh error:', alias, e.message),
+      });
+    }
     return;
   }
 

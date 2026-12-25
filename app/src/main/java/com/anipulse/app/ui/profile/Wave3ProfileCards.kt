@@ -39,6 +39,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -240,7 +241,14 @@ fun FamilyProfilesProfileCard(
                                         ),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    if (picked) Text("✓", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                                    if (picked) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Check,
+                                            contentDescription = "Выбрано",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -848,11 +856,24 @@ fun FeatureVotingProfileCard(
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary,
                             )
-                            Text(
-                                if (item.voted) "Выбрано ✓" else "Голос",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (item.voted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                if (item.voted) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Check,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
+                                Text(
+                                    if (item.voted) "Выбрано" else "Голос",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (item.voted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                 }

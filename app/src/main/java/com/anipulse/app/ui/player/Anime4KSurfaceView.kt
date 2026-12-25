@@ -1,5 +1,6 @@
 package com.anipulse.app.ui.player
 
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.SurfaceTexture
 import android.opengl.GLES11Ext
@@ -15,6 +16,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.microedition.khronos.egl.EGL10
 import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.egl.EGLContext
 import javax.microedition.khronos.egl.EGLDisplay
 import javax.microedition.khronos.opengles.GL10
 
@@ -86,63 +88,140 @@ class Anime4KSurfaceView(
         onPause()
         super.onDetachedFromWindow()
     }
+
+    companion object {
+        private const val EGL_OPENGL_ES2_BIT = 4
+        private const val MAX_CONFIG_CANDIDATES = 64
+
+        @Volatile
+        private var cachedSupported: Boolean? = null
+
+        /**
+         * Предварительная проверка поддержки OpenGL ES 2.0 + оконного EGL-конфига
+         * до монтирования GLSurfaceView в Compose (защита от крэша `No config chosen` на ТВ).
+         */
+        fun isSupported(context: Context): Boolean {
+            cachedSupported?.let { return it }
+            val result = synchronized(this) {
+                cachedSupported?.let { return@synchronized it }
+                val probed = runCatching {
+                    val am = context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                    val glVersion = am?.deviceConfigurationInfo?.reqGlEsVersion ?: 0
+                    if (glVersion < 0x20000) return@runCatching false
+                    val egl = EGLContext.getEGL() as? EGL10 ?: return@runCatching false
+                    val display = egl.eglGetDisplay(EGL10.EGL_DEFAULT_DISPLAY)
+                    if (display == null || display == EGL10.EGL_NO_DISPLAY) return@runCatching false
+                    val version = IntArray(2)
+                    if (!egl.eglInitialize(display, version)) return@runCatching false
+                    chooseBestConfig(egl, display) != null
+                }.getOrDefault(false)
+                cachedSupported = probed
+                probed
+            }
+            return result
+        }
+
+        internal fun chooseBestConfig(egl: EGL10, display: EGLDisplay): EGLConfig? {
+            val attempts = listOf(
+                intArrayOf(
+                    EGL10.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                    EGL10.EGL_SURFACE_TYPE, EGL10.EGL_WINDOW_BIT,
+                    EGL10.EGL_RED_SIZE, 8,
+                    EGL10.EGL_GREEN_SIZE, 8,
+                    EGL10.EGL_BLUE_SIZE, 8,
+                    EGL10.EGL_ALPHA_SIZE, 8,
+                    EGL10.EGL_DEPTH_SIZE, 0,
+                    EGL10.EGL_STENCIL_SIZE, 0,
+                    EGL10.EGL_NONE,
+                ),
+                intArrayOf(
+                    EGL10.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                    EGL10.EGL_SURFACE_TYPE, EGL10.EGL_WINDOW_BIT,
+                    EGL10.EGL_RED_SIZE, 8,
+                    EGL10.EGL_GREEN_SIZE, 8,
+                    EGL10.EGL_BLUE_SIZE, 8,
+                    EGL10.EGL_DEPTH_SIZE, 0,
+                    EGL10.EGL_STENCIL_SIZE, 0,
+                    EGL10.EGL_NONE,
+                ),
+                intArrayOf(
+                    EGL10.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                    EGL10.EGL_SURFACE_TYPE, EGL10.EGL_WINDOW_BIT,
+                    EGL10.EGL_RED_SIZE, 5,
+                    EGL10.EGL_GREEN_SIZE, 6,
+                    EGL10.EGL_BLUE_SIZE, 5,
+                    EGL10.EGL_DEPTH_SIZE, 0,
+                    EGL10.EGL_STENCIL_SIZE, 0,
+                    EGL10.EGL_NONE,
+                ),
+                intArrayOf(
+                    EGL10.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                    EGL10.EGL_SURFACE_TYPE, EGL10.EGL_WINDOW_BIT,
+                    EGL10.EGL_DEPTH_SIZE, 0,
+                    EGL10.EGL_STENCIL_SIZE, 0,
+                    EGL10.EGL_NONE,
+                ),
+            )
+            val numConfig = IntArray(1)
+            val configs = arrayOfNulls<EGLConfig>(MAX_CONFIG_CANDIDATES)
+            val attrVal = IntArray(1)
+
+            fun attrib(cfg: EGLConfig, attr: Int): Int {
+                attrVal[0] = 0
+                return if (egl.eglGetConfigAttrib(display, cfg, attr, attrVal)) attrVal[0] else 0
+            }
+
+            for (spec in attempts) {
+                numConfig[0] = 0
+                if (!egl.eglChooseConfig(display, spec, configs, MAX_CONFIG_CANDIDATES, numConfig)) continue
+                val count = numConfig[0].coerceIn(0, MAX_CONFIG_CANDIDATES)
+                if (count <= 0) continue
+
+                var best: EGLConfig? = null
+                var bestScore = Int.MIN_VALUE
+                for (i in 0 until count) {
+                    val cfg = configs[i] ?: continue
+                    val surfaceType = attrib(cfg, EGL10.EGL_SURFACE_TYPE)
+                    val renderable = attrib(cfg, EGL10.EGL_RENDERABLE_TYPE)
+                    if ((surfaceType and EGL10.EGL_WINDOW_BIT) == 0) continue
+                    if ((renderable and EGL_OPENGL_ES2_BIT) == 0) continue
+
+                    val caveat = attrib(cfg, EGL10.EGL_CONFIG_CAVEAT)
+                    val depth = attrib(cfg, EGL10.EGL_DEPTH_SIZE)
+                    val stencil = attrib(cfg, EGL10.EGL_STENCIL_SIZE)
+                    val r = attrib(cfg, EGL10.EGL_RED_SIZE)
+                    val g = attrib(cfg, EGL10.EGL_GREEN_SIZE)
+                    val b = attrib(cfg, EGL10.EGL_BLUE_SIZE)
+                    val a = attrib(cfg, EGL10.EGL_ALPHA_SIZE)
+
+                    var score = 0
+                    if (caveat != EGL10.EGL_SLOW_CONFIG) score += 1000
+                    if (caveat != EGL10.EGL_NON_CONFORMANT_CONFIG) score += 500
+                    if (depth == 0 && stencil == 0) score += 200
+                    score += (r + g + b).coerceAtMost(24) * 4
+                    if (a == 8) score += 16
+
+                    if (score > bestScore) {
+                        bestScore = score
+                        best = cfg
+                    }
+                }
+                if (best != null) return best
+            }
+            return null
+        }
+    }
 }
 
 /**
  * Отказоустойчивый подбор EGL-конфига для OpenGL ES 2.0 без depth/stencil-буферов:
- * последовательно пробует RGBA8888 → RGB888 → RGB565 → любой ES2-конфиг, чтобы избежать
- * краша `IllegalArgumentException: No config chosen` на Android TV и бюджетных GPU.
+ * строго требует `EGL_WINDOW_BIT` и `EGL_OPENGL_ES2_BIT`, отсеивает медленные софтверные конфиги
+ * и пробует RGBA8888 → RGB888 → RGB565 → любой валидный ES2+WINDOW конфиг.
  */
 private class Anime4KEglConfigChooser : GLSurfaceView.EGLConfigChooser {
-    override fun chooseConfig(egl: EGL10, display: EGLDisplay): EGLConfig {
-        val es2Bit = 4 // EGL_OPENGL_ES2_BIT
-        val attempts = listOf(
-            intArrayOf(
-                EGL10.EGL_RENDERABLE_TYPE, es2Bit,
-                EGL10.EGL_SURFACE_TYPE, EGL10.EGL_WINDOW_BIT,
-                EGL10.EGL_RED_SIZE, 8,
-                EGL10.EGL_GREEN_SIZE, 8,
-                EGL10.EGL_BLUE_SIZE, 8,
-                EGL10.EGL_ALPHA_SIZE, 8,
-                EGL10.EGL_DEPTH_SIZE, 0,
-                EGL10.EGL_STENCIL_SIZE, 0,
-                EGL10.EGL_NONE,
-            ),
-            intArrayOf(
-                EGL10.EGL_RENDERABLE_TYPE, es2Bit,
-                EGL10.EGL_SURFACE_TYPE, EGL10.EGL_WINDOW_BIT,
-                EGL10.EGL_RED_SIZE, 8,
-                EGL10.EGL_GREEN_SIZE, 8,
-                EGL10.EGL_BLUE_SIZE, 8,
-                EGL10.EGL_DEPTH_SIZE, 0,
-                EGL10.EGL_STENCIL_SIZE, 0,
-                EGL10.EGL_NONE,
-            ),
-            intArrayOf(
-                EGL10.EGL_RENDERABLE_TYPE, es2Bit,
-                EGL10.EGL_SURFACE_TYPE, EGL10.EGL_WINDOW_BIT,
-                EGL10.EGL_RED_SIZE, 5,
-                EGL10.EGL_GREEN_SIZE, 6,
-                EGL10.EGL_BLUE_SIZE, 5,
-                EGL10.EGL_DEPTH_SIZE, 0,
-                EGL10.EGL_STENCIL_SIZE, 0,
-                EGL10.EGL_NONE,
-            ),
-            intArrayOf(
-                EGL10.EGL_RENDERABLE_TYPE, es2Bit,
-                EGL10.EGL_NONE,
-            ),
-            intArrayOf(EGL10.EGL_NONE),
-        )
-        val numConfig = IntArray(1)
-        val configs = arrayOfNulls<EGLConfig>(1)
-        for (spec in attempts) {
-            if (egl.eglChooseConfig(display, spec, configs, 1, numConfig) && numConfig[0] > 0) {
-                configs[0]?.let { return it }
-            }
-        }
-        throw IllegalArgumentException("No supported OpenGL ES 2.0 EGLConfig found")
-    }
+    override fun chooseConfig(egl: EGL10, display: EGLDisplay): EGLConfig =
+        Anime4KSurfaceView.chooseBestConfig(egl, display)
+            ?: throw IllegalArgumentException("No supported OpenGL ES 2.0 window EGLConfig found")
 }
 
 private class Anime4KRenderer(

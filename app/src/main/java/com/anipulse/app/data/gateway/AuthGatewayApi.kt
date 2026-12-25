@@ -172,7 +172,7 @@ interface AuthGatewayApi {
     suspend fun logout(@Header("Authorization") bearer: String): JsonObject
 
     @POST("auth/logoutall")
-    suspend fun logoutAll(@Header("Authorization") bearer: String): AuthResponse
+    suspend fun logoutAll(@Header("Authorization") bearer: String): OkErrorResponse
 
     @POST("auth/delete-account")
     suspend fun deleteAccount(

@@ -40,7 +40,10 @@ data class SyncPayload(
     val progress: List<SyncedProgress> = emptyList(),
     val favorites: List<SyncedFavorite> = emptyList(),
     val hiddenContinue: Map<String, Long> = emptyMap(),
+    val trialJustGranted: Boolean = false,
 )
+
+typealias SyncResponse = SyncPayload
 
 @Serializable
 data class ShikimoriImportRequest(
@@ -97,6 +100,7 @@ data class CreateMomentResponse(
 @Serializable
 data class MomentDeleteResponse(
     val ok: Boolean = false,
+    val error: String? = null,
 )
 
 @Serializable
@@ -158,6 +162,7 @@ data class StatusBreakdownDto(
 data class MonthTopAnimeDto(
     val animeId: Long = 0,
     val title: String = "",
+    val posterId: Long? = null,
     val episodes: Int = 0,
 )
 
@@ -196,7 +201,9 @@ data class ProfileAnalyticsDto(
 data class CustomListItemDto(
     val animeId: Long = 0,
     val title: String = "",
+    val posterId: String? = null,
     val score: Int? = null,
+    val addedAt: Long = 0,
 )
 
 @Serializable
@@ -207,6 +214,23 @@ data class CustomListDto(
     val description: String = "",
     val isPublic: Boolean = false,
     val items: List<CustomListItemDto> = emptyList(),
+    val createdAt: Long = 0,
+    val updatedAt: Long = 0,
+)
+
+@Serializable
+data class PublicCustomListOwnerDto(
+    val nick: String = "",
+    val supporter: SupporterInfoDto? = null,
+)
+
+@Serializable
+data class PublicCustomListsResponse(
+    val ok: Boolean = false,
+    val owner: PublicCustomListOwnerDto? = null,
+    val lists: List<CustomListDto> = emptyList(),
+    val list: CustomListDto? = null,
+    val error: String? = null,
 )
 
 @Serializable
@@ -226,6 +250,7 @@ data class CustomListMutationRequest(
     val description: String? = null,
     val isPublic: Boolean? = null,
     val animeId: Long? = null,
+    val item: CustomListItemDto? = null,
 )
 
 @Serializable
@@ -318,6 +343,12 @@ interface SyncGatewayApi {
     suspend fun customLists(
         @Header("Authorization") bearer: String,
     ): CustomListsResponse
+
+    @GET("lists/public")
+    suspend fun publicCustomLists(
+        @Query("nick") nick: String,
+        @Query("slug") slug: String? = null,
+    ): PublicCustomListsResponse
 
     @POST("lists")
     suspend fun mutateCustomList(

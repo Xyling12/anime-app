@@ -123,6 +123,7 @@ import com.anipulse.app.ui.common.AppVisibility
 import com.anipulse.app.ui.common.DonateMilestoneDialog
 import com.anipulse.app.ui.common.DonateSupportDialog
 import com.anipulse.app.ui.common.UserCardSheet
+import com.anipulse.app.ui.common.isConstrainedDevice
 import com.anipulse.app.ui.common.rememberIsTv
 import com.anipulse.app.ui.common.tvFocusHighlight
 import com.anipulse.app.widget.AniPulseWidgetProvider
@@ -324,6 +325,15 @@ private fun NativePlayer(
     }
     var videoBounds by remember { mutableStateOf<android.graphics.Rect?>(null) }
 
+    // На 32-bit и low-RAM устройствах освобождаем RAM-кэш постеров Coil при входе в плеер,
+    // чтобы буфер ExoPlayer и MediaCodec гарантированно не упёрлись в OOM.
+    DisposableEffect(context) {
+        if (isConstrainedDevice(context)) {
+            runCatching { coil.Coil.imageLoader(context).memoryCache?.clear() }
+        }
+        onDispose {}
+    }
+
     val exo = remember {
         val buf = PlayerBufferPolicy.forContext(context)
         val loadControl = DefaultLoadControl.Builder()
@@ -403,8 +413,19 @@ private fun NativePlayer(
     // Масштаб кадра: 0 = целиком (FIT), 1 = заполнить (ZOOM), 2 = растянуть (FILL).
     var resizeModeIndex by remember { mutableIntStateOf(0) }
     var resizeFeedback by remember { mutableStateOf<String?>(null) }
-    var anime4kEnabled by remember {
-        mutableStateOf(PlayerUiPrefs.isAnime4kEnabled(context))
+    val anime4kSupported = remember(context) { Anime4KSurfaceView.isSupported(context) }
+    val initialAnime4k = remember(context, anime4kSupported) {
+        PlayerUiPrefs.resolveInitialAnime4kEnabled(context, anime4kSupported)
+    }
+    var anime4kEnabled by remember { mutableStateOf(initialAnime4k.first) }
+    LaunchedEffect(initialAnime4k.second) {
+        if (initialAnime4k.second) {
+            Toast.makeText(
+                context,
+                "Anime4K отключён после сбоя OpenGL — включён стандартный плеер",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
     }
     var videoGrade by remember {
         mutableStateOf(PlayerUiPrefs.getVideoGrade(context))
@@ -1133,12 +1154,14 @@ private fun NativePlayer(
             },
     ) {
         val mainHandler = remember { Handler(Looper.getMainLooper()) }
-        if (anime4kEnabled) {
+        if (anime4kEnabled && anime4kSupported) {
             AndroidView(
                 factory = { ctx ->
+                    PlayerUiPrefs.setAnime4kInitPending(ctx, true)
                     Anime4KSurfaceView(
                         context = ctx,
                         onSurfaceReady = { surface ->
+                            PlayerUiPrefs.setAnime4kInitPending(ctx, false)
                             if (Looper.myLooper() == Looper.getMainLooper()) {
                                 if (!playerReleased && anime4kEnabled && surface.isValid) {
                                     exo.setVideoSurface(surface)
@@ -1162,6 +1185,7 @@ private fun NativePlayer(
                         },
                         onError = {
                             mainHandler.post {
+                                PlayerUiPrefs.setAnime4kInitPending(context, false)
                                 if (anime4kEnabled) {
                                     anime4kEnabled = false
                                     PlayerUiPrefs.setAnime4kEnabled(context, false)
@@ -1184,6 +1208,7 @@ private fun NativePlayer(
                     )
                 },
                 onRelease = { view ->
+                    PlayerUiPrefs.setAnime4kInitPending(view.context, false)
                     if (a4kViewRef === view) a4kViewRef = null
                 },
                 modifier = Modifier
@@ -1214,6 +1239,9 @@ private fun NativePlayer(
                 update = { view ->
                     view.player = exo
                     view.resizeMode = activeResizeMode
+                },
+                onRelease = { view ->
+                    view.player = null
                 },
                 modifier = Modifier
                     .fillMaxSize()
@@ -1762,9 +1790,15 @@ private fun NativePlayer(
                     resizeFeedback = label
                 },
                 anime4kEnabled = anime4kEnabled,
-                onAnime4kChange = {
-                    anime4kEnabled = it
-                    PlayerUiPrefs.setAnime4kEnabled(context, it)
+                anime4kSupported = anime4kSupported,
+                onAnime4kChange = { enabled ->
+                    if (enabled && !anime4kSupported) {
+                        anime4kEnabled = false
+                        PlayerUiPrefs.setAnime4kEnabled(context, false)
+                    } else {
+                        anime4kEnabled = enabled
+                        PlayerUiPrefs.setAnime4kEnabled(context, enabled)
+                    }
                 },
                 effectiveVideoGrade = effectiveVideoGrade,
                 onVideoGradeChange = { id, _, isPreview ->

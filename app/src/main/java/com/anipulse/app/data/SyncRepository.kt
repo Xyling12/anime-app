@@ -1,7 +1,9 @@
 package com.anipulse.app.data
 
 import android.content.Context
+import android.content.Intent
 import androidx.room.withTransaction
+import com.anipulse.app.MainActivity
 import com.anipulse.app.data.db.AppDatabase
 import com.anipulse.app.data.db.ContinueHidden
 import com.anipulse.app.data.db.ContinueHiddenDao
@@ -12,6 +14,7 @@ import com.anipulse.app.data.db.ProgressDao
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import retrofit2.HttpException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -24,8 +27,33 @@ class SyncRepository @Inject constructor(
     private val progressDao: ProgressDao,
     private val favoriteDao: FavoriteDao,
     private val continueHiddenDao: ContinueHiddenDao,
+    private val sessionEventBus: SessionEventBus,
 ) {
     private val mutex = Mutex()
+
+    private fun clearExpiredSession(token: String) {
+        if (settings.authToken != token) return
+        // Не удаляем Room БД, подписки и lastSyncOwnerUserId — при повторном входе локальные данные сохранятся.
+        settings.authToken = null
+        settings.authNick = null
+        settings.authEmail = null
+        settings.authAdmin = false
+        sessionEventBus.notifySessionExpired()
+        runCatching {
+            context.sendBroadcast(
+                Intent(MainActivity.ACTION_AUTH_CHANGED).setPackage(context.packageName),
+            )
+        }
+    }
+
+    private inline fun <T> guardSession401(token: String, block: () -> T): T = try {
+        block()
+    } catch (e: HttpException) {
+        if (e.code() == 401 && settings.authToken == token) {
+            clearExpiredSession(token)
+        }
+        throw e
+    }
 
     private fun currentProfileId(): String = PlayerUiPrefs.getActiveProfileId(context)
 
@@ -52,27 +80,30 @@ class SyncRepository @Inject constructor(
             favorites = favoriteDao.allOnce().map(Favorite::toSynced),
             hiddenContinue = continueHiddenDao.allOnce().associate { it.animeId.toString() to it.hiddenAt },
         )
-        apply(gateway.mergeSyncState(bearer, payload))
+        apply(guardSession401(token) { gateway.mergeSyncState(bearer, payload) })
     }
 
     suspend fun pushProgress(value: EpisodeProgress) = mutex.withLock {
-        val bearer = settings.authToken?.let { "Bearer $it" } ?: return@withLock
-        apply(gateway.mergeSyncState(bearer, SyncPayload(profileId = currentProfileId(), progress = listOf(value.toSynced()))))
+        val token = settings.authToken ?: return@withLock
+        val bearer = "Bearer $token"
+        apply(guardSession401(token) { gateway.mergeSyncState(bearer, SyncPayload(profileId = currentProfileId(), progress = listOf(value.toSynced()))) })
     }
 
     suspend fun deleteProgress(animeId: Long, episode: Int) = mutex.withLock {
-        val bearer = settings.authToken?.let { "Bearer $it" } ?: return@withLock
+        val token = settings.authToken ?: return@withLock
+        val bearer = "Bearer $token"
         val tombstone = SyncedProgress(
             animeId = animeId,
             episode = episode,
             updatedAt = System.currentTimeMillis(),
             deleted = true,
         )
-        apply(gateway.mergeSyncState(bearer, SyncPayload(profileId = currentProfileId(), progress = listOf(tombstone))))
+        apply(guardSession401(token) { gateway.mergeSyncState(bearer, SyncPayload(profileId = currentProfileId(), progress = listOf(tombstone))) })
     }
 
     suspend fun deleteAllProgress(items: List<EpisodeProgress>) = mutex.withLock {
-        val bearer = settings.authToken?.let { "Bearer $it" } ?: return@withLock
+        val token = settings.authToken ?: return@withLock
+        val bearer = "Bearer $token"
         if (items.isEmpty()) return@withLock
         val now = System.currentTimeMillis()
         val pid = currentProfileId()
@@ -85,28 +116,31 @@ class SyncRepository @Inject constructor(
                     deleted = true,
                 )
             }
-            apply(gateway.mergeSyncState(bearer, SyncPayload(profileId = pid, progress = tombstones)))
+            apply(guardSession401(token) { gateway.mergeSyncState(bearer, SyncPayload(profileId = pid, progress = tombstones)) })
         }
     }
 
     suspend fun pushHiddenContinue(animeId: Long, hiddenAt: Long) = mutex.withLock {
-        val bearer = settings.authToken?.let { "Bearer $it" } ?: return@withLock
-        apply(gateway.mergeSyncState(bearer, SyncPayload(profileId = currentProfileId(), hiddenContinue = mapOf(animeId.toString() to hiddenAt))))
+        val token = settings.authToken ?: return@withLock
+        val bearer = "Bearer $token"
+        apply(guardSession401(token) { gateway.mergeSyncState(bearer, SyncPayload(profileId = currentProfileId(), hiddenContinue = mapOf(animeId.toString() to hiddenAt))) })
     }
 
     suspend fun pushFavorite(value: Favorite) = mutex.withLock {
-        val bearer = settings.authToken?.let { "Bearer $it" } ?: return@withLock
-        apply(gateway.mergeSyncState(bearer, SyncPayload(profileId = currentProfileId(), favorites = listOf(value.toSynced()))))
+        val token = settings.authToken ?: return@withLock
+        val bearer = "Bearer $token"
+        apply(guardSession401(token) { gateway.mergeSyncState(bearer, SyncPayload(profileId = currentProfileId(), favorites = listOf(value.toSynced()))) })
     }
 
     suspend fun deleteFavorite(animeId: Long) = mutex.withLock {
-        val bearer = settings.authToken?.let { "Bearer $it" } ?: return@withLock
+        val token = settings.authToken ?: return@withLock
+        val bearer = "Bearer $token"
         val tombstone = SyncedFavorite(
             animeId = animeId,
             updatedAt = System.currentTimeMillis(),
             deleted = true,
         )
-        apply(gateway.mergeSyncState(bearer, SyncPayload(profileId = currentProfileId(), favorites = listOf(tombstone))))
+        apply(guardSession401(token) { gateway.mergeSyncState(bearer, SyncPayload(profileId = currentProfileId(), favorites = listOf(tombstone))) })
     }
 
     /** Безопасная очистка локальной БД под тем же mutex, чтобы in-flight syncAll не вернул чужие данные. */
@@ -123,7 +157,8 @@ class SyncRepository @Inject constructor(
      * 3) только после успеха очищаем локальные Room-таблицы, меняем activeProfileId и применяем данные.
      */
     suspend fun switchFamilyProfile(targetProfileId: String) = mutex.withLock {
-        val bearer = settings.authToken?.let { "Bearer $it" } ?: return@withLock
+        val token = settings.authToken ?: return@withLock
+        val bearer = "Bearer $token"
         val prevId = currentProfileId()
         if (prevId == targetProfileId) return@withLock
         val payload = SyncPayload(
@@ -132,8 +167,8 @@ class SyncRepository @Inject constructor(
             favorites = favoriteDao.allOnce().map(Favorite::toSynced),
             hiddenContinue = continueHiddenDao.allOnce().associate { it.animeId.toString() to it.hiddenAt },
         )
-        gateway.mergeSyncState(bearer, payload)
-        val remote = gateway.syncState(bearer, targetProfileId.takeIf { it != "main" })
+        guardSession401(token) { gateway.mergeSyncState(bearer, payload) }
+        val remote = guardSession401(token) { gateway.syncState(bearer, targetProfileId.takeIf { it != "main" }) }
         db.clearAllTables()
         PlayerUiPrefs.setActiveProfileId(context, targetProfileId)
         apply(remote)

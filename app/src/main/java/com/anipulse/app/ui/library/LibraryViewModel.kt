@@ -116,6 +116,9 @@ class LibraryViewModel @Inject constructor(
 
     private val _subscriptionsLoading = MutableStateFlow(false)
     val subscriptionsLoading: StateFlow<Boolean> = _subscriptionsLoading.asStateFlow()
+
+    private val _subscriptionsError = MutableStateFlow<String?>(null)
+    val subscriptionsError: StateFlow<String?> = _subscriptionsError.asStateFlow()
     private var subscriptionsJob: Job? = null
 
     init {
@@ -223,18 +226,25 @@ class LibraryViewModel @Inject constructor(
         val ids = settings.episodeNotifyIds.mapNotNull(String::toLongOrNull).distinct().take(30)
         if (ids.isEmpty()) {
             _subscriptions.value = emptyList()
+            _subscriptionsError.value = null
             _subscriptionsLoading.value = false
             return
         }
         subscriptionsJob?.cancel()
         subscriptionsJob = viewModelScope.launch {
             _subscriptionsLoading.value = true
+            _subscriptionsError.value = null
             val loaded = ids.chunked(4).flatMap { chunk ->
                 coroutineScope {
                     chunk.map { id -> async { runCatching { repository.details(id) }.getOrNull() } }.awaitAll()
                 }
             }.filterNotNull().sortedBy { it.russian?.ifBlank { null } ?: it.name }
             _subscriptions.value = loaded
+            _subscriptionsError.value = if (loaded.isEmpty()) {
+                "Не удалось загрузить подписки. Проверьте подключение к интернету."
+            } else {
+                null
+            }
             _subscriptionsLoading.value = false
         }
     }

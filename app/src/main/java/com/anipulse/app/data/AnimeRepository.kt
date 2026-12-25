@@ -80,15 +80,18 @@ class AnimeRepository @Inject constructor(
         return shikimori.animeDetails(id)
     }
 
-    /** Все озвучки тайтла со всех источников. */
-    suspend fun dubs(details: ShikiAnimeDetails): List<Dub> =
-        video.dubs(
+    /** Все озвучки тайтла со всех источников и статус сетевой ошибки, если оба источника недоступны. */
+    suspend fun dubsWithStatus(details: ShikiAnimeDetails): com.anipulse.app.data.video.DubsLookupResult =
+        video.dubsWithStatus(
             malId = details.id,
             names = (listOfNotNull(details.russian, details.name) + details.english.filterNotNull())
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
                 .distinct(),
         )
+
+    /** Все озвучки тайтла со всех источников. */
+    suspend fun dubs(details: ShikiAnimeDetails): List<Dub> = dubsWithStatus(details).dubs
 
     suspend fun dubs(id: Long): List<Dub> = dubs(details(id))
 

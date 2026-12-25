@@ -1,6 +1,9 @@
 package com.anipulse.app.ui.schedule
 
+import android.widget.Toast
+import com.anipulse.app.ui.common.rememberPosterRequest
 import com.anipulse.app.ui.common.tvFocusHighlight
+import com.anipulse.app.ui.common.tvFocusOnColoredBorder
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -14,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,7 +26,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -33,12 +41,14 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,14 +84,14 @@ fun ScheduleScreen(
     }
 
     val adaptive = com.anipulse.app.ui.common.rememberAdaptiveLayout()
-    var showTimezoneDialog by remember { mutableStateOf(false) }
+    var showTimezoneDialog by rememberSaveable { mutableStateOf(false) }
     val tzShort = remember(state.timezoneId) {
         com.anipulse.app.data.ScheduleTimezonePrefs.shortLabel(state.timezoneId)
     }
     val tzChipLabel = if (state.timezoneId == com.anipulse.app.data.ScheduleTimezonePrefs.AUTO_ID) {
-        "Пояс: Авто ($tzShort) ▾"
+        "Пояс: Авто ($tzShort)"
     } else {
-        "Пояс: $tzShort ▾"
+        "Пояс: $tzShort"
     }
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -113,6 +123,7 @@ fun ScheduleScreen(
                     selected = state.timezoneId != com.anipulse.app.data.ScheduleTimezonePrefs.AUTO_ID,
                     onClick = { showTimezoneDialog = true },
                     label = tzChipLabel,
+                    trailingIcon = Icons.Filled.ArrowDropDown,
                 )
                 com.anipulse.app.ui.common.PillChip(
                     selected = state.onlyMine,
@@ -157,7 +168,22 @@ fun ScheduleScreen(
 @Composable
 private fun ScheduleList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> Unit) {
     val state by viewModel.state.collectAsState()
-    
+    if (state.calendarError != null && state.days.all { it.entries.isEmpty() }) {
+        Column(
+            Modifier.fillMaxSize().padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+        ) {
+            Text(state.calendarError ?: "Не удалось загрузить расписание", color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
+            TextButton(
+                onClick = viewModel::load,
+                modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+            ) { Text("Повторить") }
+        }
+        return
+    }
+    val coloredFocusBorder = tvFocusOnColoredBorder()
+
     Column(Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -171,18 +197,22 @@ private fun ScheduleList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> U
                 Surface(
                     modifier = Modifier
                         .weight(1f)
-                        .height(58.dp)
+                        .heightIn(min = 58.dp)
                         .tvFocusHighlight(
                             shape = RoundedCornerShape(12.dp),
                             scaleFocused = 1.02f,
-                            borderColor = if (isSelected) Color.White else MaterialTheme.colorScheme.primary,
+                            borderColor = if (isSelected) coloredFocusBorder else MaterialTheme.colorScheme.primary,
                         )
                         .clickable { viewModel.selectDay(day.date) },
                     color = if (isSelected) MaterialTheme.colorScheme.primary else com.anipulse.app.ui.theme.AniPulseTokens.CardSurface,
                     shape = RoundedCornerShape(12.dp),
                     border = if (isSelected) null else androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    Column(
+                        Modifier.padding(vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
                         Text(day.date.dayOfMonth.toString(), fontWeight = FontWeight.Bold, color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
                         Text(dayOfWeekStr, style = MaterialTheme.typography.labelSmall, color = if (isSelected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -250,14 +280,14 @@ private fun ScheduleList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> U
                             border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         ) {
                             Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                val ctx = androidx.compose.ui.platform.LocalContext.current
                                 var posterUrl by remember(e.anime.id) { mutableStateOf(posterPreviewOf(e.anime.id, e.anime.image)) }
-                                val posterReq = remember(ctx, posterUrl, e.anime.id) {
-                                    coil.request.ImageRequest.Builder(ctx)
-                                        .data(posterUrl)
-                                        .memoryCacheKey("poster_prev_${e.anime.id}")
-                                        .build()
-                                }
+                                val posterReq = rememberPosterRequest(
+                                    url = posterUrl,
+                                    animeId = e.anime.id,
+                                    preferFull = false,
+                                    widthPx = 120,
+                                    heightPx = 170,
+                                )
                                 AsyncImage(
                                     model = posterReq,
                                     contentDescription = null,
@@ -318,21 +348,23 @@ private fun ScheduleList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> U
 
 @Composable
 private fun ScheduleSegment(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val selectedBorder = tvFocusOnColoredBorder()
     // Внутри обрезаемой по форме Surface сегменты не увеличиваем (scaleFocused = 1f),
     // иначе на Android TV обводка фокуса обрезается по краям контейнера и наползает на соседнюю вкладку.
     Box(
         modifier = modifier
-            .height(44.dp)
+            .heightIn(min = 44.dp)
             .tvFocusHighlight(
                 shape = RoundedCornerShape(10.dp),
                 scaleFocused = 1f,
                 borderWidth = 2.dp,
-                borderColor = if (selected) Color.White else Color(0xFFFF4D8D),
+                borderColor = if (selected) selectedBorder else MaterialTheme.colorScheme.primary,
                 focusedBackground = if (selected) Color.Transparent else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
             )
             .clip(RoundedCornerShape(10.dp))
             .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-            .clickable(onClick = onClick),
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp, horizontal = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(label, color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -343,6 +375,27 @@ private fun ScheduleSegment(label: String, selected: Boolean, modifier: Modifier
 @Composable
 private fun UpdatesList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> Unit) {
     val state by viewModel.state.collectAsState()
+    val context = LocalContext.current
+
+    if (state.updates.isEmpty()) {
+        Column(
+            Modifier.fillMaxSize().padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+        ) {
+            Text(
+                text = state.updatesError ?: "Пока нет свежих обновлений озвучки",
+                color = if (state.updatesError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
+            )
+            TextButton(
+                onClick = viewModel::load,
+                modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+            ) { Text("Повторить") }
+        }
+        return
+    }
 
     Column(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize()) {
@@ -350,26 +403,47 @@ private fun UpdatesList(viewModel: ScheduleViewModel, onTitleClick: (Long) -> Un
                 state.updates,
                 key = { index, u -> "${u.title}_${u.episode ?: 0}_${u.freshAt ?: ""}_$index" },
             ) { _, u ->
+                val shikiId = u.shikimoriId?.takeIf { it > 0L }
+                val primaryUrl = u.poster?.let { Api.GATEWAY.removeSuffix("/alapi/") + it }
+                    ?: shikiId?.let { "${Api.GATEWAY}poster/$it" }
+                var posterUrl by remember(u.poster, shikiId) { mutableStateOf(primaryUrl) }
+                val posterReq = rememberPosterRequest(
+                    url = posterUrl,
+                    animeId = shikiId ?: 0L,
+                    preferFull = false,
+                    widthPx = 160,
+                    heightPx = 220,
+                )
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
                         .tvFocusHighlight(RoundedCornerShape(14.dp), scaleFocused = 1.02f)
                         .clip(RoundedCornerShape(14.dp))
-                        .clickable { viewModel.openUpdate(u, onTitleClick) },
+                        .clickable {
+                            viewModel.openUpdate(
+                                update = u,
+                                onFound = onTitleClick,
+                                onNotFound = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() },
+                            )
+                        },
                     color = com.anipulse.app.ui.theme.AniPulseTokens.CardSurface,
                     border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(14.dp)
+                    shape = RoundedCornerShape(14.dp),
                 ) {
                     Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         AsyncImage(
-                            model = u.poster?.let { Api.GATEWAY.removeSuffix("/alapi/") + it },
+                            model = posterReq,
                             contentDescription = null,
                             modifier = Modifier
                                 .size(width = 60.dp, height = 80.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFF2A2A38)),
+                                .background(MaterialTheme.colorScheme.surfaceVariant),
                             contentScale = ContentScale.Crop,
+                            onError = {
+                                val fallback = shikiId?.let { "${Api.GATEWAY}poster/$it" }
+                                if (fallback != null && posterUrl != fallback) posterUrl = fallback
+                            },
                         )
                         Column(Modifier.padding(start = 12.dp).weight(1f)) {
                             Text(
@@ -444,13 +518,14 @@ private fun TimezonePickerDialog(
                     } else {
                         option.label
                     }
+                    val selectedFocusBorder = tvFocusOnColoredBorder()
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
                             .tvFocusHighlight(
                                 shape = RoundedCornerShape(10.dp),
                                 scaleFocused = 1f,
-                                borderColor = if (isSelected) Color.White else MaterialTheme.colorScheme.primary,
+                                borderColor = if (isSelected) selectedFocusBorder else MaterialTheme.colorScheme.primary,
                             )
                             .clip(RoundedCornerShape(10.dp))
                             .clickable { onSelect(option.id) },
@@ -476,11 +551,11 @@ private fun TimezonePickerDialog(
                                 modifier = Modifier.weight(1f),
                             )
                             if (isSelected) {
-                                Text(
-                                    text = "✓",
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(start = 8.dp),
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(start = 8.dp).size(18.dp),
                                 )
                             }
                         }

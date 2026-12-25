@@ -170,7 +170,7 @@ interface SocialGatewayApi {
     suspend fun setAvatar(
         @Header("Authorization") bearer: String,
         @Body body: AvatarRequest,
-    ): AuthResponse
+    ): AvatarPresetResponse
 
     @POST("avatar-upload")
     suspend fun uploadAvatar(

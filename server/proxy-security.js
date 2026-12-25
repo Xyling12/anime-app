@@ -313,8 +313,45 @@ function normalizeRateLimitIp(rawIp) {
   return ip;
 }
 
+const SWR_REFRESH_BACKOFF_MS = 60_000;
+
+/**
+ * Запускает фоновую ревалидацию SWR-записи с анти-штормовым backoff 60 сек:
+ * если `load()` отклоняется или возвращает `{ ok: false }`, повторные попытки
+ * откладываются на `backoffMs` через `stale.nextRefreshAt`.
+ */
+function triggerStaleRefresh(stale, load, {
+  now = () => Date.now(),
+  backoffMs = SWR_REFRESH_BACKOFF_MS,
+  onError = null,
+} = {}) {
+  if (!stale || now() < (stale.nextRefreshAt || 0)) return null;
+  let pending;
+  try {
+    pending = Promise.resolve(load());
+  } catch (err) {
+    stale.nextRefreshAt = now() + backoffMs;
+    if (typeof onError === 'function') onError(err);
+    return Promise.resolve(null);
+  }
+  return pending.then(
+    (result) => {
+      if (!result || !result.ok) {
+        stale.nextRefreshAt = now() + backoffMs;
+      }
+      return result;
+    },
+    (err) => {
+      stale.nextRefreshAt = now() + backoffMs;
+      if (typeof onError === 'function') onError(err);
+      return null;
+    },
+  );
+}
+
 module.exports = {
   ByteLruCache,
+  SWR_REFRESH_BACKOFF_MS,
   assertSafeHttpsUrl,
   createSafeLookup,
   detectRasterContentType,
@@ -324,4 +361,5 @@ module.exports = {
   normalizeRateLimitIp,
   publicProxyPolicy,
   safeProxyHeaders,
+  triggerStaleRefresh,
 };

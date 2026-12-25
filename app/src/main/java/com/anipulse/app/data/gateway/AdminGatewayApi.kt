@@ -60,6 +60,7 @@ data class AdminSupporterRequest(
     val nick: String,
     val days: Int? = null,
     val kind: String? = null,
+    val amountRub: Int? = null,
     val revoke: Boolean? = null,
 )
 

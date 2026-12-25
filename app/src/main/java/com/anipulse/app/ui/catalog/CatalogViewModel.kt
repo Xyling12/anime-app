@@ -3,6 +3,7 @@ package com.anipulse.app.ui.catalog
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.anipulse.app.data.AnimeRepository
+import com.anipulse.app.data.NetworkMonitor
 import com.anipulse.app.data.shikimori.ShikiAnime
 import com.anipulse.app.data.shikimori.ShikiGenre
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -15,6 +16,20 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
+/**
+ * Статический справочник Shikimori v2 тем и демографий с id < 100:
+ * нужен, когда пользователь переходит по жанру со страницы тайтла до того,
+ * как успел загрузиться полный список `allGenres`.
+ */
+private val SHIKIMORI_V2_FALLBACK_IDS: Set<Long> = setOf(
+    3L, 6L, 11L, 13L, 15L, 17L, 18L, 19L, 20L, 21L,
+    23L, 25L, 27L, 29L, 31L, 32L, 35L, 38L, 39L, 40L,
+    42L, 43L, 50L, 51L, 52L, 53L, 54L, 55L, 56L, 57L,
+    58L, 59L, 60L, 61L, 62L, 63L, 64L, 65L, 66L, 67L,
+    68L, 69L, 70L, 71L, 72L, 73L, 74L, 75L, 76L, 77L,
+    78L, 79L, 80L, 81L, 82L, 83L,
+)
+
 data class CatalogState(
     val items: List<ShikiAnime> = emptyList(),
     val isLoading: Boolean = false,
@@ -25,8 +40,12 @@ data class CatalogState(
     val status: String? = null,
     val kind: String? = null,
     val searchQuery: String = "",
+    /** Поисковый запрос, которому реально соответствуют текущие `items` (чтобы старый список не мигал в подсказках). */
+    val searchedQuery: String = "",
     val recentSearches: List<String> = emptyList(),
     val allGenres: List<ShikiGenre> = emptyList(),
+    val genresLoading: Boolean = false,
+    val genresError: String? = null,
     val selectedGenres: Set<Long> = emptySet(),
     val genresSheetOpen: Boolean = false,
     /** Рейтинги AniPulse по shikimori_id — бейджи «♥» на постерах. */
@@ -38,6 +57,7 @@ class CatalogViewModel @Inject constructor(
     private val repo: AnimeRepository,
     private val gateway: com.anipulse.app.data.GatewayApi,
     private val settings: com.anipulse.app.data.SettingsStore,
+    private val networkMonitor: NetworkMonitor,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(CatalogState(recentSearches = cleanRecentSearches(settings.recentSearches)))
@@ -52,35 +72,63 @@ class CatalogViewModel @Inject constructor(
     init {
         loadNextPage()
         loadGenres()
+        viewModelScope.launch {
+            networkMonitor.onlineEvents.collect {
+                val cur = _state.value
+                if (cur.error != null && cur.items.isEmpty() && !cur.isLoading) {
+                    retry()
+                }
+                if (cur.allGenres.isEmpty() && !cur.genresLoading) {
+                    loadGenres()
+                }
+            }
+        }
     }
 
     private fun loadGenres() {
+        _state.update { it.copy(genresLoading = true, genresError = null) }
         viewModelScope.launch {
             runCatching { repo.genres() }.onSuccess { list ->
                 val animeGenres = list
                     .filter { it.entryType == null || it.entryType == "Anime" }
                     .distinctBy { it.id }
                     .sortedBy { it.russian?.ifBlank { null } ?: it.name }
-                _state.update { it.copy(allGenres = animeGenres) }
+                _state.update {
+                    it.copy(
+                        allGenres = animeGenres,
+                        genresLoading = false,
+                        genresError = if (animeGenres.isEmpty()) "Не удалось загрузить список жанров" else null,
+                    )
+                }
+            }.onFailure { e ->
+                _state.update {
+                    it.copy(
+                        genresLoading = false,
+                        genresError = e.message?.takeIf { m -> m.isNotBlank() } ?: "Не удалось загрузить жанры",
+                    )
+                }
             }
         }
     }
+
+    fun retryGenres() = loadGenres()
 
     fun loadNextPage() {
         val s = _state.value
         if (s.isLoading || s.endReached) return
         val gen = generation
+        val requestedQuery = s.searchQuery
         _state.update { it.copy(isLoading = true, error = null) }
         viewModelScope.launch {
             runCatching {
                 val genresById = s.allGenres.associateBy { it.id }
                 val (v2Ids, v1Ids) = s.selectedGenres.partition { id ->
                     val kind = genresById[id]?.kind
-                    kind == "theme" || kind == "demographic" || id >= 100L
+                    kind == "theme" || kind == "demographic" || id >= 100L || (kind == null && id in SHIKIMORI_V2_FALLBACK_IDS)
                 }
                 val genreV1Param = v1Ids.takeIf { it.isNotEmpty() }?.joinToString(",")
                 val genreV2Param = v2Ids.takeIf { it.isNotEmpty() }?.joinToString(",")
-                if (s.searchQuery.isBlank()) {
+                if (requestedQuery.isBlank()) {
                     repo.catalog(
                         page = s.page,
                         order = s.order,
@@ -91,7 +139,7 @@ class CatalogViewModel @Inject constructor(
                     )
                 } else {
                     repo.search(
-                        query = s.searchQuery,
+                        query = requestedQuery,
                         page = s.page,
                         order = s.order,
                         status = s.status,
@@ -107,7 +155,8 @@ class CatalogViewModel @Inject constructor(
                         items = (it.items + list).distinctBy { a -> a.id },
                         page = it.page + 1,
                         isLoading = false,
-                        endReached = list.isEmpty() || (it.searchQuery.isNotBlank() && list.size < 30),
+                        searchedQuery = requestedQuery,
+                        endReached = list.isEmpty() || (requestedQuery.isNotBlank() && list.size < 30),
                     )
                 }
                 loadPulseRatings(list.map { it.id })
@@ -157,7 +206,7 @@ class CatalogViewModel @Inject constructor(
         searchJob = viewModelScope.launch {
             delay(400) // debounce
             generation++
-            _state.update { it.copy(items = emptyList(), page = 1, endReached = false, isLoading = false) }
+            _state.update { it.copy(items = emptyList(), page = 1, endReached = false, isLoading = false, error = null) }
             loadNextPage()
         }
     }
@@ -179,6 +228,7 @@ class CatalogViewModel @Inject constructor(
         status: String? = _state.value.status,
         kind: String? = _state.value.kind,
     ) {
+        searchJob?.cancel()
         generation++
         _state.update {
             it.copy(
@@ -189,16 +239,19 @@ class CatalogViewModel @Inject constructor(
                 page = 1,
                 endReached = false,
                 isLoading = false,
+                error = null,
             )
         }
         loadNextPage()
     }
 
     fun selectSingleGenre(id: Long) {
+        searchJob?.cancel()
         generation++
         _state.update {
             it.copy(
                 searchQuery = "",
+                searchedQuery = "",
                 status = null,
                 kind = null,
                 selectedGenres = setOf(id),
@@ -206,24 +259,27 @@ class CatalogViewModel @Inject constructor(
                 page = 1,
                 endReached = false,
                 isLoading = false,
+                error = null,
             )
         }
         loadNextPage()
     }
 
     fun toggleGenre(id: Long) {
+        searchJob?.cancel()
         generation++
         _state.update {
             val sel = if (id in it.selectedGenres) it.selectedGenres - id else it.selectedGenres + id
-            it.copy(selectedGenres = sel, items = emptyList(), page = 1, endReached = false, isLoading = false)
+            it.copy(selectedGenres = sel, items = emptyList(), page = 1, endReached = false, isLoading = false, error = null)
         }
         loadNextPage()
     }
 
     fun clearGenres() {
         if (_state.value.selectedGenres.isEmpty()) return
+        searchJob?.cancel()
         generation++
-        _state.update { it.copy(selectedGenres = emptySet(), items = emptyList(), page = 1, endReached = false, isLoading = false) }
+        _state.update { it.copy(selectedGenres = emptySet(), items = emptyList(), page = 1, endReached = false, isLoading = false, error = null) }
         loadNextPage()
     }
 
@@ -236,6 +292,7 @@ class CatalogViewModel @Inject constructor(
                 status = null,
                 kind = null,
                 searchQuery = "",
+                searchedQuery = "",
                 selectedGenres = emptySet(),
                 items = emptyList(),
                 page = 1,
@@ -249,6 +306,9 @@ class CatalogViewModel @Inject constructor(
 
     fun setGenresSheet(open: Boolean) {
         _state.update { it.copy(genresSheetOpen = open) }
+        if (open && _state.value.allGenres.isEmpty() && !_state.value.genresLoading) {
+            loadGenres()
+        }
     }
 
     fun retry() {
@@ -257,6 +317,7 @@ class CatalogViewModel @Inject constructor(
     }
 
     fun refresh() {
+        searchJob?.cancel()
         generation++
         _state.update { it.copy(items = emptyList(), page = 1, endReached = false, isLoading = false, error = null) }
         loadNextPage()

@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 class AniPulseWidgetProvider : AppWidgetProvider() {
 
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+        if (appWidgetIds.isEmpty()) return
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
@@ -49,17 +50,17 @@ class AniPulseWidgetProvider : AppWidgetProvider() {
                         context,
                         widgetId,
                         intent,
-                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                     )
 
                     if (latest != null) {
                         views.setTextViewText(R.id.widget_title, latest.title.ifBlank { "Аниме #${latest.animeId}" })
                         views.setTextViewText(R.id.widget_episode, "Серия ${latest.episode} • Продолжить просмотр")
-                        views.setTextViewText(R.id.widget_btn_play, "▶ Смотреть серию ${latest.episode}")
+                        views.setTextViewText(R.id.widget_btn_play, "Смотреть серию ${latest.episode}")
                     } else {
                         views.setTextViewText(R.id.widget_title, "AniPulse")
-                        views.setTextViewText(R.id.widget_episode, "Откройте каталог для выбора аниме")
-                        views.setTextViewText(R.id.widget_btn_play, "▶ Открыть каталог")
+                        views.setTextViewText(R.id.widget_episode, "Откройте приложение для выбора аниме")
+                        views.setTextViewText(R.id.widget_btn_play, "Открыть AniPulse")
                     }
 
                     views.setOnClickPendingIntent(R.id.widget_root, pendingIntent)
@@ -67,8 +68,27 @@ class AniPulseWidgetProvider : AppWidgetProvider() {
 
                     appWidgetManager.updateAppWidget(widgetId, views)
                 }
-            } catch (e: Exception) {
-                // Widget fallback
+            } catch (_: Exception) {
+                for (widgetId in appWidgetIds) {
+                    runCatching {
+                        val views = RemoteViews(context.packageName, R.layout.widget_continue_watching)
+                        val intent = Intent(context, MainActivity::class.java).apply {
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        }
+                        val pendingIntent = PendingIntent.getActivity(
+                            context,
+                            widgetId,
+                            intent,
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                        )
+                        views.setTextViewText(R.id.widget_title, "AniPulse")
+                        views.setTextViewText(R.id.widget_episode, "Откройте приложение для просмотра")
+                        views.setTextViewText(R.id.widget_btn_play, "Открыть AniPulse")
+                        views.setOnClickPendingIntent(R.id.widget_root, pendingIntent)
+                        views.setOnClickPendingIntent(R.id.widget_btn_play, pendingIntent)
+                        appWidgetManager.updateAppWidget(widgetId, views)
+                    }
+                }
             } finally {
                 pendingResult.finish()
             }
@@ -77,11 +97,12 @@ class AniPulseWidgetProvider : AppWidgetProvider() {
 
     companion object {
         fun updateAllWidgets(context: Context) {
+            val ids = AppWidgetManager.getInstance(context).getAppWidgetIds(
+                ComponentName(context, AniPulseWidgetProvider::class.java),
+            )
+            if (ids.isEmpty()) return
             val intent = Intent(context, AniPulseWidgetProvider::class.java).apply {
                 action = AppWidgetManager.ACTION_APPWIDGET_UPDATE
-                val ids = AppWidgetManager.getInstance(context).getAppWidgetIds(
-                    ComponentName(context, AniPulseWidgetProvider::class.java)
-                )
                 putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids)
             }
             context.sendBroadcast(intent)

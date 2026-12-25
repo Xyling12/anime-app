@@ -187,9 +187,10 @@ class DownloadManager @Inject constructor(
             (current - valid.toSet()).forEach { File(downloadsDir, it.fileName).delete() }
             saveList(valid)
         }
-        // Удаляем только осиротевшие *.part файлы, никогда не трогая открытые прямо сейчас.
-        downloadsDir.listFiles { f -> f.isFile && f.name.endsWith(".part") && f.name !in activePartFiles }
-            ?.forEach { it.delete() }
+        // Удаляем только осиротевшие *.part и *.seg.tmp файлы, никогда не трогая открытые прямо сейчас.
+        downloadsDir.listFiles { f ->
+            f.isFile && (f.name.endsWith(".part") || f.name.endsWith(".seg.tmp")) && f.name !in activePartFiles
+        }?.forEach { it.delete() }
     }
 
     /** Поставить серию в очередь WorkManager на скачивание. Повторное нажатие игнорируется. */
@@ -358,7 +359,9 @@ class DownloadManager @Inject constructor(
         onProgressPercent(0)
         val baseName = "${animeId}_ep${episode}_${System.currentTimeMillis()}"
         val partFile = File(downloadsDir, "$baseName.part")
+        val segmentTmpFile = File(downloadsDir, "$baseName.seg.tmp")
         activePartFiles.add(partFile.name)
+        activePartFiles.add(segmentTmpFile.name)
         var lastPercent = 0
         val onProgress: suspend (Int) -> Unit = { percent ->
             val clamped = percent.coerceIn(0, 100)
@@ -369,7 +372,9 @@ class DownloadManager @Inject constructor(
         }
 
         return try {
-            val extension = FileOutputStream(partFile).use { out -> writeEpisode(streamUrl, out, onProgress) }
+            val extension = FileOutputStream(partFile).use { out ->
+                writeEpisode(streamUrl, out, segmentTmpFile, onProgress)
+            }
             coroutineContext.ensureActive()
             val target = File(downloadsDir, "$baseName.$extension")
             if (!partFile.renameTo(target)) throw IOException("Не удалось сохранить файл")
@@ -407,6 +412,8 @@ class DownloadManager @Inject constructor(
                 errorMessage = msg,
             )
         } finally {
+            segmentTmpFile.delete()
+            activePartFiles.remove(segmentTmpFile.name)
             activePartFiles.remove(partFile.name)
         }
     }
@@ -417,9 +424,15 @@ class DownloadManager @Inject constructor(
 
     /**
      * Пишет серию в [out] и возвращает расширение файла. Прямая ссылка на файл
-     * копируется как есть; плейлист HLS — скачиваются и склеиваются его кусочки.
+     * копируется как есть; плейлист HLS — сегменты скачиваются потоково в [segmentTmpFile]
+     * (буфер 64 КБ, без удвоения кучи ByteArrayOutputStream) и дописываются в склейку.
      */
-    private suspend fun writeEpisode(url: String, out: OutputStream, onProgress: suspend (Int) -> Unit): String {
+    private suspend fun writeEpisode(
+        url: String,
+        out: OutputStream,
+        segmentTmpFile: File,
+        onProgress: suspend (Int) -> Unit,
+    ): String {
         val (playlist, finalPlaylistUrl) = executeWithSafeRedirects(url).use { response ->
             if (!response.isSuccessful) throw HttpStatusException(response.code)
             val body = response.body ?: throw IOException("Пустой ответ сервера")
@@ -452,11 +465,30 @@ class DownloadManager @Inject constructor(
         if (availableBytes() < LOW_SPACE_BYTES) {
             throw IOException("Не хватает места на устройстве")
         }
+        val ioBuffer = ByteArray(SEGMENT_IO_BUFFER_BYTES)
         parts.forEachIndexed { i, partUrl ->
             if (i > 0 && i % 50 == 0 && availableBytes() < LOW_SPACE_BYTES) {
                 throw IOException("Не хватает места на устройстве")
             }
-            out.write(fetch(partUrl, MAX_SEGMENT_BYTES, "Фрагмент видео слишком большой"))
+            downloadSegmentToFile(
+                url = partUrl,
+                tmpFile = segmentTmpFile,
+                maxBytes = MAX_SEGMENT_BYTES,
+                overflowMessage = "Фрагмент видео слишком большой",
+                buffer = ioBuffer,
+            )
+            try {
+                segmentTmpFile.inputStream().use { segIn ->
+                    while (true) {
+                        coroutineContext.ensureActive()
+                        val read = segIn.read(ioBuffer)
+                        if (read == -1) break
+                        out.write(ioBuffer, 0, read)
+                    }
+                }
+            } finally {
+                segmentTmpFile.delete()
+            }
             onProgress((i + 1) * 100 / parts.size)
         }
         // С #EXT-X-MAP кусочки — фрагменты MP4, без него — MPEG-TS.
@@ -576,20 +608,66 @@ class DownloadManager @Inject constructor(
         }
     }
 
-    private suspend fun fetch(
-        url: String,
-        maxBytes: Int = MAX_SEGMENT_BYTES,
-        overflowMessage: String = "Фрагмент видео слишком большой",
-    ): ByteArray = fetchWithFinalUrl(url, maxBytes, overflowMessage).first
-
     /**
-     * Кусочек целиком в память (1–2 МБ), и только потом в файл: при обрыве на
-     * середине повтор не допишет в склейку половину кусочка дважды.
+     * Скачивает HLS-сегмент потоково во временный файл [tmpFile] через буфер 64 КБ:
+     * при обрыве на середине временный файл удаляется перед повтором, не повреждая склейку
+     * и не создавая 2× пиков в куче (защита от OOM на 32-bit устройствах).
      */
+    private suspend fun downloadSegmentToFile(
+        url: String,
+        tmpFile: File,
+        maxBytes: Int,
+        overflowMessage: String,
+        buffer: ByteArray,
+    ) {
+        val safeUrl = HlsPlaylist.requireHttpsUrl(url)
+        var lastError: IOException? = null
+        repeat(FETCH_ATTEMPTS) { attempt ->
+            coroutineContext.ensureActive()
+            tmpFile.delete()
+            try {
+                executeWithSafeRedirects(safeUrl).use { response ->
+                    if (!response.isSuccessful) throw HttpStatusException(response.code)
+                    val body = response.body ?: throw IOException("Пустой ответ сервера")
+                    val contentLength = body.contentLength()
+                    if (contentLength > maxBytes) {
+                        throw HlsPlaylist.UnsupportedPlaylistException(overflowMessage)
+                    }
+                    FileOutputStream(tmpFile).use { segOut ->
+                        body.byteStream().use { input ->
+                            var total = 0L
+                            while (true) {
+                                coroutineContext.ensureActive()
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                total += read
+                                if (total > maxBytes) {
+                                    throw HlsPlaylist.UnsupportedPlaylistException(overflowMessage)
+                                }
+                                segOut.write(buffer, 0, read)
+                            }
+                        }
+                    }
+                    return
+                }
+            } catch (e: IOException) {
+                tmpFile.delete()
+                if (e is BlockedHostException) throw e
+                if (e is HttpStatusException && e.code in 400..499 && e.code != 429) throw e
+                lastError = e
+            } catch (e: Exception) {
+                tmpFile.delete()
+                throw e
+            }
+            if (attempt < FETCH_ATTEMPTS - 1) delay(RETRY_DELAY_MS * (attempt + 1))
+        }
+        throw lastError ?: IOException("Не удалось скачать")
+    }
+
     private suspend fun fetchWithFinalUrl(
         url: String,
-        maxBytes: Int = MAX_SEGMENT_BYTES,
-        overflowMessage: String = "Фрагмент видео слишком большой",
+        maxBytes: Int = MAX_PLAYLIST_BYTES,
+        overflowMessage: String = "Плейлист слишком большой",
     ): Pair<ByteArray, String> {
         val safeUrl = HlsPlaylist.requireHttpsUrl(url)
         var lastError: IOException? = null
@@ -658,8 +736,9 @@ class DownloadManager @Inject constructor(
         return synchronized(listLock) {
             val current = loadFromPrefs()
             current.forEach { File(downloadsDir, it.fileName).delete() }
-            downloadsDir.listFiles { f -> f.isFile && f.name.endsWith(".part") && f.name !in activePartFiles }
-                ?.forEach { it.delete() }
+            downloadsDir.listFiles { f ->
+                f.isFile && (f.name.endsWith(".part") || f.name.endsWith(".seg.tmp")) && f.name !in activePartFiles
+            }?.forEach { it.delete() }
             if (current.isNotEmpty()) saveList(emptyList())
             current.size
         }
@@ -679,6 +758,7 @@ class DownloadManager @Inject constructor(
         const val MAX_PLAYLIST_BYTES = 2 * 1024 * 1024
         const val MAX_SEGMENTS = 2_000
         const val MAX_SEGMENT_BYTES = 25 * 1024 * 1024
+        const val SEGMENT_IO_BUFFER_BYTES = 64 * 1024
         const val MAX_DIRECT_FILE_BYTES = 2L * 1024 * 1024 * 1024
         const val SPACE_CHECK_INTERVAL_BYTES = 16L * 1024 * 1024
 

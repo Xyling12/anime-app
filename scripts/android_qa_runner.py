@@ -525,6 +525,13 @@ def run_touch_profile(
             dev.tap(*card_node.center)
         time.sleep(3.0)
         title_nodes = dev.dump_ui_nodes(tmp_xml)
+        for _ in range(8):
+            if find_node(title_nodes, "Смотреть", "Продолжить"):
+                break
+            if not find_node(title_nodes, "Ищем озвучки", "Загрузка"):
+                break
+            time.sleep(1.5)
+            title_nodes = dev.dump_ui_nodes(tmp_xml)
         shot_title = sc_dir / "07_title.png"
         dev.screencap(shot_title)
         if not dev.is_app_alive():

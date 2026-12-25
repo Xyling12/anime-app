@@ -65,6 +65,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.anipulse.app.BuildConfig
 import com.anipulse.app.data.DonateConfigResponse
 import com.anipulse.app.data.SupporterInfoDto
+import com.anipulse.app.ui.theme.AniPulseTokens
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -203,7 +204,7 @@ fun DonateSupportDialog(
                                     )
                                 }
                                 saveMessage?.let { msg ->
-                                    Text(msg, style = MaterialTheme.typography.labelSmall, color = Color(0xFF10B981))
+                                    Text(msg, style = MaterialTheme.typography.labelSmall, color = AniPulseTokens.Success)
                                 }
                             }
                         } else {
@@ -445,7 +446,7 @@ fun DonateSupportDialog(
                                 )
                             }
                             saveMessage?.let { msg ->
-                                Text(msg, style = MaterialTheme.typography.labelSmall, color = Color(0xFF10B981))
+                                Text(msg, style = MaterialTheme.typography.labelSmall, color = AniPulseTokens.Success)
                             }
                         }
                     }

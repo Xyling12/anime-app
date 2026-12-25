@@ -34,6 +34,10 @@ data class TitleState(
     val selectedDub: Dub? = null,
     val isLoading: Boolean = true,
     val loadingDubs: Boolean = true,
+    val dubsError: String? = null,
+    val missingVideoReportBusy: Boolean = false,
+    val missingVideoReportSent: Boolean = false,
+    val missingVideoReportError: String? = null,
     val error: String? = null,
     val progress: Map<Int, EpisodeProgress> = emptyMap(),
     val isFavorite: Boolean = false,
@@ -349,7 +353,14 @@ class TitleViewModel @Inject constructor(
     }
 
     fun load() {
-        _state.update { it.copy(isLoading = true, loadingDubs = true, error = null) }
+        _state.update {
+            it.copy(
+                isLoading = true,
+                loadingDubs = true,
+                dubsError = null,
+                error = null,
+            )
+        }
         viewModelScope.launch {
             val detailsDeferred = async { runCatching { repo.details(animeId) } }
             val relatedDeferred = async { runCatching { repo.related(animeId) }.getOrDefault(emptyList()) }
@@ -365,16 +376,75 @@ class TitleViewModel @Inject constructor(
                 _state.update { it.copy(related = related) }
             }
 
-            val dubs = runCatching { repo.dubs(details) }.getOrDefault(emptyList())
-            // Сначала — озвучка/субтитры, которыми пользователь уже смотрел этот тайтл;
-            // иначе — в соответствии с предпочтением в настройках («озвучка» или «субтитры»).
-            val lastDubId = runCatching {
-                progressDao.forAnime(animeId).maxByOrNull { it.updatedAt }?.dubId
-            }.getOrNull()
-            val ordered = orderDubsForUser(dubs, lastDubId, settings.preferredDubType)
-            _state.update {
-                it.copy(dubs = ordered, selectedDub = ordered.firstOrNull(), loadingDubs = false)
-            }
+            fetchDubsFor(details)
+        }
+    }
+
+    fun retryDubs() {
+        val details = _state.value.details
+        if (details == null) {
+            load()
+            return
+        }
+        viewModelScope.launch { fetchDubsFor(details) }
+    }
+
+    private suspend fun fetchDubsFor(details: ShikiAnimeDetails) {
+        _state.update { it.copy(loadingDubs = true, dubsError = null) }
+        val lookup = runCatching { repo.dubsWithStatus(details) }.getOrElse {
+            com.anipulse.app.data.video.DubsLookupResult(
+                dubs = emptyList(),
+                error = "Не удалось связаться с видео-источниками. Проверьте интернет и повторите.",
+            )
+        }
+        // Сначала — озвучка/субтитры, которыми пользователь уже смотрел этот тайтл;
+        // иначе — в соответствии с предпочтением в настройках («озвучка» или «субтитры»).
+        val lastDubId = runCatching {
+            progressDao.forAnime(animeId).maxByOrNull { it.updatedAt }?.dubId
+        }.getOrNull()
+        val ordered = orderDubsForUser(lookup.dubs, lastDubId, settings.preferredDubType)
+        _state.update {
+            it.copy(
+                dubs = ordered,
+                selectedDub = ordered.firstOrNull(),
+                dubsError = lookup.error,
+                loadingDubs = false,
+            )
+        }
+    }
+
+    fun reportMissingVideo() {
+        val st = _state.value
+        if (st.missingVideoReportBusy || st.missingVideoReportSent) return
+        val details = st.details ?: return
+        val title = details.russian?.ifBlank { null } ?: details.name
+        _state.update { it.copy(missingVideoReportBusy = true, missingVideoReportError = null) }
+        viewModelScope.launch {
+            val body = com.anipulse.app.data.BugReportRequest(
+                text = "Нет видео для тайтла #$animeId «$title» (статус: ${details.status ?: "?"}, серий: ${details.episodesAired}/${details.episodes})",
+                contact = settings.authEmail?.takeIf { it.isNotBlank() && !it.endsWith("@social.anipulse", ignoreCase = true) },
+                device = android.os.Build.MODEL,
+                osVersion = "Android ${android.os.Build.VERSION.RELEASE}",
+                appVersion = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+            )
+            runCatching { gateway.sendBugReport(bearer(), body) }
+                .onSuccess {
+                    _state.update {
+                        it.copy(
+                            missingVideoReportBusy = false,
+                            missingVideoReportSent = true,
+                            missingVideoReportError = null,
+                        )
+                    }
+                }
+                .onFailure {
+                    _state.update {
+                        it.copy(
+                            missingVideoReportBusy = false,
+                            missingVideoReportError = "Не удалось отправить сообщение — проверьте интернет",
+                        )
+                    }
+                }
         }
     }
 
@@ -384,8 +454,12 @@ class TitleViewModel @Inject constructor(
         val d = _state.value
         val fromDub = d.selectedDub?.episodesCount ?: 0
         if (fromDub > 0) return fromDub
-        val det = d.details
-        return maxOf(det?.episodesAired ?: 0, det?.episodes ?: 0)
+        val det = d.details ?: return 0
+        return if (det.status == "ongoing" && det.episodesAired > 0) {
+            det.episodesAired
+        } else {
+            maxOf(det.episodesAired, det.episodes)
+        }
     }
 
     /**

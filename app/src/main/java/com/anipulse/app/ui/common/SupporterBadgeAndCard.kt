@@ -241,11 +241,12 @@ fun DonateSupportCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            val buttonFocusBorder = tvFocusOnColoredBorder()
             Button(
                 onClick = { openDialog = true },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .tvFocusHighlight(RoundedCornerShape(10.dp), borderColor = Color.White),
+                    .tvFocusHighlight(RoundedCornerShape(10.dp), borderColor = buttonFocusBorder),
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,

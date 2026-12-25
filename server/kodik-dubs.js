@@ -280,8 +280,143 @@ function applyKodikEpisodeOffsetToDubs(dubs, offset, targetEpisodes = 0) {
   return out;
 }
 
+const PREQUEL_KODIK_HIT_TTL_MS = 30 * 60 * 1000;
+const PREQUEL_KODIK_EMPTY_TTL_MS = 60 * 1000;
+const PREQUEL_KODIK_MAX_HOPS = 8;
+const MERGED_PREQUEL_KINDS = new Set(['tv', 'ona', 'ova', 'tv_special']);
+
+/**
+ * TTL кэша фолбэка приквелов Kodik: непустой результат кэшируем на 30 мин,
+ * пустой `[]` — только на 60 сек, чтобы временный сбой Shikimori не «замораживал»
+ * донхуа и многосезонные тайтлы на полчаса.
+ */
+function prequelKodikCacheTtlMs(body, hitTtlMs = PREQUEL_KODIK_HIT_TTL_MS, emptyTtlMs = PREQUEL_KODIK_EMPTY_TTL_MS) {
+  try {
+    const parsed = JSON.parse(Buffer.isBuffer(body) ? body.toString('utf8') : String(body || ''));
+    return Array.isArray(parsed) && parsed.length > 0 ? hitTtlMs : emptyTtlMs;
+  } catch {
+    return emptyTtlMs;
+  }
+}
+
+/**
+ * TTL кэша `/alapi/kodik-find`: найденный плеер кэшируем на `hitTtlMs` (5 мин),
+ * пустой `{ found: false }` — на `emptyTtlMs` (60 сек), чтобы внешний кэш не
+ * перекрывал короткий негативный TTL фолбэка приквелов.
+ */
+function kodikFindCacheTtlMs(body, hitTtlMs = 5 * 60 * 1000, emptyTtlMs = PREQUEL_KODIK_EMPTY_TTL_MS) {
+  try {
+    const parsed = JSON.parse(Buffer.isBuffer(body) ? body.toString('utf8') : String(body || ''));
+    return parsed && parsed.found ? hitTtlMs : emptyTtlMs;
+  } catch {
+    return emptyTtlMs;
+  }
+}
+
+/**
+ * Фолбэк для многосезонных онгоингов/донхуа (например, «Пожиратель звёзд 3–4»),
+ * у которых Kodik хранит последующие сезоны внутри одного сериала по shikimori_id приквела.
+ * Проходит до `maxHops` (по умолчанию 8) звеньев Prequel с защитой от циклов и подхватывает
+ * озвучки только если число серий в Kodik строго превышает суммарный сдвиг предыдущих сезонов.
+ */
+function createPrequelKodikResolver({
+  runCached,
+  shikiTurn,
+  fetchAnimeMeta,
+  fetchRelated,
+  fetchDirectDubs,
+  blockedIds = new Set(),
+  hitTtlMs = PREQUEL_KODIK_HIT_TTL_MS,
+  emptyTtlMs = PREQUEL_KODIK_EMPTY_TTL_MS,
+  maxHops = PREQUEL_KODIK_MAX_HOPS,
+}) {
+  return async function resolveMergedPrequelKodikDubs(targetId) {
+    const startId = Number(targetId);
+    if (!Number.isSafeInteger(startId) || startId <= 0 || blockedIds.has(startId)) return [];
+    try {
+      const { body } = await runCached(
+        `prequel-dubs:${startId}`,
+        (buf) => prequelKodikCacheTtlMs(buf, hitTtlMs, emptyTtlMs),
+        async () => {
+          let targetEpisodes = 0;
+          try {
+            if (await shikiTurn()) {
+              const meta = await fetchAnimeMeta(startId);
+              if (meta && typeof meta === 'object') {
+                const kind = String(meta.kind || '').toLowerCase();
+                if (kind && !MERGED_PREQUEL_KINDS.has(kind)) {
+                  return Buffer.from('[]');
+                }
+                const eps = Number(meta.episodes);
+                if (Number.isInteger(eps) && eps > 0) targetEpisodes = eps;
+              }
+            }
+          } catch {}
+
+          const visited = new Set([startId]);
+          let curId = startId;
+          let offset = 0;
+
+          for (let hop = 0; hop < maxHops; hop++) {
+            if (!(await shikiTurn())) break;
+            let related;
+            try {
+              related = await fetchRelated(curId);
+            } catch {
+              break;
+            }
+            if (!Array.isArray(related)) break;
+            const prequelEntry = related.find((r) => {
+              if (!r || String(r.relation || '').toLowerCase() !== 'prequel' || !r.anime) return false;
+              const pid = Math.trunc(Number(r.anime.id));
+              if (!Number.isSafeInteger(pid) || pid <= 0 || visited.has(pid) || blockedIds.has(pid)) return false;
+              const pKind = String(r.anime.kind || '').toLowerCase();
+              return !pKind || MERGED_PREQUEL_KINDS.has(pKind);
+            });
+            if (!prequelEntry || !prequelEntry.anime) break;
+
+            const prev = prequelEntry.anime;
+            const prevId = Math.trunc(Number(prev.id));
+            const prevEpsRaw = Math.trunc(Number(prev.episodes));
+            const prevEps = prevEpsRaw > 0 ? prevEpsRaw : Math.trunc(Number(prev.episodes_aired));
+            if (!Number.isInteger(prevEps) || prevEps <= 0) break;
+
+            visited.add(prevId);
+            offset += prevEps;
+
+            let prevDubs = [];
+            try {
+              prevDubs = await fetchDirectDubs(prevId);
+            } catch {
+              prevDubs = [];
+            }
+
+            const mapped = applyKodikEpisodeOffsetToDubs(prevDubs, offset, targetEpisodes);
+            if (mapped.length > 0) {
+              return Buffer.from(JSON.stringify(mapped));
+            }
+            // Если приквел есть в Kodik, но серий <= offset, значит сезоны не склеены — дальше не идём.
+            if (prevDubs.length > 0) break;
+            curId = prevId;
+          }
+
+          return Buffer.from('[]');
+        },
+      );
+      const parsed = JSON.parse(body.toString('utf8'));
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  };
+}
+
 module.exports = {
   MAX_KODIK_EPISODE_OFFSET,
+  PREQUEL_KODIK_HIT_TTL_MS,
+  PREQUEL_KODIK_EMPTY_TTL_MS,
+  PREQUEL_KODIK_MAX_HOPS,
+  MERGED_PREQUEL_KINDS,
   decodeHtmlEntities,
   kodikSelectedEpisode,
   kodikMaxEpisode,
@@ -291,4 +426,7 @@ module.exports = {
   appendKodikEpisodeOffset,
   extractKodikEpisodeOffset,
   applyKodikEpisodeOffsetToDubs,
+  prequelKodikCacheTtlMs,
+  kodikFindCacheTtlMs,
+  createPrequelKodikResolver,
 };

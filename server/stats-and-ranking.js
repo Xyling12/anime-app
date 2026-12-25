@@ -119,11 +119,12 @@ function episodeRanking(progress, nowMs = Date.now()) {
   const rawAt = Math.max(0, Number(progress?.updatedAt) || 0);
   const at = rawAt > 0 ? Math.min(nowMs, rawAt) : 0;
   const watchMs = episodeWatchMs(progress);
-  return {
+  const out = {
     completedAt: isCredibleWatchedEpisode(progress) ? at : null,
     watchMs,
-    watchSamples: watchMs && at > 0 ? [[mskDayStartMs(at), watchMs]] : [],
   };
+  if (watchMs && at > 0) out.watchSamples = [[mskDayStartMs(at), watchMs]];
+  return out;
 }
 
 function recentWatchSamples(ranking, nowMs) {
@@ -149,11 +150,12 @@ function mergeEpisodeRanking(previous, progress, nowMs) {
       }
     }
   }
-  return {
+  const out = {
     completedAt: ranking.completedAt ?? (isCredibleWatchedEpisode(progress) ? at : null),
     watchMs,
-    watchSamples: samples,
   };
+  if (samples.length > 0) out.watchSamples = samples;
+  return out;
 }
 
 function pruneObjectByTimestamp(obj, maxKeys, getTs) {
@@ -233,11 +235,16 @@ function compactSyncUserEntry(entry, nowMs = Date.now()) {
         samplesBefore += prev.length;
         const compacted = compactWatchSamples(prev, nowMs);
         samplesAfter += compacted.length;
-        const same = prev.length === compacted.length
-          && prev.every((pair, idx) => Array.isArray(pair) && pair[0] === compacted[idx][0] && pair[1] === compacted[idx][1]);
-        if (!same) {
-          item.ranking.watchSamples = compacted;
+        if (compacted.length === 0) {
+          delete item.ranking.watchSamples;
           changed = true;
+        } else {
+          const same = prev.length === compacted.length
+            && prev.every((pair, idx) => Array.isArray(pair) && pair[0] === compacted[idx][0] && pair[1] === compacted[idx][1]);
+          if (!same) {
+            item.ranking.watchSamples = compacted;
+            changed = true;
+          }
         }
       }
     }

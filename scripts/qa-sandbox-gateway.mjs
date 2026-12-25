@@ -4,14 +4,16 @@
  *
  * Архитектура двух контуров:
  *  - Все мутирующие и пользовательские маршруты (/alapi/auth/*, /alapi/sync, /alapi/profile*,
- *    /alapi/profiles, /alapi/moments, /alapi/lists*, /alapi/rooms*, /alapi/comments*, /alapi/rating*,
- *    /alapi/donate/*, /alapi/supporters*, /alapi/bugreport*, /alapi/leaderboard*, /alapi/stats/*,
- *    /alapi/vote*, /alapi/app-version, /alapi/analytics*, /alapi/u/*) идут в реальный локальный
- *    `server/gateway.js` со свежей временной ANIPULSE_DATA_DIR в os.tmpdir() — 0 мусора на проде.
- *  - Read-only каталожные/медиа GET-запросы (/alapi/shikimori/*, /alapi/anilibria*, /alapi/kodik*,
- *    /alapi/poster/*, /alapi/malcdn/*, /alapi/anilistcdn/*, /alapi/aniskip/*) кэшируются в RAM
- *    с живого read-only апстрима (https://anipulsetv.ru), чтобы тесты работали быстро на реальных
- *    данных и не упирались в лимиты Shikimori и отсутствие локального kodik-token.
+ *    /alapi/profiles, /alapi/avatar*, /alapi/banner*, /alapi/moments, /alapi/lists*,
+ *    /alapi/rooms*, /alapi/comments*, /alapi/rating*, /alapi/donate/*, /alapi/bugreport*,
+ *    /alapi/leaderboard*, /alapi/stats/*, /alapi/votes*, /alapi/app-version, /alapi/analytics*,
+ *    /alapi/announcements, /alapi/user*, /alapi/notifications*, /alapi/blocks*, /alapi/reports*)
+ *    идут в реальный локальный `server/gateway.js` со свежей временной ANIPULSE_DATA_DIR в os.tmpdir() — 0 мусора на проде.
+ *  - Read-only каталожные/медиа GET-запросы (/alapi/shikimori/*, /alapi/anilibria/*,
+ *    /alapi/anilibria-updates, /alapi/anilibria-find, /alapi/kodik-dubs, /alapi/kodik-find,
+ *    /alapi/kodik, /alapi/poster/*, /alapi/malcdn/*, /alapi/anilistcdn/*, /alapi/aniskip/*)
+ *    кэшируются в RAM с живого read-only апстрима (https://anipulsetv.ru), чтобы тесты работали
+ *    быстро на реальных данных и не упирались в лимиты Shikimori и отсутствие локального kodik-token.
  *  - При передаче --front-port и --web-upstream дополнительно поднимает единый локальный
  *    reverse-proxy (как Caddy на проде): /alapi/* -> песочница, остальное -> next start.
  *
@@ -64,13 +66,11 @@ const READONLY_UPSTREAM_PREFIXES = [
   '/alapi/anilibria/',
   '/alapi/anilibria-updates',
   '/alapi/anilibria-find',
-  '/alapi/anilibria-stream',
   '/alapi/kodik-dubs',
   '/alapi/kodik-find',
   '/alapi/kodik?',
   '/alapi/kodik/',
   '/alapi/poster/',
-  '/alapi/avatar-img',
   '/alapi/malcdn/',
   '/alapi/anilistcdn/',
   '/alapi/aniskip',
@@ -116,7 +116,6 @@ async function fetchReadOnlyCached(urlPath, catalogUpstream, cacheMap) {
   const job = runUpstreamSlot(async () => {
     const isMedia =
       urlPath.startsWith('/alapi/poster/') ||
-      urlPath.startsWith('/alapi/avatar-img') ||
       urlPath.includes('/uploads/poster/') ||
       urlPath.includes('/system/');
     const targetUrl = catalogUpstream + urlPath;
@@ -669,13 +668,31 @@ async function main() {
       return;
     }
 
+    if (!cfg.offline && (req.method === 'GET' || req.method === 'HEAD') && urlPath.startsWith('/alapi/avatar-img')) {
+      fetchReadOnlyCached(urlPath, gatewayBase, new Map())
+        .then(async (localEntry) => {
+          const entry = localEntry.status === 404
+            ? await fetchReadOnlyCached(urlPath, cfg.catalogUpstream, ramCache)
+            : localEntry;
+          if (!res.headersSent) {
+            res.writeHead(entry.status, {
+              ...entry.headers,
+              'content-length': String(entry.body.length),
+              'x-qa-cache': localEntry.status === 404 ? (entry.cacheHit ? 'PROD-HIT' : 'PROD-MISS') : 'LOCAL',
+            });
+          }
+          res.end(req.method === 'HEAD' ? undefined : entry.body);
+        })
+        .catch((err) => {
+          if (!res.headersSent) {
+            res.writeHead(502, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: err.message }));
+          }
+        });
+      return;
+    }
+
     if (!cfg.offline && isReadOnlyCatalogRoute(urlPath, req.method || 'GET')) {
-      // Для аватаров локальных юзеров песочницы сначала отдаём через локальный gateway.js
-      if (urlPath.startsWith('/alapi/avatar-img') && /nick=(QaRegular|QaPlus|QaUser)/i.test(urlPath)) {
-        req.headers['x-forwarded-for'] = currentClientIp;
-        proxyHttp(req, res, gatewayBase, { timeoutMs: 20000 });
-        return;
-      }
       fetchReadOnlyCached(urlPath, cfg.catalogUpstream, ramCache)
         .then((entry) => {
           if (!res.headersSent) {

@@ -40,6 +40,7 @@ import com.anipulse.app.data.AdminAnalytics
 import com.anipulse.app.data.AnnouncementDto
 import com.anipulse.app.ui.common.PillChip
 import com.anipulse.app.ui.common.tvFocusHighlight
+import com.anipulse.app.ui.theme.AniPulseTokens
 
 @Composable
 internal fun AdminAnalyticsCard(
@@ -230,7 +231,7 @@ internal fun AdminSupporterCard(
                     Text("Отозвать", color = Color(0xFFEF4444))
                 }
             }
-            message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Color(0xFF10B981)) }
+            message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = AniPulseTokens.Success) }
             error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Color(0xFFEF4444)) }
         }
     }
@@ -367,7 +368,7 @@ internal fun AdminAnnouncementCard(
                         ) { Text("Снять") }
                     }
                 }
-                message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Color(0xFF10B981)) }
+                message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = AniPulseTokens.Success) }
                 error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Color(0xFFEF4444)) }
             }
         }

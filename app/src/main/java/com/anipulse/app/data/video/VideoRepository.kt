@@ -77,16 +77,28 @@ class VideoRepository @Inject constructor(
         SkipTimes(opening = mergedOp, ending = mergedEd, recap = mergedRecap)
     }
 
-    suspend fun dubs(malId: Long, names: List<String>): List<Dub> = coroutineScope {
-        val alDeferred = async { runSuspendCatching { anilibria.findDubs(malId, names) }.getOrDefault(emptyList()) }
-        val kodikDeferred = async { runSuspendCatching { kodik.findDubs(malId, names) }.getOrDefault(emptyList()) }
-        val merged = mergeRepositoryDubs(alDeferred.await(), kodikDeferred.await())
+    suspend fun dubsWithStatus(malId: Long, names: List<String>): DubsLookupResult = coroutineScope {
+        val alDeferred = async { runSuspendCatching { anilibria.findDubs(malId, names) } }
+        val kodikDeferred = async { runSuspendCatching { kodik.findDubs(malId, names) } }
+        val alRes = alDeferred.await()
+        val kodikRes = kodikDeferred.await()
+        val merged = mergeRepositoryDubs(
+            alRes.getOrDefault(emptyList()),
+            kodikRes.getOrDefault(emptyList()),
+        )
         if (merged.fallbacks.isNotEmpty()) {
             if (kodikFallbacks.size > 200) kodikFallbacks.clear()
             kodikFallbacks.putAll(merged.fallbacks)
         }
-        merged.dubs
+        val err = if (merged.dubs.isEmpty() && alRes.isFailure && kodikRes.isFailure) {
+            "Не удалось связаться с видео-источниками. Проверьте интернет и повторите."
+        } else {
+            null
+        }
+        DubsLookupResult(dubs = merged.dubs, error = err)
     }
+
+    suspend fun dubs(malId: Long, names: List<String>): List<Dub> = dubsWithStatus(malId, names).dubs
 
     suspend fun stream(dub: Dub, episode: Int): EpisodeStream? {
         val source = sources.firstOrNull { it.type == dub.source } ?: return null
@@ -120,6 +132,11 @@ class VideoRepository @Inject constructor(
         return null
     }
 }
+
+data class DubsLookupResult(
+    val dubs: List<Dub>,
+    val error: String? = null,
+)
 
 internal data class MergedDubsResult(
     val dubs: List<Dub>,

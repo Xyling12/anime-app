@@ -102,5 +102,5 @@ interface SupporterPlusGatewayApi {
     @POST("auth/tg-test")
     suspend fun sendTgTestPush(
         @Header("Authorization") bearer: String,
-    ): MomentDeleteResponse
+    ): OkErrorResponse
 }

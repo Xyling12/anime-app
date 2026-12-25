@@ -1,6 +1,7 @@
 package com.anipulse.app.data.video
 
 import android.content.Context
+import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -21,7 +22,7 @@ import javax.inject.Singleton
  * Единый LRU-кэш видеопотоков Media3 (256 МБ) для мгновенной перемотки и экономии трафика.
  * Экземпляр [SimpleCache] обязан быть единственным на каталог `video_cache` в рамках процесса.
  */
-@UnstableApi
+@OptIn(UnstableApi::class)
 @Singleton
 class VideoCache @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -33,7 +34,7 @@ class VideoCache @Inject constructor(
     @Volatile
     private var simpleCache: SimpleCache? = null
 
-    val cache: SimpleCache
+    private val cache: SimpleCache
         get() = synchronized(cacheLock) {
             simpleCache ?: SimpleCache(
                 cacheDir,

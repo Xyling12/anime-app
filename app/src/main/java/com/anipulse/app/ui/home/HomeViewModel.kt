@@ -7,10 +7,12 @@ import com.anipulse.app.data.AchievementDto
 import com.anipulse.app.data.AnimeRepository
 import com.anipulse.app.data.AnilibriaUpdate
 import com.anipulse.app.data.LeaderboardEntry
+import com.anipulse.app.data.NetworkMonitor
 import com.anipulse.app.data.PlayerUiPrefs
 import com.anipulse.app.data.PublicSupporterDto
 import com.anipulse.app.data.SettingsStore
 import com.anipulse.app.data.SupporterInfoDto
+import com.anipulse.app.data.SyncRepository
 import com.anipulse.app.data.db.ContinueHidden
 import com.anipulse.app.data.db.ContinueHiddenDao
 import com.anipulse.app.data.db.EpisodeProgress
@@ -20,19 +22,26 @@ import com.anipulse.app.data.db.ProgressDao
 import com.anipulse.app.data.shikimori.ShikiAnime
 import com.anipulse.app.data.shikimori.ShikiCalendarEntry
 import com.anipulse.app.ui.common.AchievementToastBus
+import com.anipulse.app.ui.common.formatShikimoriScore
+import dagger.Lazy
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.async
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -55,6 +64,7 @@ data class HomeState(
     val achievement: AchievementDto? = null,
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
+    val error: String? = null,
 )
 
 data class HomeAiring(val entry: ShikiCalendarEntry, val time: ZonedDateTime)
@@ -62,37 +72,46 @@ data class HomeAiring(val entry: ShikiCalendarEntry, val time: ZonedDateTime)
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val progressDao: ProgressDao,
-    private val continueHiddenDao: ContinueHiddenDao,
-    private val favoriteDao: FavoriteDao,
+    private val progressDao: Lazy<ProgressDao>,
+    private val continueHiddenDao: Lazy<ContinueHiddenDao>,
+    private val favoriteDao: Lazy<FavoriteDao>,
     private val repo: AnimeRepository,
     private val gateway: com.anipulse.app.data.GatewayApi,
-    private val syncRepository: com.anipulse.app.data.SyncRepository,
+    private val syncRepository: Lazy<SyncRepository>,
     private val settings: SettingsStore,
+    private val networkMonitor: NetworkMonitor,
 ) : ViewModel() {
 
-    val favoriteIds: StateFlow<Set<Long>> = favoriteDao.all()
-        .map { list -> list.map { it.animeId }.toSet() }
+    /**
+     * Ленивое открытие SQLCipher/Room на Dispatchers.IO:
+     * освобождает главный поток на холодном старте до первого кадра Compose.
+     */
+    val favoriteIds: StateFlow<Set<Long>> = flow {
+        val dao = withContext(Dispatchers.IO) { favoriteDao.get() }
+        emitAll(dao.all().map { list -> list.map { it.animeId }.toSet() })
+    }.flowOn(Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
     fun toggleFavorite(anime: ShikiAnime, onResult: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
             val exists = anime.id in favoriteIds.value
-            if (exists) {
-                favoriteDao.delete(anime.id)
-                runCatching { syncRepository.deleteFavorite(anime.id) }
-                onResult(false)
-            } else {
-                val fav = Favorite(
-                    animeId = anime.id,
-                    title = anime.russian?.ifBlank { null } ?: anime.name,
-                    score = anime.score,
-                    status = "planned",
-                )
-                favoriteDao.upsert(fav)
-                runCatching { syncRepository.pushFavorite(fav) }
-                onResult(true)
+            withContext(Dispatchers.IO) {
+                val dao = favoriteDao.get()
+                if (exists) {
+                    dao.delete(anime.id)
+                    runCatching { syncRepository.get().deleteFavorite(anime.id) }
+                } else {
+                    val fav = Favorite(
+                        animeId = anime.id,
+                        title = anime.russian?.ifBlank { null } ?: anime.name,
+                        score = formatShikimoriScore(anime.score) ?: anime.score,
+                        status = "planned",
+                    )
+                    dao.upsert(fav)
+                    runCatching { syncRepository.get().pushFavorite(fav) }
+                }
             }
+            onResult(!exists)
         }
     }
 
@@ -103,43 +122,52 @@ class HomeViewModel @Inject constructor(
      * последнего прогресса. Открыл серию заново — тайтл вернулся в ленту сам, без настроек.
      * Сравнение идёт по исходному `updatedAt`, до подстановки следующей серии ниже.
      */
-    val continueWatching: StateFlow<List<EpisodeProgress>> =
-        combine(progressDao.continueWatching(), continueHiddenDao.all()) { list, hidden ->
-            val hiddenAt = hidden.associate { it.animeId to it.hiddenAt }
-            list.distinctBy { it.animeId }.mapNotNull { item ->
-                if (item.updatedAt <= (hiddenAt[item.animeId] ?: Long.MIN_VALUE)) return@mapNotNull null
-                when {
-                    !item.watched && item.positionMs > 1000 -> item
-                    item.watched && (item.totalEpisodes == 0 || item.episode < item.totalEpisodes) ->
-                        item.copy(episode = item.episode + 1, positionMs = 0, watched = false)
-                    else -> null
+    val continueWatching: StateFlow<List<EpisodeProgress>> = flow {
+        val (pDao, hDao) = withContext(Dispatchers.IO) {
+            progressDao.get() to continueHiddenDao.get()
+        }
+        emitAll(
+            combine(pDao.continueWatching(), hDao.all()) { list, hidden ->
+                val hiddenAt = hidden.associate { it.animeId to it.hiddenAt }
+                list.distinctBy { it.animeId }.mapNotNull { item ->
+                    if (item.updatedAt <= (hiddenAt[item.animeId] ?: Long.MIN_VALUE)) return@mapNotNull null
+                    when {
+                        !item.watched && item.positionMs > 1000 -> item
+                        item.watched && (item.totalEpisodes == 0 || item.episode < item.totalEpisodes) ->
+                            item.copy(episode = item.episode + 1, positionMs = 0, watched = false)
+                        else -> null
+                    }
                 }
-            }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+            },
+        )
+    }.flowOn(Dispatchers.IO)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     /** «Скрыть из подбора» на карточке ленты. */
     fun hideFromContinue(animeId: Long) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             val ts = System.currentTimeMillis()
-            continueHiddenDao.hide(ContinueHidden(animeId, ts))
-            runCatching { syncRepository.pushHiddenContinue(animeId, ts) }
+            continueHiddenDao.get().hide(ContinueHidden(animeId, ts))
+            runCatching { syncRepository.get().pushHiddenContinue(animeId, ts) }
         }
     }
 
     /** Отмена скрытия — кнопка «Вернуть» в снекбаре. Поднимает updatedAt прогресса выше hiddenAt, чтобы синк не спрятал тайтл обратно. */
     fun unhideFromContinue(animeId: Long) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
+            val hDao = continueHiddenDao.get()
+            val pDao = progressDao.get()
             val prevHidden = runCatching {
-                continueHiddenDao.allOnce().firstOrNull { it.animeId == animeId }?.hiddenAt
+                hDao.allOnce().firstOrNull { it.animeId == animeId }?.hiddenAt
             }.getOrNull() ?: 0L
-            continueHiddenDao.unhide(animeId)
+            hDao.unhide(animeId)
             val latest = runCatching {
-                progressDao.forAnime(animeId).maxByOrNull { it.updatedAt }
+                pDao.forAnime(animeId).maxByOrNull { it.updatedAt }
             }.getOrNull()
             if (latest != null) {
                 val bumped = latest.copy(updatedAt = maxOf(System.currentTimeMillis(), prevHidden + 1L))
-                progressDao.upsert(bumped)
-                runCatching { syncRepository.pushProgress(bumped) }
+                pDao.upsert(bumped)
+                runCatching { syncRepository.get().pushProgress(bumped) }
             }
         }
     }
@@ -155,6 +183,14 @@ class HomeViewModel @Inject constructor(
 
     init {
         refresh(initial = true)
+        viewModelScope.launch {
+            networkMonitor.onlineEvents.collect {
+                val cur = _state.value
+                if (!cur.isLoading && !cur.isRefreshing && (cur.error != null || (cur.ongoing.isEmpty() && cur.popular.isEmpty() && cur.topRated.isEmpty()))) {
+                    refresh(initial = cur.ongoing.isEmpty())
+                }
+            }
+        }
     }
 
     fun refresh() = refresh(initial = false)
@@ -164,10 +200,10 @@ class HomeViewModel @Inject constructor(
     private fun refresh(initial: Boolean) {
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
-            _state.update { it.copy(isLoading = initial, isRefreshing = !initial) }
+            _state.update { it.copy(isLoading = initial, isRefreshing = !initial, error = null) }
             // Облачный синк не должен блокировать загрузку витрины и расписания
-            // (особенно при переключении на зеркало под VPN): Room-потоки обновятся реактивно.
-            launch { runCatching { syncRepository.syncAll() } }
+            // (особенно при переключении на зеркало): Room-потоки обновятся реактивно.
+            launch(Dispatchers.IO) { runCatching { syncRepository.get().syncAll() } }
             val ongoing = async { runCatching { repo.catalog(page = 1, order = "popularity", status = "ongoing") }.getOrDefault(emptyList()) }
             val popular = async { runCatching { repo.catalog(page = 1, order = "popularity") }.getOrDefault(emptyList()) }
             val ranked = async { runCatching { repo.catalog(page = 1, order = "ranked") }.getOrDefault(emptyList()) }
@@ -183,16 +219,24 @@ class HomeViewModel @Inject constructor(
             }.distinctBy { it.id }
             val popularItems = popular.await().distinctBy { it.id }
             val rankedItems = ranked.await().distinctBy { it.id }
+            val allEmpty = ong.isEmpty() && popularItems.isEmpty() && rankedItems.isEmpty()
             _state.update {
                 it.copy(
-                    featured = ong.firstOrNull { anime -> anime.episodesAired > 0 } ?: ong.firstOrNull(),
-                    ongoing = ong,
-                    popular = popularItems,
-                    topRated = rankedItems,
+                    featured = ong.firstOrNull { anime -> anime.episodesAired > 0 } ?: ong.firstOrNull() ?: it.featured,
+                    ongoing = ong.ifEmpty { it.ongoing },
+                    popular = popularItems.ifEmpty { it.popular },
+                    topRated = rankedItems.ifEmpty { it.topRated },
                     isLoading = false,
+                    error = if (allEmpty && it.ongoing.isEmpty() && it.popular.isEmpty() && it.topRated.isEmpty()) {
+                        "Не удалось загрузить главную. Проверьте подключение к интернету."
+                    } else {
+                        null
+                    },
                 )
             }
-            loadPulseRatings((ong + popularItems + rankedItems).map { it.id })
+            if (!allEmpty) {
+                loadPulseRatings((ong + popularItems + rankedItems).map { it.id })
+            }
             loadRecommendations()
             summaries.join()
             scheduleJob.join()
@@ -279,9 +323,13 @@ class HomeViewModel @Inject constructor(
     }
 
     private suspend fun loadRecommendations() {
-        val seeds = runCatching { progressDao.recentAnimeIds(3) }.getOrDefault(emptyList())
+        val (seeds, seen) = withContext(Dispatchers.IO) {
+            val dao = progressDao.get()
+            val s = runCatching { dao.recentAnimeIds(3) }.getOrDefault(emptyList())
+            val all = if (s.isEmpty()) emptySet() else runCatching { dao.allAnimeIds() }.getOrDefault(emptyList()).toSet()
+            s to all
+        }
         if (seeds.isEmpty()) return
-        val seen = runCatching { progressDao.allAnimeIds() }.getOrDefault(emptyList()).toSet()
         val candidates = mutableMapOf<Long, Pair<ShikiAnime, Int>>() // id -> (тайтл, сколько сидов на него указало)
         val allSimilar = kotlinx.coroutines.coroutineScope {
             seeds.map { seed ->

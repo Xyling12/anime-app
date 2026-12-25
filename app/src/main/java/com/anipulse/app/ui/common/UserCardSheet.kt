@@ -34,6 +34,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,6 +42,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.anipulse.app.data.GatewayApi
 import com.anipulse.app.data.UserCard
@@ -67,7 +69,7 @@ fun UserCardSheet(
     var error by remember { mutableStateOf<String?>(null) }
     var friendState by remember { mutableStateOf<String?>(null) }
     var blocked by remember { mutableStateOf(false) }
-    var reportOpen by remember { mutableStateOf(false) }
+    var reportOpen by rememberSaveable { mutableStateOf(false) }
     var actionMessage by remember { mutableStateOf<String?>(null) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
@@ -124,7 +126,7 @@ fun UserCardSheet(
                                     .align(Alignment.BottomEnd)
                                     .size(18.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0xFF2ECC71)),
+                                    .background(AniPulseTokens.Success),
                             )
                         }
                     }
@@ -198,7 +200,7 @@ fun UserCardSheet(
                             "был(а) " + SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date(it))
                         } ?: "",
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (c.online) Color(0xFF2ECC71) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (c.online) AniPulseTokens.Success else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (c.bio.isNotBlank()) {
                         Spacer(Modifier.height(8.dp))
@@ -224,12 +226,12 @@ fun UserCardSheet(
                     }
                     Row(
                         Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        StatCell("$watchedEp", pluralRu(watchedEp, "серия", "серии", "серий"))
-                        StatCell(watchValue, "просмотра")
-                        StatCell("$startedCnt", pluralRu(startedCnt, "тайтл", "тайтла", "тайтлов"))
-                        StatCell("${c.commentsCount}", pluralRu(c.commentsCount, "коммент", "коммента", "комментов"))
+                        StatCell("$watchedEp", pluralRu(watchedEp, "серия", "серии", "серий"), Modifier.weight(1f))
+                        StatCell(watchValue, "просмотра", Modifier.weight(1f))
+                        StatCell("$startedCnt", pluralRu(startedCnt, "тайтл", "тайтла", "тайтлов"), Modifier.weight(1f))
+                        StatCell("${c.commentsCount}", pluralRu(c.commentsCount, "коммент", "коммента", "комментов"), Modifier.weight(1f))
                     }
                     c.favoriteGenre?.let {
                         Spacer(Modifier.height(10.dp))
@@ -307,32 +309,54 @@ fun UserCardSheet(
             onDismissRequest = { reportOpen = false },
             title = { Text("Причина жалобы") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     reasons.forEach { reason ->
                         Text(
                             reason,
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                scope.launch {
-                                    runCatching {
-                                        gateway.report("Bearer $token", ReportRequest("profile", nick, nick, reason = reason))
-                                    }.onSuccess { actionMessage = "Жалоба отправлена" }
-                                    reportOpen = false
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tvFocusHighlight(RoundedCornerShape(8.dp), scaleFocused = 1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    scope.launch {
+                                        runCatching {
+                                            gateway.report("Bearer $token", ReportRequest("profile", nick, nick, reason = reason))
+                                        }.onSuccess { actionMessage = "Жалоба отправлена" }
+                                        reportOpen = false
+                                    }
                                 }
-                            }.padding(vertical = 12.dp),
+                                .padding(horizontal = 8.dp, vertical = 12.dp),
                         )
                     }
                 }
             },
             confirmButton = {},
-            dismissButton = { androidx.compose.material3.TextButton(onClick = { reportOpen = false }) { Text("Отмена") } },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { reportOpen = false },
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                ) { Text("Отмена") }
+            },
         )
     }
 }
 
 @Composable
-private fun StatCell(value: String, label: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun StatCell(value: String, label: String, modifier: Modifier = Modifier) {
+    Column(modifier.padding(horizontal = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            value,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

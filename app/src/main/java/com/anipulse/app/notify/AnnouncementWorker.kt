@@ -71,7 +71,7 @@ class AnnouncementWorker(
             .build()
 
         runCatching {
-            val url = "${Api.activeOrigin()}/alapi/announcements"
+            val url = "${Api.GATEWAY}announcements"
             val parsed = url.toHttpUrlOrNull() ?: return@runCatching
             if (!Api.isTrustedGatewayUrl(parsed)) return@runCatching
             val reqBuilder = Request.Builder().url(parsed).get()

@@ -11,6 +11,23 @@ import org.junit.Test
 class PlayerBufferPolicyTest {
 
     @Test
+    fun constrained32BitAnd2GbDevicesUseTightestBufferCap() {
+        val abi32 = PlayerBufferPolicy.compute(memoryClassMb = 256, isLowRamDevice = false, is32Bit = true)
+        assertEquals(10_000, abi32.minBufferMs)
+        assertEquals(24_000, abi32.maxBufferMs)
+        assertEquals(14 * 1024 * 1024, abi32.targetBufferBytes)
+        assertFalse(abi32.prioritizeTimeOverSizeThresholds)
+
+        val twoGb = PlayerBufferPolicy.compute(
+            memoryClassMb = 256,
+            isLowRamDevice = false,
+            is32Bit = false,
+            totalRamBytes = 2L * 1024 * 1024 * 1024,
+        )
+        assertEquals(abi32, twoGb)
+    }
+
+    @Test
     fun lowRamAnd32BitTvUseStrictBufferCap() {
         val tvBox = PlayerBufferPolicy.compute(memoryClassMb = 160, isLowRamDevice = false)
         assertEquals(15_000, tvBox.minBufferMs)

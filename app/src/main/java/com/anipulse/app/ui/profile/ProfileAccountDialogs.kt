@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -64,7 +65,9 @@ import androidx.compose.ui.window.Dialog
 import com.anipulse.app.ui.common.AVATAR_PRESETS
 import com.anipulse.app.ui.common.Avatar
 import com.anipulse.app.ui.common.SecureDialogWindow
+import com.anipulse.app.ui.common.rememberIsTv
 import com.anipulse.app.ui.common.tvFocusHighlight
+import com.anipulse.app.ui.theme.AniPulseTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -83,6 +86,7 @@ internal fun AccountManagementDialog(
 ) {
     val isSocialAccount = state.email.orEmpty().endsWith("@social.anipulse", ignoreCase = true)
     val canUnlink = !isSocialAccount || state.linked.size > 1
+    val isTv = rememberIsTv()
 
     Dialog(onDismissRequest = onDismiss) {
         SecureDialogWindow(flagSecure = true)
@@ -117,29 +121,55 @@ internal fun AccountManagementDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(6.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("yandex" to "Яндекс", "vk" to "VK").forEach { (provider, label) ->
-                        val isLinked = provider in state.linked
-                        OutlinedButton(
-                            onClick = {
-                                if (!isLinked) {
-                                    onLinkProvider(provider)
-                                } else {
-                                    onRequestUnlinkProvider(provider)
-                                }
-                            },
-                            enabled = !isLinked || canUnlink,
-                            modifier = Modifier.weight(1f).height(42.dp).tvFocusHighlight(RoundedCornerShape(10.dp)),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            shape = RoundedCornerShape(10.dp),
-                        ) {
-                            Text(
-                                if (isLinked) "Отвязать $label" else "Привязать $label",
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                if (!isTv) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("yandex" to "Яндекс", "vk" to "VK").forEach { (provider, label) ->
+                            val isLinked = provider in state.linked
+                            OutlinedButton(
+                                onClick = {
+                                    if (!isLinked) {
+                                        onLinkProvider(provider)
+                                    } else {
+                                        onRequestUnlinkProvider(provider)
+                                    }
+                                },
+                                enabled = !isLinked || canUnlink,
+                                modifier = Modifier.weight(1f).heightIn(min = 42.dp).tvFocusHighlight(RoundedCornerShape(10.dp)),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text(
+                                    if (isLinked) "Отвязать $label" else "Привязать $label",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
+                    }
+                } else {
+                    val linkedProviders = listOf("yandex" to "Яндекс", "vk" to "VK").filter { it.first in state.linked }
+                    if (linkedProviders.isNotEmpty()) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            linkedProviders.forEach { (provider, label) ->
+                                OutlinedButton(
+                                    onClick = { onRequestUnlinkProvider(provider) },
+                                    enabled = canUnlink,
+                                    modifier = Modifier.weight(1f).heightIn(min = 42.dp).tvFocusHighlight(RoundedCornerShape(10.dp)),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                ) {
+                                    Text("Отвязать $label", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            "Привязка Яндекс и VK доступна в мобильном приложении или на anipulsetv.ru.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
                 if (!canUnlink && state.linked.isNotEmpty()) {
@@ -155,7 +185,7 @@ internal fun AccountManagementDialog(
                     Spacer(Modifier.height(10.dp))
                     OutlinedButton(
                         onClick = onOpenBindEmail,
-                        modifier = Modifier.fillMaxWidth().height(44.dp).tvFocusHighlight(RoundedCornerShape(10.dp)),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).tvFocusHighlight(RoundedCornerShape(10.dp)),
                         shape = RoundedCornerShape(10.dp),
                     ) {
                         Text("Добавить почту и пароль", maxLines = 1)
@@ -164,14 +194,14 @@ internal fun AccountManagementDialog(
                 Spacer(Modifier.height(18.dp))
                 OutlinedButton(
                     onClick = onLogout,
-                    modifier = Modifier.fillMaxWidth().height(48.dp).tvFocusHighlight(RoundedCornerShape(12.dp)),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).tvFocusHighlight(RoundedCornerShape(12.dp)),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     shape = RoundedCornerShape(12.dp),
                 ) { Text("Выйти из аккаунта") }
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(
                     onClick = onLogoutAll,
-                    modifier = Modifier.fillMaxWidth().height(46.dp).tvFocusHighlight(RoundedCornerShape(12.dp)),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).tvFocusHighlight(RoundedCornerShape(12.dp)),
                     shape = RoundedCornerShape(12.dp),
                 ) { Text("Выйти на всех устройствах") }
                 TextButton(
@@ -286,7 +316,7 @@ internal fun BindEmailDialog(
                     Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
                 state.bindEmailSuccess?.let { msg ->
-                    Text(msg, style = MaterialTheme.typography.bodySmall, color = Color(0xFF10B981))
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = AniPulseTokens.Success)
                 }
             }
         },
@@ -354,7 +384,10 @@ internal fun DeleteAccountDialog(
         title = { Text("Удалить аккаунт?") },
         text = {
             SecureDialogWindow(flagSecure = true)
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text("Будут удалены профиль, аватар, комментарии, оценки и синхронизированные списки. Это действие нельзя отменить.")
                 if (requiresPassword) {
                     OutlinedTextField(
@@ -412,7 +445,10 @@ internal fun UnlinkProviderDialog(
         title = { Text("Отвязать $label?") },
         text = {
             SecureDialogWindow(flagSecure = true)
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text("Вход через $label для этого аккаунта будет отключён.")
                 if (requiresPassword) {
                     OutlinedTextField(
@@ -484,14 +520,18 @@ internal fun BugReportDialog(
                         label = { Text("Что пошло не так?") },
                         minLines = 3,
                         maxLines = 6,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvFocusHighlight(RoundedCornerShape(10.dp), scaleFocused = 1f),
                     )
                     OutlinedTextField(
                         value = contact,
                         onValueChange = { contact = it },
                         label = { Text("Почта для ответа (необязательно)") },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvFocusHighlight(RoundedCornerShape(10.dp), scaleFocused = 1f),
                     )
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                     if (busy) {
@@ -533,11 +573,15 @@ internal fun AvatarPickerDialog(
     onPickCustom: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val isTv = rememberIsTv()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Выберите аватар") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 AVATAR_PRESETS.indices.chunked(4).forEach { row ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         row.forEach { id ->
@@ -550,7 +594,7 @@ internal fun AvatarPickerDialog(
                         }
                     }
                 }
-                if (isSignedIn) TextButton(
+                if (isSignedIn && !isTv) TextButton(
                     onClick = onPickCustom,
                     modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
                 ) { Text("Выбрать своё изображение") }

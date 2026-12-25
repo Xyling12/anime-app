@@ -70,7 +70,19 @@ data class ChatMessage(
 )
 
 @Serializable
+data class OkErrorResponse(
+    val ok: Boolean = false,
+    val error: String? = null,
+)
+
+@Serializable
 data class AvatarRequest(val avatar: Int)
+
+@Serializable
+data class AvatarPresetResponse(
+    val avatar: Int = 0,
+    val error: String? = null,
+)
 
 /** Загрузка своей аватарки или обложки: image = base64 JPEG/PNG/WebP. */
 @Serializable

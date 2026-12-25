@@ -77,6 +77,10 @@ import coil.compose.AsyncImage
 import com.anipulse.app.data.shikimori.ShikiAnime
 import com.anipulse.app.data.shikimori.posterFor
 import com.anipulse.app.data.shikimori.posterPreviewOf
+import com.anipulse.app.ui.common.WidthClass
+import com.anipulse.app.ui.common.rememberAdaptiveLayout
+import com.anipulse.app.ui.common.rememberPosterPreferFull
+import com.anipulse.app.ui.common.rememberPosterRequest
 import kotlinx.coroutines.flow.collectLatest
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -84,14 +88,18 @@ import kotlinx.coroutines.flow.collectLatest
 fun CatalogScreen(
     onTitleClick: (Long) -> Unit,
     initialGenreId: Long? = null,
+    onConsumeInitialGenreId: () -> Unit = {},
     viewModel: CatalogViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
+    val adaptive = rememberAdaptiveLayout()
+    val preferFull = rememberPosterPreferFull(adaptive.widthClass != WidthClass.COMPACT)
     var showSearchSuggestions by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
     LaunchedEffect(initialGenreId) {
         if (initialGenreId != null && initialGenreId > 0L) {
             viewModel.selectSingleGenre(initialGenreId)
+            onConsumeInitialGenreId()
         }
     }
     LaunchedEffect(state.searchQuery) {
@@ -182,8 +190,13 @@ fun CatalogScreen(
             }
         }
 
-        // Подсказки при поиске: первые совпадения, тап — открыть тайтл
-        if (showSearchSuggestions && state.searchQuery.isNotBlank() && state.items.isNotEmpty()) {
+        // Подсказки при поиске: показываем только после того, как загрузились результаты именно для текущего запроса
+        if (
+            showSearchSuggestions &&
+            state.searchQuery.isNotBlank() &&
+            state.searchedQuery == state.searchQuery &&
+            state.items.isNotEmpty()
+        ) {
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -206,11 +219,25 @@ fun CatalogScreen(
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        var thumbUrl by remember(anime.id, anime.image) {
+                            mutableStateOf(posterPreviewOf(anime.id, anime.image))
+                        }
+                        val thumbReq = rememberPosterRequest(
+                            url = thumbUrl,
+                            animeId = anime.id,
+                            preferFull = false,
+                            widthPx = 120,
+                            heightPx = 170,
+                        )
                         AsyncImage(
-                            model = posterPreviewOf(anime.id, anime.image),
+                            model = thumbReq,
                             contentDescription = null,
                             modifier = Modifier.size(width = 34.dp, height = 48.dp).clip(RoundedCornerShape(6.dp)),
                             contentScale = ContentScale.Crop,
+                            onError = {
+                                val fallback = com.anipulse.app.data.Api.GATEWAY + "poster/${anime.id}"
+                                if (thumbUrl != fallback) thumbUrl = fallback
+                            },
                         )
                         Text(
                             text = anime.russian?.ifBlank { null } ?: anime.name,
@@ -354,7 +381,7 @@ fun CatalogScreen(
                 sheetState = genresSheetState,
             ) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                    Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
@@ -369,28 +396,50 @@ fun CatalogScreen(
                             modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
                         ) { Text("Сбросить") }
                     }
-                }
-                if (state.allGenres.isEmpty()) {
-                    Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
-                    }
-                } else {
-                    FlowRow(
-                        Modifier
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 20.dp)
-                            .padding(bottom = 24.dp)
-                            .weight(1f, fill = false),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    IconButton(
+                        onClick = { viewModel.setGenresSheet(false) },
+                        modifier = Modifier.tvFocusHighlight(CircleShape),
                     ) {
-                        state.allGenres.forEach { g ->
-                            PillChip(
-                                selected = g.id in state.selectedGenres,
-                                onClick = { viewModel.toggleGenre(g.id) },
-                                label = g.russian?.ifBlank { null } ?: g.name,
-                            )
+                        Icon(Icons.Filled.Close, contentDescription = "Закрыть")
+                    }
+                }
+                when {
+                    state.allGenres.isEmpty() && state.genresError != null -> {
+                        Column(
+                            Modifier.fillMaxWidth().padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(state.genresError ?: "Не удалось загрузить жанры", color = MaterialTheme.colorScheme.error)
+                            TextButton(
+                                onClick = viewModel::retryGenres,
+                                modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                            ) { Text("Повторить") }
+                        }
+                    }
+                    state.allGenres.isEmpty() -> {
+                        Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                    }
+                    else -> {
+                        FlowRow(
+                            Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 20.dp)
+                                .padding(bottom = 24.dp)
+                                .weight(1f, fill = false),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            state.allGenres.forEach { g ->
+                                PillChip(
+                                    selected = g.id in state.selectedGenres,
+                                    onClick = { viewModel.toggleGenre(g.id) },
+                                    label = g.russian?.ifBlank { null } ?: g.name,
+                                )
+                            }
                         }
                     }
                 }
@@ -459,14 +508,34 @@ fun CatalogScreen(
                         PosterCard(
                             anime = anime,
                             pulseRating = state.pulseRatings[anime.id],
+                            preferFull = preferFull,
                             onClick = {
                                 if (state.searchQuery.isNotBlank()) viewModel.commitRecentSearch()
                                 onTitleClick(anime.id)
                             },
                         )
                     }
+                    if (state.error != null && uniqueItems.isNotEmpty()) {
+                        item(key = "catalog_footer_error", span = { GridItemSpan(maxLineSpan) }) {
+                            Column(
+                                Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    state.error ?: "Не удалось загрузить следующую страницу",
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                TextButton(
+                                    onClick = viewModel::retry,
+                                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                                ) { Text("Повторить") }
+                            }
+                        }
+                    }
                     if (state.isLoading) {
-                        item(span = { GridItemSpan(maxLineSpan) }) {
+                        item(key = "catalog_footer_loading", span = { GridItemSpan(maxLineSpan) }) {
                             Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator()
                             }
@@ -479,7 +548,12 @@ fun CatalogScreen(
 }
 
 @Composable
-fun PosterCard(anime: ShikiAnime, onClick: () -> Unit, pulseRating: Double? = null) {
+fun PosterCard(
+    anime: ShikiAnime,
+    onClick: () -> Unit,
+    pulseRating: Double? = null,
+    preferFull: Boolean = false,
+) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -514,19 +588,17 @@ fun PosterCard(anime: ShikiAnime, onClick: () -> Unit, pulseRating: Double? = nu
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            
-            val preferFull = com.anipulse.app.ui.common.rememberAdaptiveLayout().widthClass != com.anipulse.app.ui.common.WidthClass.COMPACT
-            val ctx = androidx.compose.ui.platform.LocalContext.current
+
             var posterUrl by remember(anime.id, preferFull) {
                 mutableStateOf(posterFor(anime.id, anime.image, preferFull))
             }
-            val posterRequest = remember(ctx, posterUrl, anime.id, preferFull) {
-                coil.request.ImageRequest.Builder(ctx)
-                    .data(posterUrl)
-                    .memoryCacheKey(if (preferFull) "poster_${anime.id}" else "poster_prev_${anime.id}")
-                    .placeholderMemoryCacheKey("poster_prev_${anime.id}")
-                    .build()
-            }
+            val posterRequest = rememberPosterRequest(
+                url = posterUrl,
+                animeId = anime.id,
+                preferFull = preferFull,
+                widthPx = if (preferFull) 420 else 300,
+                heightPx = if (preferFull) 630 else 450,
+            )
             AsyncImage(
                 model = posterRequest,
                 contentDescription = anime.russian ?: anime.name,

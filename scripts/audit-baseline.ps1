@@ -9,8 +9,8 @@
     2. Предохранитель рефакторинга шлюза: 100% покрытие server/*.js в ReadOnlyPaths
        (anipulse-gateway.security.conf) и в check-deploy-drift.sh.
     3. Детектор техдолга и устаревших артефактов (worktrees, _deprecated_, _probe_,
-       cloudtips-banner, старые скриншоты 1.1.2, дубли Onest .ttf, версии server/package.json,
-       незафиксированные зависимости Python).
+       cloudtips-banner, неиспользуемые корневые ТВ-скриншоты, мёртвый onest.ttf,
+       версии server/package.json, незафиксированные зависимости Python).
     4. Паритет ассетов (avatars, badges), валидация App Links (assetlinks.json) и HTML Яндекс ТВ.
     5. Инвентаризация роутов /alapi/* на шлюзе и сравнение с песочницей QA.
     6. (По флагу -Remote) Read-only проверка DNS SPF/DMARC на anipulsetv.ru и фактических
@@ -149,7 +149,7 @@ foreach ($stale in @(
   @{ Cat = "anipulse-web"; Path = (Join-Path $WebRepo ".claude\worktrees\Player.orig.tsx"); Label = ".claude/worktrees/Player.orig.tsx (архивный клон плеера)" },
   @{ Cat = "anipulse-web"; Path = (Join-Path $WebRepo "public\brand\cloudtips-banner-clean.png"); Label = "public/brand/cloudtips-banner-clean.png (устаревший провайдер CloudTips)" },
   @{ Cat = "anipulse-web"; Path = (Join-Path $WebRepo "public\brand\cloudtips-banner-cyber.png"); Label = "public/brand/cloudtips-banner-cyber.png (устаревший провайдер CloudTips)" },
-  @{ Cat = "anipulse-web"; Path = (Join-Path $WebRepo "public\screenshots\tv\1.1.2"); Label = "public/screenshots/tv/1.1.2/ (дубль старых ТВ-скриншотов 1.1.2 в Docker-образе)" },
+  @{ Cat = "anipulse-web"; Path = (Join-Path $WebRepo "public\screenshots\tv\1.1.2"); Label = "public/screenshots/tv/1.1.2/ (устаревшие ТВ-скриншоты 1.1.2 рядом с public/screenshots/tv/*.webp)" },
   @{ Cat = "anime-app";    Path = (Join-Path $AppRepo "store-assets\DTF-AND-4PDA-DRAFTS.md"); Label = "store-assets/DTF-AND-4PDA-DRAFTS.md (устаревшие черновики DTF)" },
   @{ Cat = "AnimuPuls_TG"; Path = (Join-Path $TgRepo  "parsers\_deprecated_manga.py"); Label = "parsers/_deprecated_manga.py (помечен deprecated)" },
   @{ Cat = "AnimuPuls_TG"; Path = (Join-Path $TgRepo  ".worktrees"); Label = ".worktrees/ (остаточный каталог worktree)" }
@@ -159,15 +159,32 @@ foreach ($stale in @(
   }
 }
 
+$deadRootTvScreens = @(Get-ChildItem -LiteralPath (Join-Path $WebRepo "public\screenshots\tv") -Filter "*.png" -File -ErrorAction SilentlyContinue)
+if ($deadRootTvScreens.Count -gt 0) {
+  Add-HygieneFlag "anipulse-web" "В корне public/screenshots/tv/ лежат $($deadRootTvScreens.Count) неиспользуемых .png дубля рядом с активными public/screenshots/tv/*.webp"
+}
+
 $probeScripts = @(Get-ChildItem -LiteralPath (Join-Path $TgRepo "scripts") -Filter "_*.py" -File -ErrorAction SilentlyContinue)
 if ($probeScripts.Count -gt 0) {
   Add-HygieneFlag "AnimuPuls_TG" "Отладочные scripts/_*.py: $($probeScripts.Count) шт. ($((($probeScripts | Select-Object -First 5 | ForEach-Object Name) -join ', '))...)"
 }
 
-$ttfFonts = @(Get-ChildItem -LiteralPath (Join-Path $WebRepo "public\fonts") -Filter "*.ttf" -File -ErrorAction SilentlyContinue)
-$woffFonts = @(Get-ChildItem -LiteralPath (Join-Path $WebRepo "public\fonts") -Filter "*.woff2" -File -ErrorAction SilentlyContinue)
-if ($ttfFonts.Count -gt 0 -and $woffFonts.Count -gt 0) {
-  Add-HygieneFlag "anipulse-web" "В public/fonts лежат $($ttfFonts.Count) .ttf файла рядом с $($woffFonts.Count) .woff2 (проверить, используются ли .ttf)"
+$srcOgFont = Join-Path $WebRepo "src\assets\fonts\onest-400.ttf"
+$deadOnestTtf = Join-Path $WebRepo "public\fonts\onest.ttf"
+if (Test-Path -LiteralPath $srcOgFont) {
+  $publicTtfFonts = @(Get-ChildItem -LiteralPath (Join-Path $WebRepo "public\fonts") -Filter "*.ttf" -File -ErrorAction SilentlyContinue)
+  if ($publicTtfFonts.Count -gt 0) {
+    Add-HygieneFlag "anipulse-web" "В public/fonts/ лежат лишние .ttf файлы при наличии src/assets/fonts/onest-400.ttf: $(($publicTtfFonts | ForEach-Object Name) -join ', ')"
+  }
+} else {
+  if (Test-Path -LiteralPath $deadOnestTtf) {
+    Add-HygieneFlag "anipulse-web" "public/fonts/onest.ttf (неиспользуемый дубль рядом с onest.woff2; для Satori OG требуются только onest-{400,700,800}.ttf в public/fonts/ или src/assets/fonts/)"
+  }
+  $extraTtfFonts = @(Get-ChildItem -LiteralPath (Join-Path $WebRepo "public\fonts") -Filter "*.ttf" -File -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -notin @("onest.ttf", "onest-400.ttf", "onest-700.ttf", "onest-800.ttf") })
+  if ($extraTtfFonts.Count -gt 0) {
+    Add-HygieneFlag "anipulse-web" "В public/fonts лежат лишние .ttf файлы: $(($extraTtfFonts | ForEach-Object Name) -join ', ')"
+  }
 }
 
 $tiktokVerifs = @(Get-ChildItem -LiteralPath (Join-Path $WebRepo "public") -Filter "tiktok*.txt" -File -ErrorAction SilentlyContinue)
@@ -217,6 +234,7 @@ if ($webAvatars -eq $appAvatars -and $webBadges -eq $appBadges) {
 }
 
 $assetLinksPath = Join-Path $WebRepo "public\.well-known\assetlinks.json"
+$gatewayJsPath  = Join-Path $AppRepo "server\gateway.js"
 if (Test-Path -LiteralPath $assetLinksPath) {
   try {
     $al = Get-Content -LiteralPath $assetLinksPath -Raw | ConvertFrom-Json
@@ -228,6 +246,17 @@ if (Test-Path -LiteralPath $assetLinksPath) {
       Write-Ok "assetlinks.json валиден (package=$pkg, SHA-256 fingerprint задан)"
     } else {
       Write-Fail "assetlinks.json некорректен (package=$pkg)"
+    }
+    if (Test-Path -LiteralPath $gatewayJsPath) {
+      $gwText = [System.IO.File]::ReadAllText($gatewayJsPath)
+      $gwFpMatch = [regex]::Match($gwText, "sha256_cert_fingerprints:\s*\[\s*['""]([0-9A-Fa-f:]+)['""]")
+      $gwFp = if ($gwFpMatch.Success) { $gwFpMatch.Groups[1].Value } else { "" }
+      $report.assetParity.gatewayAssetLinksMatch = ([bool]$gwFp -and ($gwFp.ToUpperInvariant() -eq [string]$fp.ToUpperInvariant()))
+      if ($report.assetParity.gatewayAssetLinksMatch) {
+        Write-Ok "assetlinks.json SHA-256 fingerprint совпадает между server/gateway.js и anipulse-web/public/.well-known/assetlinks.json"
+      } else {
+        Write-Fail "Рассинхрон SHA-256 fingerprint assetlinks.json между server/gateway.js и anipulse-web/public/.well-known/assetlinks.json"
+      }
     }
   } catch {
     Write-Fail "assetlinks.json не парсится как JSON: $($_.Exception.Message)"

@@ -315,4 +315,42 @@ class GatewayFailoverInterceptorTest {
         assertEquals(200, resp.code)
         assertEquals(listOf(Api.PRIMARY_HOST, Api.FALLBACK_HOST), seenHosts)
     }
+
+    @Test
+    fun `does not poison sticky fallback when both primary and fallback fail offline`() {
+        var now = 1_000L
+        var offline = true
+        val fallbackChanges = mutableListOf<Boolean>()
+        val seenHosts = mutableListOf<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(
+                GatewayFailoverInterceptor(
+                    clockMs = { now },
+                    onFallbackChanged = { fallbackChanges += it },
+                ),
+            )
+            .addInterceptor { chain ->
+                val req = chain.request()
+                seenHosts += req.url.host
+                if (offline) throw UnknownHostException("device offline")
+                okResponse(req)
+            }
+            .build()
+
+        try {
+            client.newCall(Request.Builder().url("https://${Api.PRIMARY_HOST}/alapi/genres").build()).execute()
+            fail("Expected UnknownHostException")
+        } catch (_: UnknownHostException) {
+            assertEquals(listOf(Api.PRIMARY_HOST, Api.FALLBACK_HOST), seenHosts)
+            assertEquals(emptyList<Boolean>(), fallbackChanges)
+        }
+
+        // Когда интернет возвращается, следующий запрос снова должен идти на основной домен.
+        offline = false
+        now += 5_000L
+        val resp = client.newCall(Request.Builder().url("https://${Api.PRIMARY_HOST}/alapi/genres").build()).execute()
+        assertEquals(200, resp.code)
+        assertEquals(listOf(Api.PRIMARY_HOST, Api.FALLBACK_HOST, Api.PRIMARY_HOST), seenHosts)
+        assertEquals(listOf(false), fallbackChanges)
+    }
 }

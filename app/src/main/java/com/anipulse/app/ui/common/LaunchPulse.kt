@@ -1,5 +1,7 @@
 package com.anipulse.app.ui.common
 
+import android.app.ActivityManager
+import android.content.Context
 import android.provider.Settings
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -58,6 +60,14 @@ private fun skewPt(x: Float, y: Float, dy: Float = 0f): Offset {
 @Composable
 fun LaunchPulseOverlay(onFinished: () -> Unit = {}) {
     val context = LocalContext.current
+    val isTv = rememberIsTv()
+    val isLowRam = remember(context) {
+        (context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
+    }
+    if (isTv || isLowRam) {
+        LaunchedEffect(Unit) { onFinished() }
+        return
+    }
     val progress = remember { Animatable(0f) }
 
     LaunchedEffect(Unit) {

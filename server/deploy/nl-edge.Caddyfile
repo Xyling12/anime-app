@@ -24,6 +24,12 @@ https://anipulsetv.duckdns.org:8443 {
 		-Server
 		X-Robots-Tag "noindex, nofollow"
 	}
+	handle /robots.txt {
+		header Content-Type "text/plain; charset=utf-8"
+		respond "User-agent: *
+Disallow: /
+" 200
+	}
 	handle /hls/* {
 		header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		reverse_proxy 127.0.0.1:8095 {

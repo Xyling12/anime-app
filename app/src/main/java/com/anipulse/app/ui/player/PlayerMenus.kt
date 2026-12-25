@@ -37,6 +37,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -197,6 +198,7 @@ internal fun PlayerCommentsSheet(
                                 rev = cm.avatarRev,
                                 accountId = cm.userId,
                                 supporterFrame = cm.supporter?.frame,
+                                animateFrame = false,
                             )
                         }
                         Column(Modifier.padding(start = 8.dp).weight(1f)) {
@@ -490,6 +492,7 @@ internal fun PlayerSettingsSheet(
     resizeModeIndex: Int,
     onResizeModeChange: (Int, String) -> Unit,
     anime4kEnabled: Boolean,
+    anime4kSupported: Boolean = true,
     onAnime4kChange: (Boolean) -> Unit,
     effectiveVideoGrade: String,
     onVideoGradeChange: (id: String, label: String, isPreview: Boolean) -> Unit,
@@ -533,7 +536,20 @@ internal fun PlayerSettingsSheet(
                 onClick = { onResizeModeChange(index, label) },
                 modifier = Modifier.playerSettingsFocus(),
             ) {
-                Text(if (resizeModeIndex == index) "✓ $label" else label, color = Color.White)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (resizeModeIndex == index) {
+                        Icon(
+                            Icons.Filled.Check,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Text(label, color = Color.White)
+                }
             }
         }
         val captions = subtitleTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
@@ -560,11 +576,26 @@ internal fun PlayerSettingsSheet(
                     },
                     modifier = Modifier.playerSettingsFocus(),
                 ) {
-                    Text(if (group.isTrackSelected(index)) "✓ $label" else label, color = Color.White)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (group.isTrackSelected(index)) {
+                            Icon(
+                                Icons.Filled.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                        Text(label, color = Color.White)
+                    }
                 }
             }
         }
-        PlayerSettingToggle("Чёткость Anime4K (OpenGL)", anime4kEnabled, onAnime4kChange)
+        if (anime4kSupported) {
+            PlayerSettingToggle("Чёткость Anime4K (OpenGL)", anime4kEnabled, onAnime4kChange)
+        }
         Text("Цветокор видео (Хранитель)", color = Color.White, fontWeight = FontWeight.Medium)
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
@@ -657,11 +688,12 @@ internal fun DubMenu(dubs: List<Dub>, selected: Dub?, onSelect: (Dub) -> Unit) {
     val isTv = rememberIsTv()
     val firstDubFocus = remember { FocusRequester() }
     val listState = rememberLazyListState()
-    val voiceDubs = dubs.filter { it.type != DubType.SUB }
-    val subDubs = dubs.filter { it.type == DubType.SUB }
+    val voiceDubs = remember(dubs) { dubs.filter { it.type != DubType.SUB }.distinctBy { it.id } }
+    val subDubs = remember(dubs) { dubs.filter { it.type == DubType.SUB }.distinctBy { it.id } }
+    val uniqueDubs = remember(dubs) { dubs.distinctBy { it.id } }
     val hasBoth = voiceDubs.isNotEmpty() && subDubs.isNotEmpty()
-    val focusTargetId = selected?.id ?: voiceDubs.firstOrNull()?.id ?: dubs.firstOrNull()?.id
-    val targetIndex = remember(dubs, focusTargetId, hasBoth) {
+    val focusTargetId = selected?.id ?: voiceDubs.firstOrNull()?.id ?: uniqueDubs.firstOrNull()?.id
+    val targetIndex = remember(uniqueDubs, voiceDubs, subDubs, focusTargetId, hasBoth) {
         if (focusTargetId == null) -1
         else if (hasBoth) {
             val vIdx = voiceDubs.indexOfFirst { it.id == focusTargetId }
@@ -671,7 +703,7 @@ internal fun DubMenu(dubs: List<Dub>, selected: Dub?, onSelect: (Dub) -> Unit) {
                 if (sIdx >= 0) 1 + voiceDubs.size + 1 + sIdx else 0
             }
         } else {
-            dubs.indexOfFirst { it.id == focusTargetId }.coerceAtLeast(0)
+            uniqueDubs.indexOfFirst { it.id == focusTargetId }.coerceAtLeast(0)
         }
     }
     LaunchedEffect(isTv, focusTargetId, targetIndex) {
@@ -706,7 +738,7 @@ internal fun DubMenu(dubs: List<Dub>, selected: Dub?, onSelect: (Dub) -> Unit) {
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
-                items(voiceDubs, key = { it.id }) { dub ->
+                items(voiceDubs, key = { "v_${it.id}" }) { dub ->
                     FilterChip(
                         selected = dub.id == selected?.id,
                         onClick = { onSelect(dub) },
@@ -725,7 +757,7 @@ internal fun DubMenu(dubs: List<Dub>, selected: Dub?, onSelect: (Dub) -> Unit) {
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
-                items(subDubs, key = { it.id }) { dub ->
+                items(subDubs, key = { "s_${it.id}" }) { dub ->
                     FilterChip(
                         selected = dub.id == selected?.id,
                         onClick = { onSelect(dub) },
@@ -736,7 +768,7 @@ internal fun DubMenu(dubs: List<Dub>, selected: Dub?, onSelect: (Dub) -> Unit) {
                     )
                 }
             } else {
-                items(dubs, key = { it.id }) { dub ->
+                items(uniqueDubs, key = { "d_${it.id}" }) { dub ->
                     FilterChip(
                         selected = dub.id == selected?.id,
                         onClick = { onSelect(dub) },

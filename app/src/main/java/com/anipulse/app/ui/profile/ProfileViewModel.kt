@@ -7,6 +7,7 @@ import com.anipulse.app.data.DeleteAccountRequest
 import com.anipulse.app.data.GatewayApi
 import com.anipulse.app.data.LoginRequest
 import com.anipulse.app.data.RegisterRequest
+import com.anipulse.app.data.SessionEventBus
 import com.anipulse.app.data.SettingsStore
 import com.anipulse.app.data.UnlinkRequest
 import com.anipulse.app.data.db.FavoriteDao
@@ -140,6 +141,7 @@ class ProfileViewModel @Inject constructor(
     private val playbackSession: com.anipulse.app.data.video.PlaybackSession,
     private val videoCache: com.anipulse.app.data.video.VideoCache,
     private val downloadManager: com.anipulse.app.data.download.DownloadManager,
+    private val sessionEventBus: SessionEventBus,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(
@@ -152,10 +154,10 @@ class ProfileViewModel @Inject constructor(
             preferredQuality = settings.preferredQuality,
             downloadWifiOnly = settings.downloadWifiOnly,
             anime4kEnabled = com.anipulse.app.data.PlayerUiPrefs.isAnime4kEnabled(context),
-            nick = settings.authNick,
-            email = settings.authEmail,
+            nick = if (settings.authToken != null) settings.authNick else null,
+            email = if (settings.authToken != null) settings.authEmail else null,
             avatarId = settings.avatarId,
-            admin = settings.authAdmin,
+            admin = settings.authToken != null && settings.authAdmin,
         )
     )
     val state: StateFlow<ProfileState> = _state.asStateFlow()
@@ -291,6 +293,70 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Недеструктивная обработка HTTP 401: сбрасывает ТОЛЬКО протухший токен и
+     * сетевое состояние аккаунта в памяти, оставляя Room БД, подписки и `lastSyncOwnerUserId`
+     * нетронутыми — при повторном входе локальный прогресс и «Моё» сохранятся и сольются по LWW.
+     */
+    private fun handleSessionExpired() {
+        lastSyncedToken = null
+        tvQrPollJob?.cancel()
+        tvQrPollJob = null
+        rankings.cancel()
+        settings.authToken = null
+        settings.authNick = null
+        settings.authEmail = null
+        settings.authAdmin = false
+        syncAccentFromSupporter(null)
+        _state.update { cur ->
+            cur.resetAccountState().copy(
+                watchedEpisodes = cur.watchedEpisodes,
+                watchTimeMs = cur.watchTimeMs,
+                startedTitles = cur.startedTitles,
+                favoritesCount = cur.favoritesCount,
+                watchingTitles = cur.watchingTitles,
+                plannedTitles = cur.plannedTitles,
+                completedTitles = cur.completedTitles,
+                avatarId = settings.avatarId,
+            )
+        }
+        sessionEventBus.notifySessionExpired()
+        notifyAuthChanged()
+    }
+
+    /**
+     * При прямой смене аккаунта (A → B без предварительного выхода) через почту или TV-QR
+     * очищаем привязанные к прежнему пользователю UI-флаги, подписки, кэши и активные загрузки,
+     * чтобы данные аккаунта A не перетекли в аккаунт B.
+     */
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
+    private suspend fun clearAccountPrefsIfSwitchingUser(newToken: String) {
+        val newUserId = newToken.substringBefore('.').toLongOrNull()?.takeIf { it > 0L } ?: 0L
+        val prevOwner = com.anipulse.app.data.PlayerUiPrefs.getLastSyncOwnerUserId(context)
+            .takeIf { it > 0L }
+            ?: settings.authToken?.substringBefore('.')?.toLongOrNull()?.takeIf { it > 0L }
+            ?: 0L
+        if (newUserId > 0L && prevOwner != 0L && prevOwner != newUserId) {
+            settings.episodeNotifyIds = emptySet()
+            settings.notifyStateJson = null
+            settings.clearRecentSearches()
+            settings.avatarId = 0
+            settings.authAdmin = false
+            com.anipulse.app.data.PlayerUiPrefs.clearAccountScopedData(context)
+            com.anipulse.app.notify.NotifyWorker.syncSchedule(context, false)
+            runCatching { context.deleteSharedPreferences("anipulse_notify_state") }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                runCatching { okHttpClient.cache?.evictAll() }
+                runCatching { coil.Coil.imageLoader(context).memoryCache?.clear() }
+                runCatching { coil.Coil.imageLoader(context).diskCache?.clear() }
+                runCatching { videoCache.clear() }
+                runCatching { com.anipulse.app.data.CrashReporter.clearPendingCrash(context) }
+                runCatching { downloadManager.cancelAllActiveDownloads() }
+                runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(context) }
+            }
+        }
+    }
+
     init {
         refreshWave3Data()
         viewModelScope.launch {
@@ -301,7 +367,7 @@ class ProfileViewModel @Inject constructor(
             refreshStatsAndLeaderboard()
         }
         refreshMe()
-        if (settings.authAdmin) refreshAnalytics()
+        if (settings.authToken != null && settings.authAdmin) refreshAnalytics()
     }
     /**
      * Подтянуть аккаунт/привязки с сервера. Дёргается при создании экрана и на каждый
@@ -316,6 +382,7 @@ class ProfileViewModel @Inject constructor(
                 // устаревший ответ /auth/me не должен перезаписать данные нового аккаунта.
                 if (settings.authToken != token) return@onSuccess
                 if (me.nick != null) {
+                    sessionEventBus.clearSessionExpired()
                     settings.authNick = me.nick
                     settings.authEmail = me.email
                     settings.avatarId = me.avatar
@@ -344,12 +411,12 @@ class ProfileViewModel @Inject constructor(
                         refreshAdminAnnouncement()
                     }
                 } else {
-                    logout() // токен протух
+                    handleSessionExpired()
                 }
             }.onFailure { e ->
                 if (settings.authToken != token) return@onFailure
                 if ((e as? retrofit2.HttpException)?.code() == 401) {
-                    logout()
+                    handleSessionExpired()
                 }
             }
         }
@@ -387,9 +454,12 @@ class ProfileViewModel @Inject constructor(
                 com.anipulse.app.data.AuthResponse(error = extractHttpError(e) ?: "Ошибка сети")
             }
             if (resp.token != null) {
+                clearAccountPrefsIfSwitchingUser(resp.token)
                 settings.authToken = resp.token
                 settings.authNick = resp.nick
                 settings.authEmail = resp.email
+                lastSyncedToken = resp.token
+                sessionEventBus.clearSessionExpired()
                 runCatching { syncRepository.syncAll() }
                 refreshLocalStatsNow()
                 refreshStatsAndLeaderboard()
@@ -438,6 +508,7 @@ class ProfileViewModel @Inject constructor(
         tvQrPollJob = null
         rankings.cancel()
         settings.clearAuth()
+        sessionEventBus.clearSessionExpired()
         com.anipulse.app.data.PlayerUiPrefs.clearAccountScopedData(context)
         com.anipulse.app.notify.NotifyWorker.syncSchedule(context, false)
         runCatching { context.deleteSharedPreferences("anipulse_notify_state") }
@@ -626,9 +697,12 @@ class ProfileViewModel @Inject constructor(
                     "approved" -> {
                         val token = poll.token
                         if (!token.isNullOrBlank()) {
+                            clearAccountPrefsIfSwitchingUser(token)
                             settings.authToken = token
                             settings.authNick = poll.nick
                             settings.authEmail = poll.email
+                            lastSyncedToken = token
+                            sessionEventBus.clearSessionExpired()
                             _state.update {
                                 it.copy(
                                     nick = poll.nick,
@@ -765,6 +839,8 @@ class ProfileViewModel @Inject constructor(
                 } else {
                     settings.authToken = resp.token
                     settings.authEmail = resp.email
+                    lastSyncedToken = resp.token
+                    sessionEventBus.clearSessionExpired()
                     _state.update {
                         it.copy(
                             bindEmailBusy = false,
@@ -872,9 +948,17 @@ class ProfileViewModel @Inject constructor(
 
     /** Подтянуть аккаунт и настройки плеера после возврата из OAuth или плеера. */
     fun syncFromSettings() {
-        val nick = settings.authNick
+        val prevToken = lastSyncedToken
         val token = settings.authToken
-        val authChanged = token != lastSyncedToken || nick != _state.value.nick || (token != null && _state.value.userId == 0L)
+        val effectiveNick = if (token != null) settings.authNick else null
+        val effectiveEmail = if (token != null) settings.authEmail else null
+        val effectiveAdmin = token != null && settings.authAdmin
+        if (token != null && token != prevToken) {
+            sessionEventBus.clearSessionExpired()
+        }
+        val authChanged = token != prevToken ||
+            effectiveNick != _state.value.nick ||
+            (token != null && _state.value.userId == 0L)
         _state.update {
             it.copy(
                 autoSkipOpening = settings.autoSkipOpening,
@@ -890,19 +974,36 @@ class ProfileViewModel @Inject constructor(
         if (authChanged) {
             lastSyncedToken = token
             rankings.cancel()
-            _state.update {
-                it.resetAccountState().copy(
-                    nick = nick,
-                    email = settings.authEmail,
+            _state.update { cur ->
+                val reset = cur.resetAccountState().copy(
+                    nick = effectiveNick,
+                    email = effectiveEmail,
                     avatarId = settings.avatarId,
-                    admin = settings.authAdmin,
+                    admin = effectiveAdmin,
                 )
+                if (token == null) {
+                    reset.copy(
+                        watchedEpisodes = cur.watchedEpisodes,
+                        watchTimeMs = cur.watchTimeMs,
+                        startedTitles = cur.startedTitles,
+                        favoritesCount = cur.favoritesCount,
+                        watchingTitles = cur.watchingTitles,
+                        plannedTitles = cur.plannedTitles,
+                        completedTitles = cur.completedTitles,
+                    )
+                } else {
+                    reset
+                }
+            }
+            if (token == null) {
+                viewModelScope.launch { refreshLocalStatsNow() }
             }
             token?.let { t ->
                 viewModelScope.launch {
                     runCatching { gateway.me("Bearer $t") }.onSuccess { me ->
                         if (settings.authToken != t) return@onSuccess
                         if (me.nick != null) {
+                            sessionEventBus.clearSessionExpired()
                             settings.authNick = me.nick
                             settings.authEmail = me.email
                             settings.avatarId = me.avatar
@@ -931,6 +1032,12 @@ class ProfileViewModel @Inject constructor(
                             runCatching { syncRepository.syncAll() }
                             refreshLocalStatsNow()
                             refreshStatsAndLeaderboard()
+                        } else {
+                            handleSessionExpired()
+                        }
+                    }.onFailure { e ->
+                        if (settings.authToken == t && (e as? retrofit2.HttpException)?.code() == 401) {
+                            handleSessionExpired()
                         }
                     }
                 }
@@ -945,8 +1052,11 @@ class ProfileViewModel @Inject constructor(
 
     /** Обновление локальных и серверных счётчиков при возврате на вкладку «Профиль» (с 20с защитой от лишних запросов). */
     fun onResumeRefresh(force: Boolean = false) {
-        val prevNick = _state.value.nick
-        val authChanged = settings.authNick != prevNick || (settings.authToken != null && _state.value.userId == 0L)
+        val token = settings.authToken
+        val effectiveNick = if (token != null) settings.authNick else null
+        val authChanged = token != lastSyncedToken ||
+            effectiveNick != _state.value.nick ||
+            (token != null && _state.value.userId == 0L)
         syncFromSettings()
         viewModelScope.launch { refreshLocalStatsNow() }
         val now = System.currentTimeMillis()
@@ -1296,7 +1406,7 @@ class ProfileViewModel @Inject constructor(
                 _state.update {
                     it.copy(
                         tgLinkBusy = false,
-                        tgLinkMessage = if (res.ok) "Тестовое сообщение отправлено в ЛС от @anipulsetv_bot" else "Не удалось отправить проверку",
+                        tgLinkMessage = if (res.ok) "Тестовое сообщение отправлено в ЛС от @anipulsetv_bot" else (res.error ?: "Не удалось отправить проверку"),
                     )
                 }
             }.onFailure { e ->

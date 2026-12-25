@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.anipulse.app.data.AnimeRepository
 import com.anipulse.app.data.AnilibriaUpdate
+import com.anipulse.app.data.NetworkMonitor
 import com.anipulse.app.data.ScheduleTimezonePrefs
 import com.anipulse.app.data.shikimori.ShikiCalendarEntry
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -46,6 +47,8 @@ data class ScheduleState(
     val timezoneId: String = ScheduleTimezonePrefs.AUTO_ID,
     val isLoading: Boolean = true,
     val error: String? = null,
+    val calendarError: String? = null,
+    val updatesError: String? = null,
 )
 
 private val MONTHS = listOf(
@@ -62,6 +65,7 @@ class ScheduleViewModel @Inject constructor(
     private val repo: AnimeRepository,
     private val favoriteDao: com.anipulse.app.data.db.FavoriteDao,
     private val settings: com.anipulse.app.data.SettingsStore,
+    private val networkMonitor: NetworkMonitor,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(
@@ -84,6 +88,14 @@ class ScheduleViewModel @Inject constructor(
             ScheduleTimezonePrefs.selectedId.collect { tzId ->
                 if (_state.value.timezoneId != tzId) {
                     applyTimezone(tzId)
+                }
+            }
+        }
+        viewModelScope.launch {
+            networkMonitor.onlineEvents.collect {
+                val cur = _state.value
+                if (!cur.isLoading && (cur.error != null || cur.calendarError != null || cur.updatesError != null)) {
+                    load()
                 }
             }
         }
@@ -131,14 +143,23 @@ class ScheduleViewModel @Inject constructor(
     }
 
     fun load() {
-        _state.update { it.copy(isLoading = true, error = null) }
+        _state.update { it.copy(isLoading = true, error = null, calendarError = null, updatesError = null) }
         viewModelScope.launch {
-            val calendar = async { runCatching { repo.calendar() }.getOrDefault(emptyList()) }
-            val updates = async { runCatching { repo.anilibriaUpdates() }.getOrDefault(emptyList()) }
-            val cal = calendar.await()
-            val upd = updates.await()
+            val calendar = async { runCatching { repo.calendar() } }
+            val updates = async { runCatching { repo.anilibriaUpdates() } }
+            val calRes = calendar.await()
+            val updRes = updates.await()
+            val cal = calRes.getOrDefault(emptyList())
+            val upd = updRes.getOrDefault(emptyList())
             if (cal.isEmpty() && upd.isEmpty()) {
-                _state.update { it.copy(isLoading = false, error = "Не удалось загрузить расписание") }
+                _state.update {
+                    it.copy(
+                        isLoading = false,
+                        error = "Не удалось загрузить расписание",
+                        calendarError = if (calRes.isFailure) "Не удалось загрузить расписание" else null,
+                        updatesError = if (updRes.isFailure) "Не удалось загрузить обновления" else null,
+                    )
+                }
                 return@launch
             }
             rawCalendar = cal
@@ -146,7 +167,16 @@ class ScheduleViewModel @Inject constructor(
             val groupedDays = groupByDay(cal, zone)
             val todayDate = LocalDate.now(zone)
             val initialDate = groupedDays.firstOrNull { it.date == todayDate }?.date ?: groupedDays.firstOrNull()?.date
-            _state.update { it.copy(days = groupedDays, selectedDayDate = it.selectedDayDate ?: initialDate, updates = upd, isLoading = false) }
+            _state.update {
+                it.copy(
+                    days = groupedDays,
+                    selectedDayDate = it.selectedDayDate ?: initialDate,
+                    updates = upd,
+                    isLoading = false,
+                    calendarError = if (calRes.isFailure && cal.isEmpty()) "Не удалось загрузить календарь серий" else null,
+                    updatesError = if (updRes.isFailure && upd.isEmpty()) "Не удалось загрузить ленту обновлений" else null,
+                )
+            }
         }
     }
 
@@ -230,7 +260,11 @@ class ScheduleViewModel @Inject constructor(
     }
 
     /** Тайтл из «Обновлений» → мгновенное открытие по shikimoriId, фолбэк — поиск по имени. */
-    fun openUpdate(update: AnilibriaUpdate, onFound: (Long) -> Unit) {
+    fun openUpdate(
+        update: AnilibriaUpdate,
+        onFound: (Long) -> Unit,
+        onNotFound: (String) -> Unit = {},
+    ) {
         val directId = update.shikimoriId
         if (directId != null && directId > 0L) {
             onFound(directId)
@@ -240,7 +274,11 @@ class ScheduleViewModel @Inject constructor(
             val query = update.titleEn ?: update.title
             val id = runCatching { repo.search(query).firstOrNull()?.id }.getOrNull()
                 ?: runCatching { repo.search(update.title).firstOrNull()?.id }.getOrNull()
-            if (id != null) onFound(id)
+            if (id != null) {
+                onFound(id)
+            } else {
+                onNotFound("Не удалось открыть тайтл — проверьте подключение или найдите его в каталоге")
+            }
         }
     }
 }
