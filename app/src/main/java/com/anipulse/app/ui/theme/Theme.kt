@@ -170,7 +170,7 @@ fun applyAccentPalette(base: ColorScheme, darkTheme: Boolean, accentTheme: Strin
         "crimson" -> if (darkTheme) {
             base.copy(
                 primary = Color(0xFFF43F5E),
-                onPrimary = Color.White,
+                onPrimary = Color(0xFF14060B),
                 primaryContainer = Color(0xFF3A101B),
                 onPrimaryContainer = Color(0xFFFECDD3),
                 secondary = Color(0xFFBE123C),
