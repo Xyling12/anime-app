@@ -80,7 +80,7 @@ Never edit files directly on production servers — commit to Git first, roll ou
    - `anipulse-hls-relay.service` (`127.0.0.1:8095`, `MemoryMax=128M`) runs `/opt/anipulse-relay/{hls-relay.js,hls-sign.js,proxy-security.js}` for HMAC-signed `/hls/*` Kodik streaming and `X-Anipulse-Edge-Secret`-authenticated `/internal/tg-notify` owner alerts.
    - Caddy imports `/etc/caddy/anipulse-edge-secret.caddy` (`0600`) and runs without `--environ` so secrets never leak to `journalctl`.
 3. **Web (`anipulse-web`)**:
-   - Pushing runtime changes on `master` triggers GitHub Actions `Build and Push Docker Image` -> `Deploy to production` (`check-site.mjs` + `ping-indexnow.mjs`); pure docs/`.agents/**` commits skip Docker builds via `paths-ignore`.
+   - GitHub Actions auto-triggers are disabled on the private `anipulse-web` repo. Deploy locally from Windows via `powershell -ExecutionPolicy Bypass -File e:\project\project\anipulse-web\scripts\deploy_moscow.ps1` (or `pnpm run deploy:moscow`; preview with `-DryRun`): it runs `pnpm run check`, `node --test scripts/cache-prune.test.mjs`, and `pnpm audit --prod --audit-level high`, builds the Docker image gently on Moscow VPS under `/run/app-deploy.lock`, waits for `running healthy`, checks `HTTP 200` on `anipulsetv.ru` and `abonentcontrol.ru`, runs `pnpm run check:site`, and calls `scripts/ping-indexnow.mjs`.
    - Manual live check: `pnpm run check:site` in `e:\project\project\anipulse-web`.
 4. **Community & Shorts Bot (`AnimuPuls_TG` on NL VPS)**:
    - `/opt/anipulse/AnimuPuls_TG` (`anipulse:anipulse`, venv `/opt/anipulse/AnimuPuls_TG/venv`, secrets `/etc/anipulse/secrets/` `0600`).
