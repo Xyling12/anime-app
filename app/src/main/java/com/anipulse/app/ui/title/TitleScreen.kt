@@ -1004,7 +1004,7 @@ fun TitleScreen(
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.clickable {
                                         val tag = "@${cm.nick} "
-                                        if (!commentInput.contains(tag)) commentInput = tag + commentInput
+                                        if (!commentInput.contains(tag)) commentInput = (tag + commentInput).take(1000)
                                     },
                                 )
                                 com.anipulse.app.ui.common.SupporterBadge(cm.supporter, compact = true)
@@ -1071,7 +1071,7 @@ fun TitleScreen(
                                             .tvFocusHighlight(RoundedCornerShape(4.dp))
                                             .clickable {
                                                 val tag = "@${cm.nick} "
-                                                if (!commentInput.contains(tag)) commentInput = tag + commentInput
+                                                if (!commentInput.contains(tag)) commentInput = (tag + commentInput).take(1000)
                                             },
                                     )
                                 }
@@ -1143,7 +1143,7 @@ fun TitleScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 androidx.compose.material3.OutlinedTextField(
                                     value = commentInput,
-                                    onValueChange = { commentInput = it },
+                                    onValueChange = { commentInput = it.take(1000) },
                                     modifier = Modifier.weight(1f),
                                     placeholder = { Text("Написать комментарий…") },
                                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),

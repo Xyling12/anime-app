@@ -18,8 +18,11 @@ class StoreUpdateHelper(
     private val activity: ComponentActivity,
     private val onUpdateDownloaded: () -> Unit,
 ) {
+    private val isYandexTv: Boolean =
+        com.anipulse.app.data.ClientTelemetry.detectInstallSource(activity) == "yandex_tv"
+
     private val manager: RuStoreAppUpdateManager? =
-        runCatching { RuStoreAppUpdateManagerFactory.create(activity) }.getOrNull()
+        if (isYandexTv) null else runCatching { RuStoreAppUpdateManagerFactory.create(activity) }.getOrNull()
 
     private val listener = InstallStateUpdateListener { state ->
         if (!activity.isDestroyed && state.installStatus == InstallStatus.DOWNLOADED) {
@@ -31,6 +34,7 @@ class StoreUpdateHelper(
     private var checked = false
 
     suspend fun checkForUpdate(): Boolean {
+        if (isYandexTv) return true
         val mgr = manager ?: return true
         if (checked || activity.isFinishing || activity.isDestroyed) return true
 

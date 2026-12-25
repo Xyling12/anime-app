@@ -2,12 +2,12 @@ package com.anipulse.app.data.video
 
 import com.anipulse.app.data.AnilibriaFindResponse
 import com.anipulse.app.data.AnilibriaFindSkip
+import com.anipulse.app.data.Api
 import com.anipulse.app.data.GatewayApi
 import com.anipulse.app.data.anilibria.AlRelease
 import com.anipulse.app.data.anilibria.AnilibriaApi
 import com.anipulse.app.data.download.HlsPlaylist
 import kotlinx.coroutines.CancellationException
-import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -24,7 +24,43 @@ class AnilibriaSource @Inject constructor(
 ) : VideoSource {
 
     override val type = VideoSourceType.ANILIBRIA
-    private val releaseCache = ConcurrentHashMap<Long, AnilibriaFindResponse>()
+
+    private data class CacheKey(val releaseId: Long, val useFallback: Boolean)
+    private data class CacheEntry(val response: AnilibriaFindResponse, val storedAtMs: Long)
+
+    private val cacheLock = Any()
+    private val releaseCache = object : LinkedHashMap<CacheKey, CacheEntry>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CacheKey, CacheEntry>?): Boolean =
+            size > MAX_CACHE_ENTRIES
+    }
+
+    fun invalidate(releaseId: Int) = invalidate(releaseId.toLong())
+
+    fun invalidate(releaseId: Long) {
+        synchronized(cacheLock) {
+            releaseCache.remove(CacheKey(releaseId, false))
+            releaseCache.remove(CacheKey(releaseId, true))
+        }
+    }
+
+    private fun getCachedRelease(releaseId: Long, nowMs: Long = System.currentTimeMillis()): AnilibriaFindResponse? {
+        val key = CacheKey(releaseId, Api.useFallback)
+        synchronized(cacheLock) {
+            val entry = releaseCache[key] ?: return null
+            if (nowMs - entry.storedAtMs > CACHE_TTL_MS) {
+                releaseCache.remove(key)
+                return null
+            }
+            return entry.response
+        }
+    }
+
+    private fun putCachedRelease(releaseId: Long, response: AnilibriaFindResponse, nowMs: Long = System.currentTimeMillis()) {
+        val key = CacheKey(releaseId, Api.useFallback)
+        synchronized(cacheLock) {
+            releaseCache[key] = CacheEntry(response, nowMs)
+        }
+    }
 
     override suspend fun findDubs(malId: Long, names: List<String>): List<Dub> {
         val fromGateway = runCatching {
@@ -33,7 +69,7 @@ class AnilibriaSource @Inject constructor(
         }.onFailure { if (it is CancellationException) throw it }.getOrNull()
 
         if (fromGateway != null && fromGateway.found && fromGateway.id > 0L) {
-            releaseCache[fromGateway.id] = fromGateway
+            putCachedRelease(fromGateway.id, fromGateway)
             val count = maxOf(fromGateway.episodesCount, fromGateway.episodes.size)
             if (count > 0) {
                 return listOf(
@@ -71,7 +107,7 @@ class AnilibriaSource @Inject constructor(
     override suspend fun episodeStream(dub: Dub, episode: Int): EpisodeStream? {
         val releaseId = dub.ref.toLongOrNull() ?: return null
         val targetOrdinal = episode.toFloat()
-        releaseCache[releaseId]?.let { cached ->
+        getCachedRelease(releaseId)?.let { cached ->
             val ep = cached.episodes.firstOrNull { it.ordinal == targetOrdinal }
             if (ep != null) {
                 val quality = buildMap {
@@ -134,6 +170,11 @@ class AnilibriaSource @Inject constructor(
 
     private fun AnilibriaFindSkip.toEndingSkip(): Skip? =
         sanitizeAnilibriaSkip(start, stop, isOpening = false)
+
+    private companion object {
+        const val CACHE_TTL_MS = 10L * 60L * 1000L
+        const val MAX_CACHE_ENTRIES = 100
+    }
 }
 
 internal fun sanitizeAnilibriaSkip(start: Int?, stop: Int?, isOpening: Boolean): Skip? {

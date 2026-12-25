@@ -37,10 +37,15 @@ RUSTORE_RISKY_PATTERNS: tuple[tuple[str, str], ...] = (
     (r"\bвпн\b", "ВПН"),
     (r"прокси|\bproxy\b", "прокси/proxy"),
     (r"обход[а-я]*\s+блокиров", "обход блокировок"),
-    (r"резервн[а-я]*\s+зеркал", "резервное зеркало"),
-    (r"\btelegram\b|t\.me/|телеграм", "Telegram"),
+    (r"зеркал", "зеркало"),
+    (r"\btelegram\b|(?<![a-z0-9])t\.me\b|телеграм", "Telegram"),
+    (r"@anipulsetv", "@anipulsetv"),
+    (r"\bтг\b|\btg\b", "ТГ/TG"),
+    (r"юmoney|yoomoney", "ЮMoney/YooMoney"),
+    (r"duckdns", "duckdns"),
+    (r"\b4pda\b", "4PDA"),
     (r"\byoutube\b|youtu\.be", "YouTube"),
-    (r"\binstagram\b|\bfacebook\b|\bdiscord\b|\btiktok\b", "сторонние соцсети"),
+    (r"\binstagram\b|\bfacebook\b|\bdiscord\b|\btiktok\b|\bwhatsapp\b|\bx\.com\b", "сторонние соцсети"),
 )
 
 

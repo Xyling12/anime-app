@@ -44,9 +44,13 @@ object CrashReporter {
     private val bearerRegex = Regex("""(?i)Bearer\s+[A-Za-z0-9._\-+/=]+""")
     private val jwtRegex = Regex("""eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+""")
     private val aniPulseTokenRegex = Regex("""\b\d+\.\d{12,14}\.[0-9a-fA-F]{64}\b""")
-    private val secretParamRegex = Regex("""(?i)(token|code|password|pass|secret|auth)=([^\s&]+)""")
+    private val secretParamRegex = Regex("""(?i)\b(token|code|password|pass|secret|auth|sig|pollSecret|access_token|refresh_token)=([^\s&]+)""")
     private val oauthLinkStateRegex = Regex("""(?i)\bstate=(link\.[^\s&]+)""")
-    private val jsonSecretRegex = Regex("""(?i)"(token|password|pass|secret|code|authorization|cookie)"\s*:\s*"[^"]*"""")
+    private val jsonSecretRegex = Regex(
+        """(?i)"(token|authToken|access_token|refresh_token|password|pass|passphrase|db_passphrase|secret|pollSecret|code|authorization|cookie|email)"\s*:\s*"[^"]*"""",
+    )
+    private val cookieHeaderRegex = Regex("""(?im)\b(Set-Cookie|Cookie)\s*:\s*[^\r\n]+""")
+    private val emailRegex = Regex("""[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}""")
 
     fun install(context: Context) {
         if (!installed.compareAndSet(false, true)) return
@@ -126,9 +130,11 @@ object CrashReporter {
         .replace(bearerRegex, "Bearer [REDACTED]")
         .replace(jwtRegex, "[JWT]")
         .replace(aniPulseTokenRegex, "[ANIPULSE_TOKEN]")
+        .replace(cookieHeaderRegex) { m -> "${m.groupValues[1]}: [REDACTED]" }
         .replace(secretParamRegex) { m -> "${m.groupValues[1]}=[REDACTED]" }
         .replace(oauthLinkStateRegex, "state=[REDACTED]")
         .replace(jsonSecretRegex) { m -> "\"${m.groupValues[1]}\":\"[REDACTED]\"" }
+        .replace(emailRegex, "[EMAIL]")
 
     internal fun saveToFile(file: File, record: CrashRecord) {
         file.parentFile?.mkdirs()

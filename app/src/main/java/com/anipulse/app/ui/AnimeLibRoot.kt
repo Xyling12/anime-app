@@ -174,7 +174,10 @@ fun AnimeLibRoot(
                     ) { Icon(Icons.Filled.Download, null, tint = Color(0xFFFF4D8D)) }
                 },
                 title = { Text("Новая версия $safeVersionName", fontWeight = FontWeight.Bold) },
-                text = { Text("Мы подготовили обновление AniPulse. APK скачается через браузер — откройте файл после загрузки, чтобы установить новую версию.") },
+                text = {
+                    com.anipulse.app.ui.common.SecureDialogWindow(flagSecure = false)
+                    Text("Мы подготовили обновление AniPulse. APK скачается через браузер — откройте файл после загрузки, чтобы установить новую версию.")
+                },
                 confirmButton = {
                     androidx.compose.material3.Button(
                         onClick = {
@@ -409,7 +412,10 @@ fun AnimeLibRoot(
                         onAction = {
                             when (ann.action) {
                                 "keeper_hub" -> navController.navigate("plus_hub?tab=style&openSupport=false")
-                                "keeper_telegram" -> navController.navigate("plus_hub?tab=telegram&openSupport=false")
+                                "keeper_telegram" -> {
+                                    val targetTab = if (com.anipulse.app.BuildConfig.ENABLE_OTA) "telegram" else "style"
+                                    navController.navigate("plus_hub?tab=$targetTab&openSupport=false")
+                                }
                                 "support" -> {
                                     val openSup = com.anipulse.app.BuildConfig.ENABLE_OTA
                                     navController.navigate("plus_hub?tab=style&openSupport=$openSup")
@@ -429,7 +435,7 @@ fun AnimeLibRoot(
                                         (
                                             host == "anipulsetv.ru" ||
                                                 host == "www.anipulsetv.ru" ||
-                                                (host == "t.me" && Regex("^/anipulsetv(?:$|/|_bot(?:$|/))", RegexOption.IGNORE_CASE).containsMatchIn(path)) ||
+                                                (com.anipulse.app.BuildConfig.ENABLE_OTA && host == "t.me" && Regex("^/anipulsetv(?:$|/|_bot(?:$|/))", RegexOption.IGNORE_CASE).containsMatchIn(path)) ||
                                                 (host == "vk.ru" && Regex("^/anipulsetv_ru(?:$|/)", RegexOption.IGNORE_CASE).containsMatchIn(path))
                                             )
                                     if (allowed) {
@@ -614,7 +620,7 @@ private fun AnnouncementBanner(
     val actionLabel = ann.actionLabel.ifBlank {
         when (ann.action) {
             "keeper_hub" -> "Открыть кабинет"
-            "keeper_telegram" -> "Привязать TG"
+            "keeper_telegram" -> if (com.anipulse.app.BuildConfig.ENABLE_OTA) "Привязать TG" else "Открыть кабинет"
             "support" -> if (com.anipulse.app.BuildConfig.ENABLE_OTA) "Подробнее" else "Кабинет"
             "url" -> "Открыть"
             else -> ""

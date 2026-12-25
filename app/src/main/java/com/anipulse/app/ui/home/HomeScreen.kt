@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import coil.compose.AsyncImage
+import com.anipulse.app.BuildConfig
 import com.anipulse.app.data.Api
 import com.anipulse.app.data.shikimori.ShikiAnime
 import com.anipulse.app.data.shikimori.posterFor
@@ -320,7 +321,7 @@ fun HomeScreen(
             }
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
-        if (donateDialogOpen) {
+        if (BuildConfig.ENABLE_OTA && donateDialogOpen) {
             com.anipulse.app.ui.common.DonateSupportDialog(
                 userId = state.meUserId,
                 nick = state.meNick,
@@ -910,17 +911,19 @@ private fun HomeSupportersCard(
                         fontWeight = FontWeight.Bold,
                     )
                 }
-                OutlinedButton(
-                    onClick = onSupportClick,
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp), scaleFocused = 1.02f),
-                ) {
-                    Text(
-                        text = if (isSupporter) "Настроить" else "Поддержать",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                if (BuildConfig.ENABLE_OTA || isSupporter) {
+                    OutlinedButton(
+                        onClick = onSupportClick,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp), scaleFocused = 1.02f),
+                    ) {
+                        Text(
+                            text = if (isSupporter) "Настроить" else "Поддержать",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
             }
             val uniqueSupporters = remember(supporters) { supporters.distinctBy { it.userId }.take(16) }

@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.anipulse.app.BuildConfig
 import com.anipulse.app.R
 import com.anipulse.app.data.AchievementDto
 
@@ -101,7 +102,17 @@ fun buildLocalPreviewAchievements(
     AchievementDto("first_comment", "Голос зала", "Оставить первый комментарий", "social", "common", "chat", 0, 1, false),
     AchievementDto("critic_10", "Критик", "Оценить 10 разных тайтлов", "social", "rare", "heart", 0, 10, false),
     AchievementDto("top_10", "Элита AniPulse", "Войти в Топ-10 зрителей (от 10 серий)", "loyalty", "epic", "medal", 0, 1, false),
-    AchievementDto("patron", "Хранитель AniPulse", "Поддержать проект и помочь оплатить серверы", "loyalty", "legendary", "patron", 0, 1, false),
+    AchievementDto(
+        "patron",
+        "Хранитель AniPulse",
+        if (BuildConfig.ENABLE_OTA) "Поддержать проект и помочь оплатить серверы" else "Статус «Хранитель» в аккаунте AniPulse",
+        "loyalty",
+        "legendary",
+        "patron",
+        0,
+        1,
+        false,
+    ),
 )
 
 private data class RarityVisual(

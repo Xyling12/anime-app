@@ -52,12 +52,21 @@ import com.anipulse.app.ui.common.rememberIsTv
 import com.anipulse.app.ui.common.topSafePadding
 import com.anipulse.app.ui.common.tvFocusHighlight
 
-private val PLUS_HUB_TABS = listOf(
-    "style" to "Оформление",
-    "telegram" to "Telegram и профили",
-    "analytics" to "Аналитика и списки",
-    "votes" to "Голосование",
-)
+private val PLUS_HUB_TABS = if (BuildConfig.ENABLE_OTA) {
+    listOf(
+        "style" to "Оформление",
+        "telegram" to "Telegram и профили",
+        "analytics" to "Аналитика и списки",
+        "votes" to "Голосование",
+    )
+} else {
+    listOf(
+        "style" to "Оформление",
+        "profiles" to "Семейные профили",
+        "analytics" to "Аналитика и списки",
+        "votes" to "Голосование",
+    )
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -73,7 +82,8 @@ fun PlusHubScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var activeTab by remember(initialTab) {
-        mutableStateOf(if (PLUS_HUB_TABS.any { it.first == initialTab }) initialTab else "style")
+        val normalized = if (!BuildConfig.ENABLE_OTA && initialTab == "telegram") "profiles" else initialTab
+        mutableStateOf(if (PLUS_HUB_TABS.any { it.first == normalized }) normalized else "style")
     }
     var supportOpenRequested by remember(openSupportSettings) { mutableStateOf(openSupportSettings) }
     var authMode by remember { mutableStateOf<String?>(null) }
@@ -182,7 +192,11 @@ fun PlusHubScreen(
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = "Оформление, Telegram, профили, аналитика и голосование",
+                            text = if (BuildConfig.ENABLE_OTA) {
+                                "Оформление, Telegram, профили, аналитика и голосование"
+                            } else {
+                                "Оформление, профили, аналитика и голосование"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -216,7 +230,7 @@ fun PlusHubScreen(
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (state.nick == null && (activeTab == "telegram" || activeTab == "analytics")) {
+                    if (state.nick == null && (activeTab == "telegram" || activeTab == "profiles" || activeTab == "analytics")) {
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(16.dp),
@@ -230,7 +244,11 @@ fun PlusHubScreen(
                                     fontWeight = FontWeight.Bold,
                                 )
                                 Text(
-                                    text = "Привязка Telegram, семейные профили, аналитика, свои подборки и импорт с Shikimori сохраняются на вашем аккаунте AniPulse.",
+                                    text = if (BuildConfig.ENABLE_OTA) {
+                                        "Привязка Telegram, семейные профили, аналитика, свои подборки и импорт с Shikimori сохраняются на вашем аккаунте AniPulse."
+                                    } else {
+                                        "Семейные профили, аналитика, свои подборки и импорт с Shikimori сохраняются на вашем аккаунте AniPulse."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -285,20 +303,22 @@ fun PlusHubScreen(
                             }
                         }
 
-                        "telegram" -> {
+                        "telegram", "profiles" -> {
                             if (state.nick != null) {
-                                TelegramLinkProfileCard(
-                                    supporter = state.supporter,
-                                    deepLink = state.tgDeepLink,
-                                    busy = state.tgLinkBusy,
-                                    message = state.tgLinkMessage,
-                                    onRequestLink = { viewModel.requestTelegramLink(openImmediately = !isTv) },
-                                    onUnlink = viewModel::unlinkTelegram,
-                                    onTestPush = viewModel::sendTelegramTestPush,
-                                    onSavePush = { en, dub ->
-                                        viewModel.updateSupporterSettings(tgPushEnabled = en, tgDubFilter = dub)
-                                    },
-                                )
+                                if (BuildConfig.ENABLE_OTA) {
+                                    TelegramLinkProfileCard(
+                                        supporter = state.supporter,
+                                        deepLink = state.tgDeepLink,
+                                        busy = state.tgLinkBusy,
+                                        message = state.tgLinkMessage,
+                                        onRequestLink = { viewModel.requestTelegramLink(openImmediately = !isTv) },
+                                        onUnlink = viewModel::unlinkTelegram,
+                                        onTestPush = viewModel::sendTelegramTestPush,
+                                        onSavePush = { en, dub ->
+                                            viewModel.updateSupporterSettings(tgPushEnabled = en, tgDubFilter = dub)
+                                        },
+                                    )
+                                }
                                 FamilyProfilesProfileCard(
                                     profiles = state.familyProfiles.ifEmpty {
                                         listOf(

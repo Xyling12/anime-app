@@ -25,7 +25,7 @@ internal object HlsPlaylist {
         data class Media(val segments: List<String>, val initSegment: String?) : Parsed()
     }
 
-    class UnsupportedPlaylistException(message: String) : Exception(message)
+    class UnsupportedPlaylistException(message: String) : IllegalStateException(message)
 
     /** Ответ — плейлист, а не сам видеофайл. */
     fun looksLikePlaylist(head: String): Boolean =
@@ -35,6 +35,17 @@ internal object HlsPlaylist {
         val lines = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
         if (lines.firstOrNull()?.let(::looksLikePlaylist) != true) {
             throw UnsupportedPlaylistException("Ответ не похож на плейлист HLS")
+        }
+
+        if (lines.any { it.startsWith("#EXT-X-BYTERANGE") }) {
+            throw UnsupportedPlaylistException("Эта серия использует фрагменты byte-range, скачать её нельзя")
+        }
+        if (lines.any {
+                it.startsWith("#EXT-X-MEDIA") &&
+                    attribute(it, "TYPE")?.equals("AUDIO", ignoreCase = true) == true
+            }
+        ) {
+            throw UnsupportedPlaylistException("Эта серия использует отдельную аудиодорожку, скачать её нельзя")
         }
 
         // Мастер-плейлист: URI варианта идёт следующей строкой после #EXT-X-STREAM-INF.

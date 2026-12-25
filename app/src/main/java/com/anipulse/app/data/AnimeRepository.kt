@@ -73,6 +73,7 @@ class AnimeRepository @Inject constructor(
 
     /** Свежие озвученные серии AniLibria (лента «Обновления»). */
     suspend fun anilibriaUpdates() = gateway.anilibriaUpdates()
+        .filter { u -> u.shikimoriId?.let(ContentPolicy::allowed) ?: true }
 
     suspend fun details(id: Long): ShikiAnimeDetails {
         require(ContentPolicy.allowed(id)) { "Этот тайтл недоступен в текущей версии приложения" }
@@ -92,6 +93,12 @@ class AnimeRepository @Inject constructor(
     suspend fun dubs(id: Long): List<Dub> = dubs(details(id))
 
     suspend fun episodeStream(dub: Dub, episode: Int): EpisodeStream? = video.stream(dub, episode)
+
+    fun invalidateAnilibria(releaseId: Long?) {
+        if (releaseId != null && releaseId > 0L) {
+            video.invalidateAnilibria(releaseId)
+        }
+    }
 
     /** Точные таймкоды опенинга, эндинга и повтора (AniSkip) по MAL id. */
     suspend fun skipTimes(malId: Long, episode: Int, episodeLengthSec: Int = 0) =

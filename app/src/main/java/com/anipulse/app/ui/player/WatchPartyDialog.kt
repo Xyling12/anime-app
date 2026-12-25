@@ -16,8 +16,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,12 +32,16 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -80,6 +82,23 @@ internal fun WatchPartyDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        val primaryFocus = remember { FocusRequester() }
+        val closeFocus = remember { FocusRequester() }
+
+        LaunchedEffect(isTv, room != null, isPlus) {
+            if (isTv) {
+                withFrameNanos {}
+                val focused = if (room != null || (isPlus && !busy)) {
+                    runCatching { primaryFocus.requestFocus() }.isSuccess
+                } else {
+                    false
+                }
+                if (!focused) {
+                    runCatching { closeFocus.requestFocus() }
+                }
+            }
+        }
+
         Surface(
             modifier = Modifier
                 .padding(horizontal = 16.dp, vertical = 12.dp)
@@ -117,7 +136,12 @@ internal fun WatchPartyDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    IconButton(onClick = onDismiss, modifier = Modifier.tvFocusHighlight(CircleShape)) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .focusRequester(closeFocus)
+                            .tvFocusHighlight(CircleShape),
+                    ) {
                         Icon(Icons.Filled.Close, contentDescription = "Закрыть")
                     }
                 }
@@ -147,6 +171,7 @@ internal fun WatchPartyDialog(
                                     enabled = !busy,
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .focusRequester(primaryFocus)
                                         .tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1f),
                                 ) {
                                     Text(if (busy) "Создаём…" else "Создать комнату (серия $episode)")
@@ -188,7 +213,9 @@ internal fun WatchPartyDialog(
                                     },
                                     label = { Text("Код (6 символов)") },
                                     singleLine = true,
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1f),
                                 )
                                 Button(
                                     onClick = { onJoinRoom(codeInput) },
@@ -234,7 +261,9 @@ internal fun WatchPartyDialog(
                                             cm?.setPrimaryClip(ClipData.newPlainText("AniPulse Room", shareUrl))
                                             Toast.makeText(context, "Ссылка скопирована: ${room.code}", Toast.LENGTH_SHORT).show()
                                         },
-                                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1f),
+                                        modifier = Modifier
+                                            .focusRequester(primaryFocus)
+                                            .tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1f),
                                     ) { Text("Копировать") }
                                     if (!isTv) {
                                         OutlinedButton(
@@ -287,14 +316,13 @@ internal fun WatchPartyDialog(
                                 modifier = Modifier.padding(12.dp),
                             )
                         } else {
-                            LazyColumn(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(max = 170.dp)
                                     .padding(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                items(room.messages.takeLast(20), key = { it.id }) { m ->
+                                room.messages.takeLast(20).forEach { m ->
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -329,7 +357,9 @@ internal fun WatchPartyDialog(
                                 onValueChange = { chatInput = it.take(280) },
                                 label = { Text("Сообщение в комнату") },
                                 singleLine = true,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1f),
                             )
                             Button(
                                 onClick = {

@@ -43,7 +43,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.anipulse.app.data.GatewayApi
-import com.anipulse.app.data.FriendActionRequest
 import com.anipulse.app.data.UserCard
 import com.anipulse.app.data.BlockRequest
 import com.anipulse.app.data.ReportRequest

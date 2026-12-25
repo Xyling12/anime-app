@@ -15,6 +15,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -28,23 +29,36 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Dns
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import okhttp3.ResponseBody
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
+import java.net.UnknownHostException
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.coroutineContext
+import kotlin.coroutines.resumeWithException
 
 @Serializable
 data class DownloadedItem(
@@ -71,8 +85,29 @@ class DownloadManager @Inject constructor(
     private val settings: com.anipulse.app.data.SettingsStore,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
-    /** Отдельный клиент без HTTP-кэша, чтобы HLS-сегменты (сотни МБ) не вытесняли кэш API и постеров. */
-    private val downloadClient = client.newBuilder().cache(null).build()
+
+    /** DNS-фильтр на уровне сокета: отсекает DNS-rebinding и приватные/резервные IP до подключения. */
+    private val publicOnlyDns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val addresses = Dns.SYSTEM.lookup(hostname)
+            if (addresses.isEmpty() || addresses.any { !isPublicAddress(it) }) {
+                throw BlockedHostException("Загрузка с локального или приватного адреса запрещена")
+            }
+            return addresses
+        }
+    }
+
+    /**
+     * Отдельный клиент без HTTP-кэша, без авто-редиректов и с DNS-фильтром публичных IP:
+     * каждый redirect hop проверяется вручную (HTTPS + публичный IP + финальный base URL).
+     */
+    private val downloadClient = client.newBuilder()
+        .cache(null)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .dns(publicOnlyDns)
+        .build()
+
     private val prefs = context.getSharedPreferences("anipulse_downloads", Context.MODE_PRIVATE)
     private val _events = MutableSharedFlow<DownloadEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<DownloadEvent> = _events.asSharedFlow()
@@ -100,12 +135,11 @@ class DownloadManager @Inject constructor(
     }
 
     private val inProgress = Collections.synchronizedSet(mutableSetOf<Pair<Long, Int>>())
+    private val activePartFiles = ConcurrentHashMap.newKeySet<String>()
     private val listLock = Any()
     private val concurrencySemaphore = Semaphore(MAX_CONCURRENT_DOWNLOADS)
 
     init {
-        // Версии до этого исправления сохраняли плейлист вместо видео. Такие «загрузки»
-        // не играют и не дают скачать серию заново — убираем их.
         scope.launch { pruneBroken() }
     }
 
@@ -153,10 +187,9 @@ class DownloadManager @Inject constructor(
             (current - valid.toSet()).forEach { File(downloadsDir, it.fileName).delete() }
             saveList(valid)
         }
-        // Удаляем осиротевшие *.part файлы после краша или принудительного закрытия процесса.
-        if (inProgress.isEmpty()) {
-            downloadsDir.listFiles { f -> f.isFile && f.name.endsWith(".part") }?.forEach { it.delete() }
-        }
+        // Удаляем только осиротевшие *.part файлы, никогда не трогая открытые прямо сейчас.
+        downloadsDir.listFiles { f -> f.isFile && f.name.endsWith(".part") && f.name !in activePartFiles }
+            ?.forEach { it.delete() }
     }
 
     /** Поставить серию в очередь WorkManager на скачивание. Повторное нажатие игнорируется. */
@@ -165,14 +198,24 @@ class DownloadManager @Inject constructor(
         episode: Int,
         title: String,
         dubTitle: String,
-        streamUrl: String,
+        streamUrl: String = "",
         posterId: String? = null,
         image: String? = null,
+        dubId: String? = null,
+        dubSource: String? = null,
+        dubRef: String? = null,
+        targetQuality: Int = 0,
+        preferFullHd: Boolean = false,
     ) {
-        try {
-            HlsPlaylist.requireHttpsUrl(streamUrl)
-        } catch (e: HlsPlaylist.UnsupportedPlaylistException) {
-            reportError(animeId, episode, e.message ?: "Эту серию нельзя скачать")
+        if (streamUrl.isNotBlank()) {
+            try {
+                HlsPlaylist.requireHttpsUrl(streamUrl)
+            } catch (e: HlsPlaylist.UnsupportedPlaylistException) {
+                reportError(animeId, episode, e.message ?: "Эту серию нельзя скачать")
+                return
+            }
+        } else if (dubSource.isNullOrBlank() || dubRef.isNullOrBlank()) {
+            reportError(animeId, episode, "Не удалось получить ссылку на видео. Попробуйте другую озвучку")
             return
         }
 
@@ -192,9 +235,15 @@ class DownloadManager @Inject constructor(
                     EpisodeDownloadWorker.KEY_STREAM_URL to streamUrl,
                     EpisodeDownloadWorker.KEY_POSTER_ID to posterId,
                     EpisodeDownloadWorker.KEY_IMAGE to image,
+                    EpisodeDownloadWorker.KEY_DUB_ID to dubId,
+                    EpisodeDownloadWorker.KEY_DUB_SOURCE to dubSource,
+                    EpisodeDownloadWorker.KEY_DUB_REF to dubRef,
+                    EpisodeDownloadWorker.KEY_TARGET_QUALITY to targetQuality,
+                    EpisodeDownloadWorker.KEY_PREFER_FULL_HD to preferFullHd,
                 )
             )
             .addTag(workName(animeId, episode))
+            .addTag(EpisodeDownloadWorker.TAG_DOWNLOAD_ALL)
             .build()
 
         try {
@@ -215,6 +264,13 @@ class DownloadManager @Inject constructor(
         runCatching { workManager.cancelUniqueWork(workName(animeId, episode)) }
     }
 
+    /** Отменить все активные и запланированные фоновые загрузки (например, при выходе из аккаунта). */
+    fun cancelAllActiveDownloads() {
+        runCatching { workManager.cancelAllWorkByTag(EpisodeDownloadWorker.TAG_DOWNLOAD_ALL) }
+        val activeKeys = activeDownloads.value.keys.toSet()
+        activeKeys.forEach { (animeId, episode) -> cancelDownload(animeId, episode) }
+    }
+
     internal suspend fun runWorkerDownload(
         animeId: Long,
         episode: Int,
@@ -223,18 +279,65 @@ class DownloadManager @Inject constructor(
         streamUrl: String,
         posterId: String?,
         image: String?,
+        resolveStreamUrl: (suspend (forceRefresh: Boolean) -> String?)? = null,
         onProgressPercent: suspend (Int) -> Unit,
     ): Boolean {
         val key = animeId to episode
         inProgress.add(key)
         return try {
             concurrencySemaphore.withPermit {
-                download(animeId, episode, title, dubTitle, streamUrl, posterId, image, onProgressPercent)
+                var effectiveUrl = streamUrl.ifBlank {
+                    resolveStreamUrl?.invoke(false).orEmpty()
+                }
+                if (effectiveUrl.isBlank()) {
+                    reportError(animeId, episode, "Не удалось получить ссылку на видео. Попробуйте другую озвучку")
+                    false
+                } else {
+                    var attempt = 0
+                    var succeeded = false
+                    while (true) {
+                        val outcome = download(
+                            animeId = animeId,
+                            episode = episode,
+                            title = title,
+                            dubTitle = dubTitle,
+                            streamUrl = effectiveUrl,
+                            posterId = posterId,
+                            image = image,
+                            suppressErrorEvent = attempt == 0 && resolveStreamUrl != null,
+                            onProgressPercent = onProgressPercent,
+                        )
+                        if (outcome.success) {
+                            succeeded = true
+                            break
+                        }
+                        val expired = outcome.httpCode == 403 || outcome.httpCode == 410
+                        if (attempt == 0 && expired && resolveStreamUrl != null) {
+                            val freshUrl = resolveStreamUrl.invoke(true)
+                            if (!freshUrl.isNullOrBlank()) {
+                                attempt++
+                                effectiveUrl = freshUrl
+                                continue
+                            }
+                        }
+                        if (attempt == 0 && resolveStreamUrl != null) {
+                            reportError(animeId, episode, outcome.errorMessage ?: "Не удалось скачать серию")
+                        }
+                        break
+                    }
+                    succeeded
+                }
             }
         } finally {
             inProgress.remove(key)
         }
     }
+
+    private data class DownloadOutcome(
+        val success: Boolean,
+        val httpCode: Int? = null,
+        val errorMessage: String? = null,
+    )
 
     private suspend fun download(
         animeId: Long,
@@ -244,15 +347,18 @@ class DownloadManager @Inject constructor(
         streamUrl: String,
         posterId: String?,
         image: String?,
+        suppressErrorEvent: Boolean = false,
         onProgressPercent: suspend (Int) -> Unit,
-    ): Boolean {
+    ): DownloadOutcome {
         if (availableBytes() < LOW_SPACE_BYTES) {
-            reportError(animeId, episode, "Не хватает места на устройстве")
-            return false
+            val msg = "Не хватает места на устройстве"
+            if (!suppressErrorEvent) reportError(animeId, episode, msg)
+            return DownloadOutcome(false, errorMessage = msg)
         }
         onProgressPercent(0)
         val baseName = "${animeId}_ep${episode}_${System.currentTimeMillis()}"
         val partFile = File(downloadsDir, "$baseName.part")
+        activePartFiles.add(partFile.name)
         var lastPercent = 0
         val onProgress: suspend (Int) -> Unit = { percent ->
             val clamped = percent.coerceIn(0, 100)
@@ -287,14 +393,21 @@ class DownloadManager @Inject constructor(
                 )
             }
             _events.tryEmit(DownloadEvent.Completed(animeId, episode))
-            true
+            DownloadOutcome(true)
         } catch (e: CancellationException) {
             partFile.delete()
             throw e
         } catch (e: Exception) {
             partFile.delete()
-            reportError(animeId, episode, userMessage(e))
-            false
+            val msg = userMessage(e)
+            if (!suppressErrorEvent) reportError(animeId, episode, msg)
+            DownloadOutcome(
+                success = false,
+                httpCode = (e as? HttpStatusException)?.code,
+                errorMessage = msg,
+            )
+        } finally {
+            activePartFiles.remove(partFile.name)
         }
     }
 
@@ -307,25 +420,26 @@ class DownloadManager @Inject constructor(
      * копируется как есть; плейлист HLS — скачиваются и склеиваются его кусочки.
      */
     private suspend fun writeEpisode(url: String, out: OutputStream, onProgress: suspend (Int) -> Unit): String {
-        val safeUrl = HlsPlaylist.requireHttpsUrl(url)
-        val playlist = downloadClient.newCall(Request.Builder().url(safeUrl).build()).execute().use { response ->
+        val (playlist, finalPlaylistUrl) = executeWithSafeRedirects(url).use { response ->
             if (!response.isSuccessful) throw HttpStatusException(response.code)
             val body = response.body ?: throw IOException("Пустой ответ сервера")
+            val finalUrl = response.request.url.toString()
             if (!HlsPlaylist.looksLikePlaylist(response.peekBody(64).string())) {
                 copyWithProgress(body, out, onProgress)
                 return "mp4"
             }
-            readBoundedBytes(body, MAX_PLAYLIST_BYTES, "Плейлист слишком большой").toString(Charsets.UTF_8)
+            readBoundedBytes(body, MAX_PLAYLIST_BYTES, "Плейлист слишком большой").toString(Charsets.UTF_8) to finalUrl
         }
 
-        var media = HlsPlaylist.parse(playlist, safeUrl)
+        var media = HlsPlaylist.parse(playlist, finalPlaylistUrl)
         if (media is HlsPlaylist.Parsed.Master) {
             val variantUrl = media.variantUrl
-            val variantText = String(
-                fetch(variantUrl, MAX_PLAYLIST_BYTES, "Плейлист слишком большой"),
-                Charsets.UTF_8,
+            val (variantBytes, finalVariantUrl) = fetchWithFinalUrl(
+                variantUrl,
+                MAX_PLAYLIST_BYTES,
+                "Плейлист слишком большой",
             )
-            media = HlsPlaylist.parse(variantText, variantUrl)
+            media = HlsPlaylist.parse(String(variantBytes, Charsets.UTF_8), finalVariantUrl)
         }
         if (media !is HlsPlaylist.Parsed.Media) {
             throw HlsPlaylist.UnsupportedPlaylistException("Не удалось разобрать плейлист серии")
@@ -347,6 +461,60 @@ class DownloadManager @Inject constructor(
         }
         // С #EXT-X-MAP кусочки — фрагменты MP4, без него — MPEG-TS.
         return if (media.initSegment != null) "mp4" else "ts"
+    }
+
+    private suspend fun executeWithSafeRedirects(initialUrl: String): Response {
+        var currentUrl = HlsPlaylist.requireHttpsUrl(initialUrl)
+        for (hop in 0..MAX_REDIRECTS) {
+            coroutineContext.ensureActive()
+            val parsed = currentUrl.toHttpUrlOrNull()
+                ?: throw HlsPlaylist.UnsupportedPlaylistException("Некорректная ссылка на видео")
+            validateDownloadHost(parsed)
+            val response = awaitCall(downloadClient.newCall(Request.Builder().url(parsed).build()))
+            if (response.code in REDIRECT_CODES) {
+                val location = response.header("Location")
+                response.close()
+                if (location.isNullOrBlank()) {
+                    throw IOException("Сервер вернул пустое перенаправление")
+                }
+                if (hop >= MAX_REDIRECTS) {
+                    throw IOException("Слишком много перенаправлений")
+                }
+                val next = parsed.resolve(location)
+                    ?: throw HlsPlaylist.UnsupportedPlaylistException("Некорректное перенаправление")
+                if (!next.isHttps) {
+                    throw HlsPlaylist.UnsupportedPlaylistException("Небезопасное перенаправление по HTTP")
+                }
+                currentUrl = next.toString()
+                continue
+            }
+            return response
+        }
+        throw IOException("Слишком много перенаправлений")
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun awaitCall(call: Call): Response = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { runCatching { call.cancel() } }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) cont.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                if (cont.isActive) {
+                    cont.resume(response) { response.close() }
+                } else {
+                    response.close()
+                }
+            }
+        })
+    }
+
+    private fun validateDownloadHost(url: HttpUrl) {
+        if (!url.isHttps || url.host.isBlank()) {
+            throw HlsPlaylist.UnsupportedPlaylistException("Небезопасная ссылка на видео")
+        }
     }
 
     private suspend fun readBoundedBytes(
@@ -408,27 +576,35 @@ class DownloadManager @Inject constructor(
         }
     }
 
-    /**
-     * Кусочек целиком в память (1–2 МБ), и только потом в файл: при обрыве на
-     * середине повтор не допишет в склейку половину кусочка дважды.
-     */
     private suspend fun fetch(
         url: String,
         maxBytes: Int = MAX_SEGMENT_BYTES,
         overflowMessage: String = "Фрагмент видео слишком большой",
-    ): ByteArray {
+    ): ByteArray = fetchWithFinalUrl(url, maxBytes, overflowMessage).first
+
+    /**
+     * Кусочек целиком в память (1–2 МБ), и только потом в файл: при обрыве на
+     * середине повтор не допишет в склейку половину кусочка дважды.
+     */
+    private suspend fun fetchWithFinalUrl(
+        url: String,
+        maxBytes: Int = MAX_SEGMENT_BYTES,
+        overflowMessage: String = "Фрагмент видео слишком большой",
+    ): Pair<ByteArray, String> {
         val safeUrl = HlsPlaylist.requireHttpsUrl(url)
         var lastError: IOException? = null
         repeat(FETCH_ATTEMPTS) { attempt ->
             coroutineContext.ensureActive()
             try {
-                downloadClient.newCall(Request.Builder().url(safeUrl).build()).execute().use { response ->
+                executeWithSafeRedirects(safeUrl).use { response ->
                     if (!response.isSuccessful) throw HttpStatusException(response.code)
                     val body = response.body ?: throw IOException("Пустой ответ сервера")
-                    return readBoundedBytes(body, maxBytes, overflowMessage)
+                    val finalUrl = response.request.url.toString()
+                    return readBoundedBytes(body, maxBytes, overflowMessage) to finalUrl
                 }
             } catch (e: IOException) {
-                // 4xx, кроме 429, повтором не лечится — ссылка недействительна.
+                // 4xx, кроме 429, и заблокированные приватные хосты повтором не лечатся.
+                if (e is BlockedHostException) throw e
                 if (e is HttpStatusException && e.code in 400..499 && e.code != 429) throw e
                 lastError = e
             }
@@ -443,6 +619,7 @@ class DownloadManager @Inject constructor(
     }.getOrElse { downloadsDir.usableSpace }
 
     private fun userMessage(e: Exception): String = when {
+        e is BlockedHostException -> e.message ?: "Загрузка с локального или приватного адреса запрещена"
         e is HlsPlaylist.UnsupportedPlaylistException -> e.message ?: "Эту серию нельзя скачать"
         e is HttpStatusException -> "Сервер видео ответил ошибкой ${e.code}. Попробуйте другую озвучку"
         availableBytes() < LOW_SPACE_BYTES -> "Не хватает места на устройстве"
@@ -475,22 +652,26 @@ class DownloadManager @Inject constructor(
 
     /** Полная очистка офлайн-хранилища. */
     fun deleteAllDownloads(): Int {
+        cancelAllActiveDownloads()
         val currentKeys = _downloadedList.value.map { it.animeId to it.episode }.toSet()
-        val activeKeys = activeDownloads.value.keys.toSet()
-        (currentKeys + activeKeys).forEach { (animeId, episode) -> cancelDownload(animeId, episode) }
+        currentKeys.forEach { (animeId, episode) -> cancelDownload(animeId, episode) }
         return synchronized(listLock) {
             val current = loadFromPrefs()
             current.forEach { File(downloadsDir, it.fileName).delete() }
-            downloadsDir.listFiles { f -> f.isFile && f.name.endsWith(".part") }?.forEach { it.delete() }
+            downloadsDir.listFiles { f -> f.isFile && f.name.endsWith(".part") && f.name !in activePartFiles }
+                ?.forEach { it.delete() }
             if (current.isNotEmpty()) saveList(emptyList())
             current.size
         }
     }
 
     private class HttpStatusException(val code: Int) : IOException("HTTP $code")
+    private class BlockedHostException(message: String) : UnknownHostException(message)
 
     companion object {
         private val WORK_TAG = Regex("download_(\\d+)_ep(\\d+)")
+        private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
+        const val MAX_REDIRECTS = 5
         const val FETCH_ATTEMPTS = 3
         const val RETRY_DELAY_MS = 1_000L
         const val LOW_SPACE_BYTES = 50L * 1024 * 1024
@@ -502,5 +683,31 @@ class DownloadManager @Inject constructor(
         const val SPACE_CHECK_INTERVAL_BYTES = 16L * 1024 * 1024
 
         fun workName(animeId: Long, episode: Int): String = "download_${animeId}_ep${episode}"
+
+        internal fun isPublicAddress(addr: InetAddress): Boolean {
+            if (
+                addr.isAnyLocalAddress ||
+                addr.isLoopbackAddress ||
+                addr.isLinkLocalAddress ||
+                addr.isSiteLocalAddress ||
+                addr.isMulticastAddress
+            ) {
+                return false
+            }
+            val bytes = addr.address
+            if (addr is Inet4Address && bytes.size == 4) {
+                val b0 = bytes[0].toInt() and 0xFF
+                val b1 = bytes[1].toInt() and 0xFF
+                if (b0 == 0) return false // 0.0.0.0/8
+                if (b0 == 100 && (b1 and 0xC0) == 64) return false // 100.64.0.0/10 CGNAT
+                if (b0 == 169 && b1 == 254) return false // 169.254.0.0/16
+                if (b0 == 198 && (b1 and 0xFE) == 18) return false // 198.18.0.0/15 benchmarking
+                if (b0 >= 240) return false // 240.0.0.0/4 reserved & broadcast
+            } else if (addr is Inet6Address && bytes.size == 16) {
+                val first = bytes[0].toInt() and 0xFF
+                if ((first and 0xFE) == 0xFC) return false // fc00::/7 Unique Local
+            }
+            return true
+        }
     }
 }

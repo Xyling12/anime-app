@@ -181,6 +181,7 @@ internal fun EpisodeDownloadsDialog(
                         val focusModifier = if (episode == startEpisode) Modifier.focusRequester(initialFocus) else Modifier
                         if (episode == startEpisode && pendingFocus) {
                             LaunchedEffect(Unit) {
+                                androidx.compose.runtime.withFrameNanos {}
                                 runCatching { initialFocus.requestFocus() }
                                 pendingFocus = false
                             }
@@ -246,6 +247,13 @@ internal fun EpisodeDownloadsDialog(
     }
 
     if (confirmSeasonBatch) {
+        val batchFocus = remember { FocusRequester() }
+        LaunchedEffect(isTv) {
+            if (isTv) {
+                androidx.compose.runtime.withFrameNanos {}
+                runCatching { batchFocus.requestFocus() }
+            }
+        }
         AlertDialog(
             onDismissRequest = { confirmSeasonBatch = false },
             title = { Text("Скачать $seasonCount серий?") },
@@ -262,13 +270,22 @@ internal fun EpisodeDownloadsDialog(
                         confirmSeasonBatch = false
                         onDownloadSeason()
                     },
-                    modifier = Modifier.tvFocusHighlight(CircleShape),
+                    modifier = Modifier
+                        .focusRequester(batchFocus)
+                        .tvFocusHighlight(CircleShape),
                 ) { Text("Скачать") }
             },
         )
     }
 
     deleteEpisode?.let { episode ->
+        val deleteCancelFocus = remember { FocusRequester() }
+        LaunchedEffect(isTv, episode) {
+            if (isTv) {
+                androidx.compose.runtime.withFrameNanos {}
+                runCatching { deleteCancelFocus.requestFocus() }
+            }
+        }
         AlertDialog(
             onDismissRequest = { deleteEpisode = null },
             title = { Text("Удалить серию $episode?") },
@@ -276,7 +293,9 @@ internal fun EpisodeDownloadsDialog(
             dismissButton = {
                 TextButton(
                     onClick = { deleteEpisode = null },
-                    modifier = Modifier.tvFocusHighlight(CircleShape),
+                    modifier = Modifier
+                        .focusRequester(deleteCancelFocus)
+                        .tvFocusHighlight(CircleShape),
                 ) { Text("Отмена") }
             },
             confirmButton = {

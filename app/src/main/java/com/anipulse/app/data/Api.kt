@@ -11,6 +11,14 @@ object Api {
     const val FALLBACK_PORT = 8443
     val TRUSTED_HOSTS = setOf(PRIMARY_HOST, FALLBACK_HOST)
 
+    /** Проверяет, что URL относится к доверенному шлюзу AniPulse (HTTPS и ожидаемый порт). */
+    fun isTrustedGatewayUrl(url: okhttp3.HttpUrl): Boolean {
+        if (!url.isHttps) return false
+        val host = url.host.lowercase()
+        return (host == PRIMARY_HOST && url.port == 443) ||
+            (host == FALLBACK_HOST && url.port == FALLBACK_PORT)
+    }
+
     /** Выставляется GatewayFailoverInterceptor, когда приложение перешло на зеркало под VPN. */
     @Volatile
     var useFallback: Boolean = false

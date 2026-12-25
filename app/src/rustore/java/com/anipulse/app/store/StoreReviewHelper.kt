@@ -14,6 +14,7 @@ object StoreReviewHelper {
         onPromptAttempted: () -> Unit,
         onReviewLaunched: () -> Unit,
     ) {
+        if (com.anipulse.app.data.ClientTelemetry.detectInstallSource(activity) == "yandex_tv") return
         onPromptAttempted()
         val manager = runCatching { RuStoreReviewManagerFactory.create(activity) }.getOrNull() ?: return
         manager.requestReviewFlow()

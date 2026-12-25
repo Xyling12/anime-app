@@ -195,6 +195,31 @@ jobs:
           EOF
           chmod +x ./gradlew
           ./gradlew :app:dependencies --init-script /tmp/trivy-gradle-lock.init.gradle --configuration directReleaseRuntimeClasspath --write-locks --no-daemon
+          mv app/gradle.lockfile /tmp/gradle.lockfile.direct
+          ./gradlew :app:dependencies --init-script /tmp/trivy-gradle-lock.init.gradle --configuration rustoreReleaseRuntimeClasspath --write-locks --no-daemon
+          python3 - <<'PY'
+          from pathlib import Path
+          entries: dict[str, set[str]] = {}
+          header: list[str] = []
+          for src in (Path("/tmp/gradle.lockfile.direct"), Path("app/gradle.lockfile")):
+              if not src.exists():
+                  raise SystemExit(f"Missing Gradle lockfile: {src}")
+              for line in src.read_text(encoding="utf-8").splitlines():
+                  if line.startswith("#"):
+                      if src.name == "gradle.lockfile" and line not in header:
+                          header.append(line)
+                      continue
+                  if not line or line.startswith("empty="):
+                      continue
+                  pkg, _, cfgs = line.partition("=")
+                  entries.setdefault(pkg, set()).update(c for c in cfgs.split(",") if c)
+          all_cfgs = {c for cfgs in entries.values() for c in cfgs}
+          missing = {"directReleaseRuntimeClasspath", "rustoreReleaseRuntimeClasspath"} - all_cfgs
+          if missing:
+              raise SystemExit(f"Missing expected Gradle lockfile configurations: {sorted(missing)}")
+          out = header + [f"{pkg}={','.join(sorted(cfgs))}" for pkg, cfgs in sorted(entries.items())] + ["empty="]
+          Path("app/gradle.lockfile").write_text("\n".join(out) + "\n", encoding="utf-8")
+          PY
 
       - name: Scan Gradle / Android dependencies for HIGH and CRITICAL CVEs
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0

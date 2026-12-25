@@ -126,6 +126,7 @@ data class ProfileState(
     val showLeaderboardDialog: Boolean = false,
 )
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @HiltViewModel
 class ProfileViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -137,6 +138,8 @@ class ProfileViewModel @Inject constructor(
     private val syncRepository: com.anipulse.app.data.SyncRepository,
     private val okHttpClient: okhttp3.OkHttpClient,
     private val playbackSession: com.anipulse.app.data.video.PlaybackSession,
+    private val videoCache: com.anipulse.app.data.video.VideoCache,
+    private val downloadManager: com.anipulse.app.data.download.DownloadManager,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(
@@ -182,9 +185,19 @@ class ProfileViewModel @Inject constructor(
     private fun activeProfileQuery(): String? =
         com.anipulse.app.data.PlayerUiPrefs.getActiveProfileId(context).takeIf { it != "main" }
 
-    private fun extractHttpError(e: Throwable): String? =
-        (e as? retrofit2.HttpException)?.response()?.errorBody()?.string()
-            ?.let { body -> Regex("\"error\":\"([^\"]+)\"").find(body)?.groupValues?.get(1) }
+    private fun extractHttpError(e: Throwable): String? {
+        val raw = (e as? retrofit2.HttpException)?.response()?.errorBody()?.string() ?: return null
+        val fromJson = runCatching {
+            val obj = Json.parseToJsonElement(raw) as? JsonObject
+            (obj?.get("error") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+        return fromJson ?: Regex("\"error\"\\s*:\\s*\"([^\"]+)\"").find(raw)?.groupValues?.get(1)
+    }
+
+    private fun syncAccentFromSupporter(supporter: com.anipulse.app.data.SupporterInfoDto?) {
+        val serverAccent = if (supporter?.plusActive == true) supporter.accentTheme else "default"
+        com.anipulse.app.data.PlayerUiPrefs.setAccentTheme(context, serverAccent)
+    }
 
     fun prepareMomentPlayback(m: com.anipulse.app.data.MomentItemDto) {
         playbackSession.start(
@@ -297,9 +310,7 @@ class ProfileViewModel @Inject constructor(
         _state.update { it.copy(authBusy = true, authError = null) }
         viewModelScope.launch {
             val resp = runCatching { call() }.getOrElse { e ->
-                val msg = (e as? retrofit2.HttpException)?.response()?.errorBody()?.string()
-                    ?.let { body -> Regex("\"error\":\"([^\"]+)\"").find(body)?.groupValues?.get(1) }
-                com.anipulse.app.data.AuthResponse(error = msg ?: "Ошибка сети")
+                com.anipulse.app.data.AuthResponse(error = extractHttpError(e) ?: "Ошибка сети")
             }
             if (resp.token != null) {
                 settings.authToken = resp.token
@@ -316,6 +327,7 @@ class ProfileViewModel @Inject constructor(
                     settings.authEmail = resolvedEmail
                     settings.avatarId = me.avatar
                     settings.authAdmin = me.admin
+                    syncAccentFromSupporter(me.supporter)
                     _state.update {
                         it.copy(
                             userId = me.userId,
@@ -344,7 +356,8 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
-    fun logout() {
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
+    fun logout(deleteDownloads: Boolean = false) {
         val oldToken = settings.authToken
         tvQrPollJob?.cancel()
         tvQrPollJob = null
@@ -359,13 +372,30 @@ class ProfileViewModel @Inject constructor(
         runCatching { context.deleteSharedPreferences("anipulse_notify_state") }
         runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(context) }
         notifyAuthChanged()
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            if (!oldToken.isNullOrBlank()) {
-                runCatching { gateway.logout("Bearer $oldToken") }
-            }
+
+        // Локальная очистка выполняется первой в NonCancellable-корутине, не дожидаясь сети.
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
             runCatching { syncRepository.clearLocalData() }
             runCatching { okHttpClient.cache?.evictAll() }
+            runCatching { coil.Coil.imageLoader(context).memoryCache?.clear() }
+            runCatching { coil.Coil.imageLoader(context).diskCache?.clear() }
+            runCatching { videoCache.clear() }
+            runCatching { com.anipulse.app.data.CrashReporter.clearPendingCrash(context) }
+            runCatching { com.anipulse.app.data.PlayerUiPrefs.clearAccountScopedData(context) }
+            runCatching {
+                if (deleteDownloads) {
+                    downloadManager.deleteAllDownloads()
+                } else {
+                    downloadManager.cancelAllActiveDownloads()
+                }
+            }
             runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(context) }
+        }
+        // Отзыв токена на сервере — отдельная best-effort IO-корутина.
+        if (!oldToken.isNullOrBlank()) {
+            viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                runCatching { gateway.logout("Bearer $oldToken") }
+            }
         }
         _state.update {
             it.clearRankings().copy(
@@ -382,12 +412,17 @@ class ProfileViewModel @Inject constructor(
                 linked = emptyList(),
                 authBusy = false,
                 authError = null,
+                resetCodeSent = false,
                 avatarId = 0,
                 avatarRev = 0,
                 avatarUploadError = null,
                 emailVerified = true,
                 verifyBusy = false,
                 verifyMessage = null,
+                bindEmailBusy = false,
+                bindEmailCodeSent = false,
+                bindEmailError = null,
+                bindEmailSuccess = null,
                 resendCooldownSec = 0,
                 bio = "",
                 favoriteGenre = "",
@@ -395,8 +430,34 @@ class ProfileViewModel @Inject constructor(
                 profileSaveMessage = null,
                 admin = false,
                 analytics = null,
+                analyticsBusy = false,
+                adminSupporterBusy = false,
+                adminSupporterMessage = null,
+                adminSupporterError = null,
+                adminAnnActive = null,
+                adminAnnBusy = false,
+                adminAnnMessage = null,
+                adminAnnError = null,
                 supporter = null,
+                supporterSaveBusy = false,
+                supporterSaveMessage = null,
+                tgLinkBusy = false,
+                tgDeepLink = null,
+                tgLinkMessage = null,
+                shikiImportBusy = false,
+                shikiImportMessage = null,
                 moments = emptyList(),
+                familyProfiles = emptyList(),
+                activeProfileId = "main",
+                familyProfileBusy = false,
+                familyProfileMessage = null,
+                profileAnalytics = null,
+                customLists = emptyList(),
+                customListBusy = false,
+                customListMessage = null,
+                featureVotes = null,
+                featureVoteBusy = false,
+                featureVoteMessage = null,
                 tvQrCode = null,
                 tvQrUrl = null,
                 tvQrBusy = false,
@@ -430,13 +491,11 @@ class ProfileViewModel @Inject constructor(
                 )
             }
                 .onSuccess {
-                    logout()
+                    logout(deleteDownloads = true)
                     onSuccess()
                 }
                 .onFailure { e ->
-                    val msg = (e as? retrofit2.HttpException)?.response()?.errorBody()?.string()
-                        ?.let { body -> Regex("\"error\":\"([^\"]+)\"").find(body)?.groupValues?.get(1) }
-                    _state.update { it.copy(authBusy = false, authError = msg ?: "Не удалось удалить аккаунт") }
+                    _state.update { it.copy(authBusy = false, authError = extractHttpError(e) ?: "Не удалось удалить аккаунт") }
                 }
         }
     }
@@ -468,9 +527,7 @@ class ProfileViewModel @Inject constructor(
                     onSuccess()
                 }
             }.onFailure { e ->
-                val msg = (e as? retrofit2.HttpException)?.response()?.errorBody()?.string()
-                    ?.let { body -> Regex("\"error\":\"([^\"]+)\"").find(body)?.groupValues?.get(1) }
-                _state.update { it.copy(authBusy = false, authError = msg ?: "Не удалось отвязать сервис") }
+                _state.update { it.copy(authBusy = false, authError = extractHttpError(e) ?: "Не удалось отвязать сервис") }
             }
         }
     }
@@ -483,8 +540,13 @@ class ProfileViewModel @Inject constructor(
     fun logoutAllDevices() {
         val token = settings.authToken ?: return
         viewModelScope.launch {
-            runCatching { gateway.logoutAll("Bearer $token") }
-            logout()
+            try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                    runCatching { gateway.logoutAll("Bearer $token") }
+                }
+            } finally {
+                logout()
+            }
         }
     }
 
@@ -497,9 +559,7 @@ class ProfileViewModel @Inject constructor(
             runCatching { gateway.forgotPassword(com.anipulse.app.data.ForgotRequest(email.trim())) }
                 .onSuccess { _state.update { it.copy(authBusy = false, resetCodeSent = true) } }
                 .onFailure { e ->
-                    val msg = (e as? retrofit2.HttpException)?.response()?.errorBody()?.string()
-                        ?.let { body -> Regex("\"error\":\"([^\"]+)\"").find(body)?.groupValues?.get(1) }
-                    _state.update { it.copy(authBusy = false, authError = msg ?: "Ошибка сети") }
+                    _state.update { it.copy(authBusy = false, authError = extractHttpError(e) ?: "Ошибка сети") }
                 }
         }
     }
@@ -620,9 +680,7 @@ class ProfileViewModel @Inject constructor(
             runCatching { gateway.sendBugReport(settings.authToken?.let { "Bearer $it" }, body) }
                 .onSuccess { _state.update { it.copy(bugReportBusy = false, bugReportSent = true) } }
                 .onFailure { e ->
-                    val msg = (e as? retrofit2.HttpException)?.response()?.errorBody()?.string()
-                        ?.let { body -> Regex("\"error\":\"([^\"]+)\"").find(body)?.groupValues?.get(1) }
-                    _state.update { it.copy(bugReportBusy = false, bugReportError = msg ?: "Ошибка сети") }
+                    _state.update { it.copy(bugReportBusy = false, bugReportError = extractHttpError(e) ?: "Ошибка сети") }
                 }
         }
     }
@@ -744,9 +802,7 @@ class ProfileViewModel @Inject constructor(
                     }
                 }
                 .onFailure { e ->
-                    val msg = (e as? retrofit2.HttpException)?.response()?.errorBody()?.string()
-                        ?.let { body -> Regex("\"error\":\"([^\"]+)\"").find(body)?.groupValues?.get(1) }
-                    _state.update { it.copy(verifyBusy = false, verifyMessage = msg ?: "Неверный или устаревший код") }
+                    _state.update { it.copy(verifyBusy = false, verifyMessage = extractHttpError(e) ?: "Неверный или устаревший код") }
                 }
         }
     }
@@ -765,9 +821,7 @@ class ProfileViewModel @Inject constructor(
                     }
                 }
                 .onFailure { e ->
-                    val msg = (e as? retrofit2.HttpException)?.response()?.errorBody()?.string()
-                        ?.let { body -> Regex("\"error\":\"([^\"]+)\"").find(body)?.groupValues?.get(1) }
-                    _state.update { it.copy(verifyBusy = false, verifyMessage = msg ?: "Не удалось отправить код") }
+                    _state.update { it.copy(verifyBusy = false, verifyMessage = extractHttpError(e) ?: "Не удалось отправить код") }
                 }
         }
     }
@@ -795,8 +849,8 @@ class ProfileViewModel @Inject constructor(
                         profileSaveMessage = "Сохранено",
                     )
                 }
-            }.onFailure {
-                _state.update { it.copy(profileSaveBusy = false, profileSaveMessage = "Не удалось сохранить профиль") }
+            }.onFailure { e ->
+                _state.update { it.copy(profileSaveBusy = false, profileSaveMessage = extractHttpError(e) ?: "Не удалось сохранить профиль") }
             }
         }
     }
@@ -838,6 +892,7 @@ class ProfileViewModel @Inject constructor(
                             settings.authEmail = me.email
                             settings.avatarId = me.avatar
                             settings.authAdmin = me.admin
+                            syncAccentFromSupporter(me.supporter)
                             _state.update {
                                 it.copy(
                                     userId = me.userId,
@@ -916,9 +971,7 @@ class ProfileViewModel @Inject constructor(
                     }
                 }
                 .onFailure { e ->
-                    val msg = (e as? retrofit2.HttpException)?.response()?.errorBody()?.string()
-                        ?.let { body -> Regex("\"error\":\"([^\"]+)\"").find(body)?.groupValues?.get(1) }
-                    _state.update { it.copy(avatarUploadError = msg ?: "Не удалось загрузить — проверьте соединение") }
+                    _state.update { it.copy(avatarUploadError = extractHttpError(e) ?: "Не удалось загрузить — проверьте соединение") }
                 }
         }
     }
@@ -1046,7 +1099,7 @@ class ProfileViewModel @Inject constructor(
                     _state.update { it.copy(adminAnnBusy = false, adminAnnError = res.error ?: "Ошибка публикации") }
                 }
             }.onFailure { err ->
-                _state.update { it.copy(adminAnnBusy = false, adminAnnError = err.message ?: "Ошибка сети") }
+                _state.update { it.copy(adminAnnBusy = false, adminAnnError = extractHttpError(err) ?: err.message ?: "Ошибка сети") }
             }
         }
     }
@@ -1067,7 +1120,7 @@ class ProfileViewModel @Inject constructor(
                     _state.update { it.copy(adminAnnBusy = false, adminAnnError = res.error ?: "Ошибка снятия") }
                 }
             }.onFailure { err ->
-                _state.update { it.copy(adminAnnBusy = false, adminAnnError = err.message ?: "Ошибка сети") }
+                _state.update { it.copy(adminAnnBusy = false, adminAnnError = extractHttpError(err) ?: err.message ?: "Ошибка сети") }
             }
         }
     }
@@ -1111,7 +1164,7 @@ class ProfileViewModel @Inject constructor(
                 _state.update {
                     it.copy(
                         adminSupporterBusy = false,
-                        adminSupporterError = err.message ?: "Ошибка сети",
+                        adminSupporterError = extractHttpError(err) ?: err.message ?: "Ошибка сети",
                     )
                 }
             }
@@ -1161,11 +1214,11 @@ class ProfileViewModel @Inject constructor(
                     notifyAuthChanged()
                     refreshStatsAndLeaderboard()
                 }
-            }.onFailure {
+            }.onFailure { e ->
                 _state.update {
                     it.copy(
                         supporterSaveBusy = false,
-                        supporterSaveMessage = "Не удалось сохранить настройки",
+                        supporterSaveMessage = extractHttpError(e) ?: "Не удалось сохранить настройки",
                     )
                 }
             }
@@ -1193,8 +1246,8 @@ class ProfileViewModel @Inject constructor(
                         it.copy(tgLinkBusy = false, tgLinkMessage = res.error ?: "Не удалось создать ссылку")
                     }
                 }
-            }.onFailure {
-                _state.update { it.copy(tgLinkBusy = false, tgLinkMessage = "Ошибка сети") }
+            }.onFailure { e ->
+                _state.update { it.copy(tgLinkBusy = false, tgLinkMessage = extractHttpError(e) ?: "Ошибка сети") }
             }
         }
     }
@@ -1213,8 +1266,8 @@ class ProfileViewModel @Inject constructor(
                     )
                 }
                 if (res.ok) notifyAuthChanged()
-            }.onFailure {
-                _state.update { it.copy(tgLinkBusy = false, tgLinkMessage = "Ошибка сети") }
+            }.onFailure { e ->
+                _state.update { it.copy(tgLinkBusy = false, tgLinkMessage = extractHttpError(e) ?: "Ошибка сети") }
             }
         }
     }
@@ -1230,8 +1283,8 @@ class ProfileViewModel @Inject constructor(
                         tgLinkMessage = if (res.ok) "Тестовое сообщение отправлено в ЛС от @anipulsetv_bot" else "Не удалось отправить проверку",
                     )
                 }
-            }.onFailure {
-                _state.update { it.copy(tgLinkBusy = false, tgLinkMessage = "Ошибка сети или слишком частая проверка") }
+            }.onFailure { e ->
+                _state.update { it.copy(tgLinkBusy = false, tgLinkMessage = extractHttpError(e) ?: "Ошибка сети или слишком частая проверка") }
             }
         }
     }
@@ -1427,7 +1480,7 @@ class ProfileViewModel @Inject constructor(
                 refreshMoments()
                 notifyAuthChanged()
             }.onFailure { e ->
-                _state.update { it.copy(familyProfileBusy = false, familyProfileMessage = e.message ?: "Не удалось переключить профиль") }
+                _state.update { it.copy(familyProfileBusy = false, familyProfileMessage = extractHttpError(e) ?: e.message ?: "Не удалось переключить профиль") }
             }
         }
     }
@@ -1455,7 +1508,7 @@ class ProfileViewModel @Inject constructor(
                     )
                 }
             }.onFailure { e ->
-                _state.update { it.copy(familyProfileBusy = false, familyProfileMessage = e.message ?: "Ошибка сети") }
+                _state.update { it.copy(familyProfileBusy = false, familyProfileMessage = extractHttpError(e) ?: e.message ?: "Ошибка сети") }
             }
         }
     }
@@ -1484,8 +1537,8 @@ class ProfileViewModel @Inject constructor(
                         familyProfileMessage = if (res.ok) "Профиль удалён" else (res.error ?: "Не удалось удалить"),
                     )
                 }
-            }.onFailure {
-                _state.update { it.copy(familyProfileBusy = false, familyProfileMessage = "Ошибка сети") }
+            }.onFailure { e ->
+                _state.update { it.copy(familyProfileBusy = false, familyProfileMessage = extractHttpError(e) ?: "Ошибка сети") }
             }
         }
     }
@@ -1512,8 +1565,8 @@ class ProfileViewModel @Inject constructor(
                         customListMessage = if (res.ok) "Подборка «$title» создана" else (res.error ?: "Не удалось создать"),
                     )
                 }
-            }.onFailure {
-                _state.update { it.copy(customListBusy = false, customListMessage = "Ошибка сети") }
+            }.onFailure { e ->
+                _state.update { it.copy(customListBusy = false, customListMessage = extractHttpError(e) ?: "Ошибка сети") }
             }
         }
     }
@@ -1535,8 +1588,8 @@ class ProfileViewModel @Inject constructor(
                         customListMessage = if (res.ok) "Подборка удалена" else res.error,
                     )
                 }
-            }.onFailure {
-                _state.update { it.copy(customListBusy = false, customListMessage = "Ошибка сети") }
+            }.onFailure { e ->
+                _state.update { it.copy(customListBusy = false, customListMessage = extractHttpError(e) ?: "Ошибка сети") }
             }
         }
     }
@@ -1556,9 +1609,7 @@ class ProfileViewModel @Inject constructor(
                     )
                 }
             }.onFailure { e ->
-                val serverErr = (e as? retrofit2.HttpException)?.response()?.errorBody()?.string()
-                    ?.let { body -> Regex("\"error\":\"([^\"]+)\"").find(body)?.groupValues?.get(1) }
-                _state.update { it.copy(featureVoteBusy = false, featureVoteMessage = serverErr ?: "Не удалось сохранить голос") }
+                _state.update { it.copy(featureVoteBusy = false, featureVoteMessage = extractHttpError(e) ?: "Не удалось сохранить голос") }
             }
         }
     }
@@ -1569,9 +1620,15 @@ class ProfileViewModel @Inject constructor(
     }
 }
 
-/** Преобразование JSON-экспорта коллекции в CSV (формат совпадает с веб-версией). */
+/** Преобразование JSON-экспорта коллекции в CSV (формат совпадает с веб-версией, с защитой от CSV Formula Injection). */
 internal fun exportJsonToCsv(rawJson: String): String {
-    fun esc(value: String): String = "\"" + value.replace("\"", "\"\"") + "\""
+    fun esc(value: String): String {
+        val trimmed = value.trimStart(' ', '\t', '\r', '\n')
+        val needsPrefix = (value.isNotEmpty() && value[0] in charArrayOf('=', '+', '-', '@', '\t', '\r')) ||
+            (trimmed.isNotEmpty() && trimmed[0] in charArrayOf('=', '+', '-', '@'))
+        val safe = if (needsPrefix) "'$value" else value
+        return "\"" + safe.replace("\"", "\"\"") + "\""
+    }
     val root = runCatching { Json.parseToJsonElement(rawJson) as? JsonObject }.getOrNull()
     val favorites = (root?.get("favorites") as? JsonArray).orEmpty()
     val dateFmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply {

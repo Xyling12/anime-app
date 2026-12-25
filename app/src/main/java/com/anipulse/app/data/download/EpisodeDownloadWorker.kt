@@ -13,6 +13,11 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.anipulse.app.R
+import com.anipulse.app.data.AnimeRepository
+import com.anipulse.app.data.AppIntegrity
+import com.anipulse.app.data.video.Dub
+import com.anipulse.app.data.video.DubType
+import com.anipulse.app.data.video.VideoSourceType
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -34,9 +39,21 @@ class EpisodeDownloadWorker(
     @InstallIn(SingletonComponent::class)
     interface DownloadEntryPoint {
         fun downloadManager(): DownloadManager
+        fun animeRepository(): AnimeRepository
     }
 
     override suspend fun doWork(): Result {
+        if (!AppIntegrity.isSignatureValid(applicationContext)) {
+            val wm = WorkManager.getInstance(applicationContext)
+            runCatching { wm.cancelAllWorkByTag(TAG_DOWNLOAD_ALL) }
+            val aid = inputData.getLong(KEY_ANIME_ID, -1L)
+            val ep = inputData.getInt(KEY_EPISODE, -1)
+            if (aid > 0 && ep > 0) {
+                runCatching { wm.cancelUniqueWork(DownloadManager.workName(aid, ep)) }
+            }
+            return Result.failure()
+        }
+
         val animeId = inputData.getLong(KEY_ANIME_ID, -1L)
         val episode = inputData.getInt(KEY_EPISODE, -1)
         val title = inputData.getString(KEY_TITLE).orEmpty()
@@ -44,12 +61,43 @@ class EpisodeDownloadWorker(
         val streamUrl = inputData.getString(KEY_STREAM_URL).orEmpty()
         val posterId = inputData.getString(KEY_POSTER_ID)
         val image = inputData.getString(KEY_IMAGE)
-        if (animeId <= 0 || episode <= 0 || streamUrl.isBlank()) return Result.failure()
+        val dubId = inputData.getString(KEY_DUB_ID).orEmpty()
+        val dubSourceName = inputData.getString(KEY_DUB_SOURCE).orEmpty()
+        val dubRef = inputData.getString(KEY_DUB_REF).orEmpty()
+        val targetQuality = inputData.getInt(KEY_TARGET_QUALITY, 0)
+        val preferFullHd = inputData.getBoolean(KEY_PREFER_FULL_HD, false)
+
+        val parsedSource = runCatching { VideoSourceType.valueOf(dubSourceName) }.getOrNull()
+        val canResolveFresh = parsedSource != null && dubRef.isNotBlank()
+        if (animeId <= 0 || episode <= 0 || (streamUrl.isBlank() && !canResolveFresh)) {
+            return Result.failure()
+        }
 
         ensureChannel(applicationContext)
-        val manager = EntryPointAccessors
-            .fromApplication(applicationContext, DownloadEntryPoint::class.java)
-            .downloadManager()
+        val entry = EntryPointAccessors.fromApplication(applicationContext, DownloadEntryPoint::class.java)
+        val manager = entry.downloadManager()
+        val repo = entry.animeRepository()
+
+        val resolver: (suspend (Boolean) -> String?)? = if (parsedSource != null && dubRef.isNotBlank()) {
+            val dub = Dub(
+                id = dubId.ifBlank { "${parsedSource.name.lowercase()}:$dubRef" },
+                source = parsedSource,
+                title = dubTitle.ifBlank { parsedSource.name },
+                type = DubType.VOICE,
+                episodesCount = 0,
+                ref = dubRef,
+            )
+            val resolveFn: suspend (Boolean) -> String? = { forceRefresh ->
+                if (forceRefresh && parsedSource == VideoSourceType.ANILIBRIA) {
+                    repo.invalidateAnilibria(dubRef.toLongOrNull())
+                }
+                val stream = runCatching { repo.episodeStream(dub, episode) }.getOrNull()
+                stream?.let { video -> video.pickQuality(targetQuality, preferFullHd)?.let(video.byQuality::get) }
+            }
+            resolveFn
+        } else {
+            null
+        }
 
         var lastNotifiedPercent = -1
         trySetForeground(createForegroundInfo(animeId, episode, title, 0))
@@ -64,6 +112,7 @@ class EpisodeDownloadWorker(
                     streamUrl = streamUrl,
                     posterId = posterId,
                     image = image,
+                    resolveStreamUrl = resolver,
                 ) { percent ->
                     if (lastNotifiedPercent < 0 || percent >= lastNotifiedPercent + 5 || percent == 100) {
                         lastNotifiedPercent = percent
@@ -123,6 +172,7 @@ class EpisodeDownloadWorker(
 
     companion object {
         const val CHANNEL_ID = "downloads_pulse"
+        const val TAG_DOWNLOAD_ALL = "anipulse_episode_download"
         const val KEY_ANIME_ID = "anime_id"
         const val KEY_EPISODE = "episode"
         const val KEY_TITLE = "title"
@@ -130,6 +180,11 @@ class EpisodeDownloadWorker(
         const val KEY_STREAM_URL = "stream_url"
         const val KEY_POSTER_ID = "poster_id"
         const val KEY_IMAGE = "image"
+        const val KEY_DUB_ID = "dub_id"
+        const val KEY_DUB_SOURCE = "dub_source"
+        const val KEY_DUB_REF = "dub_ref"
+        const val KEY_TARGET_QUALITY = "target_quality"
+        const val KEY_PREFER_FULL_HD = "prefer_full_hd"
         const val KEY_PROGRESS = "progress"
 
         fun notificationId(animeId: Long, episode: Int): Int =

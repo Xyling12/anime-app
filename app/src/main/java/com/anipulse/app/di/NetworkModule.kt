@@ -45,8 +45,7 @@ object NetworkModule {
                 val req = chain.request()
                 val builder = req.newBuilder()
                     .header("User-Agent", "AniPulse/${BuildConfig.VERSION_NAME} (Android)")
-                if (req.url.isHttps &&
-                    req.url.host in Api.TRUSTED_HOSTS &&
+                if (Api.isTrustedGatewayUrl(req.url) &&
                     req.url.encodedPath.endsWith("/analytics/heartbeat")
                 ) {
                     builder
@@ -90,7 +89,7 @@ object NetworkModule {
                 .addInterceptor { chain ->
                     val req = chain.request()
                     if (req.header("Authorization") != null &&
-                        (!req.url.isHttps || req.url.host !in Api.TRUSTED_HOSTS)
+                        !Api.isTrustedGatewayUrl(req.url)
                     ) {
                         throw java.io.IOException("Blocked Authorization header for untrusted host")
                     }

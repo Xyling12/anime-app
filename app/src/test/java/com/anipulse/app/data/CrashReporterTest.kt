@@ -52,6 +52,42 @@ class CrashReporterTest {
     }
 
     @Test
+    fun `redactSensitive strips emails compound json keys cookies and sig params`() {
+        val raw = buildString {
+            appendLine("Contact: alice.smith+test@example.org failed login")
+            appendLine("""{"pollSecret":"ps_123","authToken":"at_456","db_passphrase":"db_789","access_token":"acc_1","refresh_token":"ref_2","email":"bob@mail.ru"}""")
+            appendLine("Cookie: session=abc123; csrf=xyz987")
+            appendLine("Set-Cookie: sid=topsecret; HttpOnly; Secure")
+            append("HLS: https://cdn.example/video.m3u8?sig=deadbeef99&episode=5")
+        }
+
+        val redacted = CrashReporter.redactSensitive(raw)
+
+        assertFalse(redacted.contains("alice.smith+test@example.org"))
+        assertFalse(redacted.contains("ps_123"))
+        assertFalse(redacted.contains("at_456"))
+        assertFalse(redacted.contains("db_789"))
+        assertFalse(redacted.contains("acc_1"))
+        assertFalse(redacted.contains("ref_2"))
+        assertFalse(redacted.contains("bob@mail.ru"))
+        assertFalse(redacted.contains("session=abc123"))
+        assertFalse(redacted.contains("sid=topsecret"))
+        assertFalse(redacted.contains("deadbeef99"))
+
+        assertTrue(redacted.contains("[EMAIL]"))
+        assertTrue(redacted.contains("\"pollSecret\":\"[REDACTED]\""))
+        assertTrue(redacted.contains("\"authToken\":\"[REDACTED]\""))
+        assertTrue(redacted.contains("\"db_passphrase\":\"[REDACTED]\""))
+        assertTrue(redacted.contains("\"access_token\":\"[REDACTED]\""))
+        assertTrue(redacted.contains("\"refresh_token\":\"[REDACTED]\""))
+        assertTrue(redacted.contains("\"email\":\"[REDACTED]\""))
+        assertTrue(redacted.contains("Cookie: [REDACTED]"))
+        assertTrue(redacted.contains("Set-Cookie: [REDACTED]"))
+        assertTrue(redacted.contains("sig=[REDACTED]"))
+        assertTrue(redacted.contains("episode=5"))
+    }
+
+    @Test
     fun `buildRecord formats metadata caps length and sanitizes message`() {
         val longMsg = "Bearer top_secret_999 " + "x".repeat(4000)
         val record = CrashReporter.buildRecord(

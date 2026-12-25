@@ -29,8 +29,23 @@ class SyncRepository @Inject constructor(
 
     private fun currentProfileId(): String = PlayerUiPrefs.getActiveProfileId(context)
 
+    private suspend fun resolveCurrentUserId(token: String, bearer: String): Long {
+        val fromToken = token.substringBefore('.').toLongOrNull()?.takeIf { it > 0L }
+        if (fromToken != null) return fromToken
+        return runCatching { gateway.me(bearer).userId }.getOrDefault(0L)
+    }
+
     suspend fun syncAll() = mutex.withLock {
-        val bearer = settings.authToken?.let { "Bearer $it" } ?: return@withLock
+        val token = settings.authToken ?: return@withLock
+        val bearer = "Bearer $token"
+        val currentUserId = resolveCurrentUserId(token, bearer)
+        if (currentUserId > 0L) {
+            val prevOwner = PlayerUiPrefs.getLastSyncOwnerUserId(context)
+            if (prevOwner != 0L && prevOwner != currentUserId) {
+                db.clearAllTables()
+            }
+            PlayerUiPrefs.setLastSyncOwnerUserId(context, currentUserId)
+        }
         val payload = SyncPayload(
             profileId = currentProfileId(),
             progress = progressDao.allOnce().map(EpisodeProgress::toSynced),
@@ -96,31 +111,31 @@ class SyncRepository @Inject constructor(
 
     /** Безопасная очистка локальной БД под тем же mutex, чтобы in-flight syncAll не вернул чужие данные. */
     suspend fun clearLocalData() = mutex.withLock {
+        if (settings.authToken != null) return@withLock
         db.clearAllTables()
+        PlayerUiPrefs.setLastSyncOwnerUserId(context, 0L)
     }
 
     /**
      * Переключение семейного профиля под тем же mutex:
-     * 1) пушим текущие изменения на старый слот;
-     * 2) очищаем локальные Room-таблицы и меняем activeProfileId;
-     * 3) подтягиваем прогресс и списки целевого профиля с сервера.
+     * 1) пушим текущие изменения на старый слот (при ошибке прерываем, чтобы не потерять данные);
+     * 2) заранее забираем состояние целевого профиля с сервера;
+     * 3) только после успеха очищаем локальные Room-таблицы, меняем activeProfileId и применяем данные.
      */
     suspend fun switchFamilyProfile(targetProfileId: String) = mutex.withLock {
         val bearer = settings.authToken?.let { "Bearer $it" } ?: return@withLock
         val prevId = currentProfileId()
         if (prevId == targetProfileId) return@withLock
-        runCatching {
-            val payload = SyncPayload(
-                profileId = prevId,
-                progress = progressDao.allOnce().map(EpisodeProgress::toSynced),
-                favorites = favoriteDao.allOnce().map(Favorite::toSynced),
-                hiddenContinue = continueHiddenDao.allOnce().associate { it.animeId.toString() to it.hiddenAt },
-            )
-            gateway.mergeSyncState(bearer, payload)
-        }
-        PlayerUiPrefs.setActiveProfileId(context, targetProfileId)
-        db.clearAllTables()
+        val payload = SyncPayload(
+            profileId = prevId,
+            progress = progressDao.allOnce().map(EpisodeProgress::toSynced),
+            favorites = favoriteDao.allOnce().map(Favorite::toSynced),
+            hiddenContinue = continueHiddenDao.allOnce().associate { it.animeId.toString() to it.hiddenAt },
+        )
+        gateway.mergeSyncState(bearer, payload)
         val remote = gateway.syncState(bearer, targetProfileId.takeIf { it != "main" })
+        db.clearAllTables()
+        PlayerUiPrefs.setActiveProfileId(context, targetProfileId)
         apply(remote)
     }
 

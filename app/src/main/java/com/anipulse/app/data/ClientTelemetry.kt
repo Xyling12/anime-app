@@ -30,16 +30,16 @@ object ClientTelemetry {
         val pkg = installerPackage?.trim()?.lowercase().orEmpty()
         return when {
             pkg == "ru.vk.store" || pkg.contains("rustore") -> "rustore"
-            pkg.contains("yandex") -> "yandex_tv"
-            pkg.contains("telegram") || pkg.contains("nekogram") || pkg.contains("ayugram") -> "telegram"
-            pkg == "com.android.vending" -> "google_play"
-            pkg.contains("4pda") -> "4pda"
             pkg.contains("chrome") ||
                 pkg.contains("browser") ||
                 pkg.contains("firefox") ||
                 pkg.contains("opera") ||
                 pkg.contains("edge") ||
                 pkg.contains("vivaldi") -> "browser_apk"
+            pkg.contains("yandex") -> "yandex_tv"
+            pkg.contains("telegram") || pkg.contains("nekogram") || pkg.contains("ayugram") -> "telegram"
+            pkg == "com.android.vending" -> "google_play"
+            pkg.contains("4pda") -> "4pda"
             !enableOta -> "rustore_store"
             else -> "direct_apk"
         }

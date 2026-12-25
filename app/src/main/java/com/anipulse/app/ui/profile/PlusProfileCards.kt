@@ -412,6 +412,7 @@ fun TelegramLinkProfileCard(
     onSavePush: (enabled: Boolean, dubFilter: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    if (!BuildConfig.ENABLE_OTA) return
     val ctx = LocalContext.current
     val isTv = rememberIsTv()
     val linked = supporter?.tgLinked == true

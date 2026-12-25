@@ -5,10 +5,14 @@ import android.graphics.SurfaceTexture
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
+import android.os.Handler
+import android.os.Looper
 import android.view.Surface
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import javax.microedition.khronos.egl.EGL10
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.egl.EGLDisplay
@@ -23,8 +27,12 @@ class Anime4KSurfaceView(
     context: Context,
     private val onSurfaceReady: (Surface) -> Unit,
     private val onSurfaceDestroyed: (Surface) -> Unit,
+    private val onError: () -> Unit = {},
 ) : GLSurfaceView(context) {
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var detached = false
     private val renderer: Anime4KRenderer
 
     init {
@@ -33,27 +41,49 @@ class Anime4KSurfaceView(
         // просит 16-битный depth и падает с `No config chosen` на части ТВ-драйверов (YNDX-* и др.).
         setEGLConfigChooser(Anime4KEglConfigChooser())
         renderer = Anime4KRenderer(
+            mainHandler = mainHandler,
+            isDetached = { detached },
             requestRenderCallback = { requestRender() },
             onSurfaceReady = onSurfaceReady,
+            onSurfaceDestroyed = onSurfaceDestroyed,
+            onError = {
+                if (!detached) onError()
+            },
         )
         setRenderer(renderer)
         renderMode = RENDERMODE_WHEN_DIRTY
     }
 
-    fun updateVideoGeometry(videoWidth: Int, videoHeight: Int, fillScreen: Boolean) {
+    fun updateVideoGeometry(videoWidth: Int, videoHeight: Int, resizeModeIndex: Int) {
         queueEvent {
-            renderer.setVideoGeometry(videoWidth, videoHeight, fillScreen)
+            renderer.setVideoGeometry(videoWidth, videoHeight, resizeModeIndex)
         }
         requestRender()
     }
 
+    fun updateVideoGeometry(videoWidth: Int, videoHeight: Int, fillScreen: Boolean) {
+        updateVideoGeometry(videoWidth, videoHeight, if (fillScreen) 1 else 0)
+    }
+
     override fun onDetachedFromWindow() {
-        val surface = renderer.currentSurface()
+        detached = true
+        val surface = renderer.markDetachedAndGetSurface()
         if (surface != null) {
             onSurfaceDestroyed(surface)
         }
+        val latch = CountDownLatch(1)
+        queueEvent {
+            try {
+                renderer.release()
+            } finally {
+                latch.countDown()
+            }
+        }
+        val releasedOnGl = runCatching { latch.await(150, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+        if (!releasedOnGl) {
+            renderer.releaseSurfacesOnly()
+        }
         onPause()
-        queueEvent { renderer.release() }
         super.onDetachedFromWindow()
     }
 }
@@ -116,8 +146,12 @@ private class Anime4KEglConfigChooser : GLSurfaceView.EGLConfigChooser {
 }
 
 private class Anime4KRenderer(
+    private val mainHandler: Handler,
+    private val isDetached: () -> Boolean,
     private val requestRenderCallback: () -> Unit,
     private val onSurfaceReady: (Surface) -> Unit,
+    private val onSurfaceDestroyed: (Surface) -> Unit,
+    private val onError: () -> Unit,
 ) : GLSurfaceView.Renderer {
 
     private var program = 0
@@ -127,17 +161,36 @@ private class Anime4KRenderer(
     private var texMatrixHandle = 0
     private var texelHandle = 0
 
-    @Volatile private var surfaceTexture: SurfaceTexture? = null
-    @Volatile private var videoSurface: Surface? = null
+    private val surfaceLock = Any()
+    @Volatile private var rendererDetached = false
+    private var surfaceTexture: SurfaceTexture? = null
+    private var videoSurface: Surface? = null
     @Volatile private var frameAvailable = false
 
-    fun currentSurface(): Surface? = videoSurface
+    private fun checkDetached(): Boolean = rendererDetached || isDetached()
+
+    fun markDetachedAndGetSurface(): Surface? = synchronized(surfaceLock) {
+        rendererDetached = true
+        videoSurface
+    }
+
+    private fun isCurrentSurface(surface: Surface): Boolean = synchronized(surfaceLock) {
+        !rendererDetached && videoSurface === surface
+    }
+
+    private fun detachSurfacesLocked(): Pair<Surface?, SurfaceTexture?> = synchronized(surfaceLock) {
+        val pair = videoSurface to surfaceTexture
+        videoSurface = null
+        surfaceTexture = null
+        pair
+    }
 
     private var viewWidth = 1
     private var viewHeight = 1
     private var videoWidth = 1280
     private var videoHeight = 720
-    private var fillScreen = false
+    // 0 = FIT, 1 = ZOOM, 2 = FILL
+    private var resizeModeIndex = 0
 
     private val stMatrix = FloatArray(16)
     private val quadBuffer: FloatBuffer = ByteBuffer
@@ -156,24 +209,76 @@ private class Anime4KRenderer(
             position(0)
         }
 
-    fun setVideoGeometry(w: Int, h: Int, fill: Boolean) {
+    fun setVideoGeometry(w: Int, h: Int, modeIndex: Int) {
         if (w > 0 && h > 0) {
             videoWidth = w
             videoHeight = h
         }
-        fillScreen = fill
+        resizeModeIndex = modeIndex.coerceIn(0, 2)
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-        // Освобождаем прошлую поверхность при пересоздании EGL-контекста (поворот/фон).
-        release()
+        // Освобождаем прошлую поверхность при пересоздании EGL-контекста (поворот/фон):
+        // сначала отцепляем ExoPlayer на главном потоке и только после этого освобождаем старый
+        // Surface/SurfaceTexture, чтобы MediaCodec не писал в брошенный BufferQueue.
+        val (oldSurface, oldSt) = detachSurfacesLocked()
+        releaseGlObjects()
+        if (oldSurface != null || oldSt != null) {
+            val detachLatch = CountDownLatch(1)
+            val posted = mainHandler.post {
+                try {
+                    if (oldSurface != null) {
+                        onSurfaceDestroyed(oldSurface)
+                    }
+                } finally {
+                    runCatching { oldSurface?.release() }
+                    runCatching { oldSt?.release() }
+                    detachLatch.countDown()
+                }
+            }
+            if (posted) {
+                runCatching { detachLatch.await(100, TimeUnit.MILLISECONDS) }
+            } else {
+                runCatching { oldSurface?.release() }
+                runCatching { oldSt?.release() }
+            }
+        }
+
+        if (checkDetached()) return
+
         val vs = compileShader(GLES20.GL_VERTEX_SHADER, VERT_SHADER)
         val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, FRAG_SHADER)
-        program = GLES20.glCreateProgram().also { p ->
-            GLES20.glAttachShader(p, vs)
-            GLES20.glAttachShader(p, fs)
-            GLES20.glLinkProgram(p)
+        if (vs == 0 || fs == 0) {
+            if (vs != 0) GLES20.glDeleteShader(vs)
+            if (fs != 0) GLES20.glDeleteShader(fs)
+            if (!checkDetached()) onError()
+            return
         }
+
+        val p = GLES20.glCreateProgram()
+        if (p == 0) {
+            GLES20.glDeleteShader(vs)
+            GLES20.glDeleteShader(fs)
+            if (!checkDetached()) onError()
+            return
+        }
+        GLES20.glAttachShader(p, vs)
+        GLES20.glAttachShader(p, fs)
+        GLES20.glLinkProgram(p)
+        val linkStatus = IntArray(1)
+        GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, linkStatus, 0)
+        GLES20.glDetachShader(p, vs)
+        GLES20.glDetachShader(p, fs)
+        GLES20.glDeleteShader(vs)
+        GLES20.glDeleteShader(fs)
+        if (linkStatus[0] == 0) {
+            GLES20.glDeleteProgram(p)
+            program = 0
+            if (!checkDetached()) onError()
+            return
+        }
+
+        program = p
         posHandle = GLES20.glGetAttribLocation(program, "aPos")
         uvHandle = GLES20.glGetAttribLocation(program, "aUv")
         texMatrixHandle = GLES20.glGetUniformLocation(program, "uTexMatrix")
@@ -182,6 +287,11 @@ private class Anime4KRenderer(
         val textures = IntArray(1)
         GLES20.glGenTextures(1, textures, 0)
         textureId = textures[0]
+        if (textureId == 0) {
+            releaseGlObjects()
+            if (!checkDetached()) onError()
+            return
+        }
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
@@ -190,13 +300,32 @@ private class Anime4KRenderer(
 
         val st = SurfaceTexture(textureId)
         st.setOnFrameAvailableListener {
-            frameAvailable = true
-            requestRenderCallback()
+            if (!checkDetached()) {
+                frameAvailable = true
+                requestRenderCallback()
+            }
         }
-        surfaceTexture = st
         val surface = Surface(st)
-        videoSurface = surface
-        onSurfaceReady(surface)
+        val published = synchronized(surfaceLock) {
+            if (checkDetached()) {
+                runCatching { surface.release() }
+                runCatching { st.release() }
+                false
+            } else {
+                surfaceTexture = st
+                videoSurface = surface
+                true
+            }
+        }
+        if (!published) {
+            releaseGlObjects()
+            return
+        }
+        mainHandler.post {
+            if (!checkDetached() && isCurrentSurface(surface) && surface.isValid) {
+                onSurfaceReady(surface)
+            }
+        }
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -205,12 +334,17 @@ private class Anime4KRenderer(
     }
 
     override fun onDrawFrame(gl: GL10?) {
-        val st = surfaceTexture ?: return
-        if (frameAvailable) {
-            frameAvailable = false
-            runCatching { st.updateTexImage() }
+        if (checkDetached() || program == 0 || textureId == 0) return
+        val hasFrame = synchronized(surfaceLock) {
+            val st = surfaceTexture ?: return@synchronized false
+            if (frameAvailable) {
+                frameAvailable = false
+                runCatching { st.updateTexImage() }
+            }
+            st.getTransformMatrix(stMatrix)
+            true
         }
-        st.getTransformMatrix(stMatrix)
+        if (!hasFrame) return
 
         GLES20.glViewport(0, 0, viewWidth, viewHeight)
         GLES20.glClearColor(0f, 0f, 0f, 1f)
@@ -220,12 +354,19 @@ private class Anime4KRenderer(
         val viewAspect = viewWidth.toFloat() / viewHeight.coerceAtLeast(1).toFloat()
         var vpW = viewWidth
         var vpH = viewHeight
-        if (fillScreen) {
-            if (videoAspect > viewAspect) vpW = (viewHeight * videoAspect).toInt()
-            else vpH = (viewWidth / videoAspect).toInt()
-        } else {
-            if (videoAspect > viewAspect) vpH = (viewWidth / videoAspect).toInt()
-            else vpW = (viewHeight * videoAspect).toInt()
+        when (resizeModeIndex) {
+            1 -> { // ZOOM
+                if (videoAspect > viewAspect) vpW = (viewHeight * videoAspect).toInt()
+                else vpH = (viewWidth / videoAspect).toInt()
+            }
+            2 -> { // FILL
+                vpW = viewWidth
+                vpH = viewHeight
+            }
+            else -> { // FIT
+                if (videoAspect > viewAspect) vpH = (viewWidth / videoAspect).toInt()
+                else vpW = (viewHeight * videoAspect).toInt()
+            }
         }
         val vpX = (viewWidth - vpW) / 2
         val vpY = (viewHeight - vpH) / 2
@@ -250,16 +391,43 @@ private class Anime4KRenderer(
     }
 
     fun release() {
-        runCatching { videoSurface?.release() }
-        runCatching { surfaceTexture?.release() }
-        videoSurface = null
-        surfaceTexture = null
+        releaseSurfacesOnly()
+        releaseGlObjects()
+    }
+
+    private fun releaseGlObjects() {
+        if (program != 0) {
+            runCatching { GLES20.glDeleteProgram(program) }
+            program = 0
+        }
+        if (textureId != 0) {
+            runCatching { GLES20.glDeleteTextures(1, intArrayOf(textureId), 0) }
+            textureId = 0
+        }
+    }
+
+    fun releaseSurfacesOnly() {
+        synchronized(surfaceLock) {
+            val s = videoSurface
+            val st = surfaceTexture
+            videoSurface = null
+            surfaceTexture = null
+            runCatching { s?.release() }
+            runCatching { st?.release() }
+        }
     }
 
     private fun compileShader(type: Int, src: String): Int {
         val shader = GLES20.glCreateShader(type)
+        if (shader == 0) return 0
         GLES20.glShaderSource(shader, src)
         GLES20.glCompileShader(shader)
+        val status = IntArray(1)
+        GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, status, 0)
+        if (status[0] == 0) {
+            GLES20.glDeleteShader(shader)
+            return 0
+        }
         return shader
     }
 

@@ -28,14 +28,19 @@ class VideoCache @Inject constructor(
 ) {
     private val cacheDir = File(context.cacheDir, "video_cache")
     private val dbProvider by lazy { StandaloneDatabaseProvider(context) }
+    private val cacheLock = Any()
 
-    val cache: SimpleCache by lazy {
-        SimpleCache(
-            cacheDir,
-            LeastRecentlyUsedCacheEvictor(MAX_CACHE_BYTES),
-            dbProvider,
-        )
-    }
+    @Volatile
+    private var simpleCache: SimpleCache? = null
+
+    val cache: SimpleCache
+        get() = synchronized(cacheLock) {
+            simpleCache ?: SimpleCache(
+                cacheDir,
+                LeastRecentlyUsedCacheEvictor(MAX_CACHE_BYTES),
+                dbProvider,
+            ).also { simpleCache = it }
+        }
 
     fun mediaSourceFactory(isLocal: Boolean): MediaSource.Factory {
         if (isLocal) {
@@ -47,12 +52,33 @@ class VideoCache @Inject constructor(
             .setReadTimeoutMs(30_000)
             .setAllowCrossProtocolRedirects(false)
 
+        val currentCache = cache
         val cached = CacheDataSource.Factory()
-            .setCache(cache)
+            .setCache(currentCache)
             .setUpstreamDataSourceFactory(httpFactory)
-            .setCacheWriteDataSinkFactory(CacheDataSink.Factory().setCache(cache))
+            .setCacheWriteDataSinkFactory(CacheDataSink.Factory().setCache(currentCache))
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         return DefaultMediaSourceFactory(cached)
+    }
+
+    /**
+     * Безопасно очищает дисковый видеокэш без вызова [SimpleCache.release], чтобы активный
+     * [com.anipulse.app.ui.player.PlayerScreen] на backstack не столкнулся с освобождённым кэшем
+     * (вызывать на IO-потоке).
+     */
+    fun clear() = synchronized(cacheLock) {
+        val current = simpleCache
+        if (current != null) {
+            runCatching {
+                current.keys.toList().forEach { key ->
+                    runCatching { current.removeResource(key) }
+                }
+            }
+        } else {
+            runCatching {
+                cacheDir.deleteRecursively()
+            }
+        }
     }
 
     private companion object {

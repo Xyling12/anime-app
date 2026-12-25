@@ -30,6 +30,10 @@ class VideoRepository @Inject constructor(
     private val sources: List<VideoSource> = listOf(anilibria, kodik)
     private val kodikFallbacks = ConcurrentHashMap<String, Dub>()
 
+    fun invalidateAnilibria(releaseId: Long) {
+        anilibria.invalidate(releaseId)
+    }
+
     private inline fun <T> runSuspendCatching(block: () -> T): Result<T> = try {
         Result.success(block())
     } catch (e: CancellationException) {

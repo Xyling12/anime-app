@@ -52,6 +52,10 @@ class AnnouncementWorker(
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val ctx = applicationContext
+        if (!AppIntegrity.isSignatureValid(ctx)) {
+            runCatching { WorkManager.getInstance(ctx).cancelUniqueWork(WORK_NAME) }
+            return@withContext Result.failure()
+        }
         val canPost = Build.VERSION.SDK_INT < 33 ||
             ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         if (!canPost) return@withContext Result.success()
@@ -69,7 +73,7 @@ class AnnouncementWorker(
         runCatching {
             val url = "${Api.activeOrigin()}/alapi/announcements"
             val parsed = url.toHttpUrlOrNull() ?: return@runCatching
-            if (parsed.scheme != "https" || parsed.host.lowercase() !in Api.TRUSTED_HOSTS) return@runCatching
+            if (!Api.isTrustedGatewayUrl(parsed)) return@runCatching
             val reqBuilder = Request.Builder().url(parsed).get()
             settings.authToken?.takeIf { it.isNotBlank() }?.let { token ->
                 reqBuilder.header("Authorization", "Bearer $token")

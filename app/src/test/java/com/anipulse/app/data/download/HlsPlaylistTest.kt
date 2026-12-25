@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.InetAddress
 
 class HlsPlaylistTest {
 
@@ -111,5 +112,39 @@ class HlsPlaylistTest {
     fun insecureHttpSegmentIsRejected() {
         val text = "#EXTM3U\n#EXTINF:6,\nhttp://cdn.example/a.ts\n"
         HlsPlaylist.parse(text, "https://host.example/index.m3u8")
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun byteRangePlaylistIsRejected() {
+        val text = "#EXTM3U\n#EXT-X-BYTERANGE:1024@0\n#EXTINF:6,\nseg.mp4\n"
+        HlsPlaylist.parse(text, "https://host.example/index.m3u8")
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun demuxedAudioMediaPlaylistIsRejected() {
+        val text = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="Japanese",URI="audio.m3u8"
+            #EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO="aud"
+            video.m3u8
+        """.trimIndent()
+        HlsPlaylist.parse(text, "https://host.example/master.m3u8")
+    }
+
+    @Test
+    fun isPublicAddressRejectsPrivateBenchmarkingAndReservedRanges() {
+        assertFalse(DownloadManager.isPublicAddress(InetAddress.getByName("127.0.0.1")))
+        assertFalse(DownloadManager.isPublicAddress(InetAddress.getByName("10.0.0.1")))
+        assertFalse(DownloadManager.isPublicAddress(InetAddress.getByName("100.64.0.1")))
+        assertFalse(DownloadManager.isPublicAddress(InetAddress.getByName("169.254.169.254")))
+        assertFalse(DownloadManager.isPublicAddress(InetAddress.getByName("198.18.0.1")))
+        assertFalse(DownloadManager.isPublicAddress(InetAddress.getByName("198.19.255.254")))
+        assertFalse(DownloadManager.isPublicAddress(InetAddress.getByName("240.0.0.1")))
+        assertFalse(DownloadManager.isPublicAddress(InetAddress.getByName("255.255.255.255")))
+        assertFalse(DownloadManager.isPublicAddress(InetAddress.getByName("fc00::1")))
+        assertTrue(DownloadManager.isPublicAddress(InetAddress.getByName("198.17.255.1")))
+        assertTrue(DownloadManager.isPublicAddress(InetAddress.getByName("198.20.0.1")))
+        assertTrue(DownloadManager.isPublicAddress(InetAddress.getByName("1.1.1.1")))
+        assertTrue(DownloadManager.isPublicAddress(InetAddress.getByName("2606:4700:4700::1111")))
     }
 }

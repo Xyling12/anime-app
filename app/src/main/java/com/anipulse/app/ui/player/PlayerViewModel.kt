@@ -87,8 +87,10 @@ class PlayerViewModel @Inject constructor(
     private var loadGeneration: Long = 0L
     private var skipFetchedKey: String? = null
     private var lastFetchedDurationSec: Int = 0
+    private var streamRefreshCount: Int = 0
 
     companion object {
+        private const val MAX_AUTO_STREAM_REFRESHES = 2
         // Независимый от lifecycle ViewModel IO-скоуп: гарантирует сохранение прогресса при закрытии плеера.
         private val persistScope = kotlinx.coroutines.CoroutineScope(
             kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
@@ -250,14 +252,41 @@ class PlayerViewModel @Inject constructor(
         _state.update { it.copy(finishedSeason = false) }
     }
 
-    /** При ошибке потока пробует автоматически снизить качество, не портя настройку пользователя. */
-    fun tryLowerQuality(currentQuality: Int? = null): Boolean {
+    /** При ошибке потока пробует автоматически снизить качество, не портя настройку пользователя и позицию. */
+    fun tryLowerQuality(currentQuality: Int? = null, preservePositionMs: Long? = null): Boolean {
         val stream = _state.value.stream ?: return false
         val qualities = stream.byQuality.keys.sortedDescending()
         if (qualities.size <= 1) return false
         val currentQ = currentQuality ?: _state.value.forcedQuality ?: _state.value.preferredQuality.takeIf { it > 0 } ?: qualities.first()
         val lower = qualities.firstOrNull { it < currentQ } ?: return false
-        _state.update { it.copy(forcedQuality = lower, error = null, replayNonce = it.replayNonce + 1) }
+        _state.update {
+            it.copy(
+                forcedQuality = lower,
+                error = null,
+                resumePositionMs = preservePositionMs?.takeIf { p -> p > 0L } ?: it.resumePositionMs,
+                replayNonce = it.replayNonce + 1,
+            )
+        }
+        return true
+    }
+
+    /** Сбрасывает счётчик автообновлений потока, когда ExoPlayer успешно перешёл в STATE_READY. */
+    fun onPlaybackReady() {
+        streamRefreshCount = 0
+    }
+
+    /**
+     * Обновляет протухший поток (HTTP 403 Kodik / 410 HLS) с сохранением позиции воспроизведения.
+     * Ограничено [MAX_AUTO_STREAM_REFRESHES] автоматическими попытками на один поток.
+     */
+    fun refreshStreamPreservingPosition(positionMs: Long): Boolean {
+        if (streamRefreshCount >= MAX_AUTO_STREAM_REFRESHES) return false
+        streamRefreshCount++
+        val dub = _state.value.selectedDub
+        if (dub?.source == com.anipulse.app.data.video.VideoSourceType.ANILIBRIA) {
+            repo.invalidateAnilibria(dub.ref.toLongOrNull())
+        }
+        loadStream(preservePositionMs = positionMs.coerceAtLeast(0L), isAutoRefresh = true)
         return true
     }
 
@@ -321,13 +350,20 @@ class PlayerViewModel @Inject constructor(
         _state.update { it.copy(loading = false, error = message) }
     }
 
-    fun retry() = loadStream()
+    fun retry(preservePositionMs: Long? = null) {
+        val dub = _state.value.selectedDub
+        if (dub?.source == com.anipulse.app.data.video.VideoSourceType.ANILIBRIA) {
+            repo.invalidateAnilibria(dub.ref.toLongOrNull())
+        }
+        loadStream(preservePositionMs = preservePositionMs, isAutoRefresh = false)
+    }
 
-    private fun loadStream() {
+    private fun loadStream(preservePositionMs: Long? = null, isAutoRefresh: Boolean = false) {
         loadStreamJob?.cancel()
         loadSkipTimesJob?.cancel()
         skipFetchedKey = null
         lastFetchedDurationSec = 0
+        if (!isAutoRefresh) streamRefreshCount = 0
         val generation = ++loadGeneration
         _state.update {
             it.copy(
@@ -361,7 +397,7 @@ class PlayerViewModel @Inject constructor(
                 val explicitStartMs = session.startPositionMs?.takeIf { s.episode == session.episode }
                 session.startOver = false
                 session.startPositionMs = null
-                val saved = if (startOver || explicitStartMs != null) {
+                val saved = if (preservePositionMs != null || startOver || explicitStartMs != null) {
                     null
                 } else {
                     runSuspendCatching { progressDao.get(animeId, s.episode) }.getOrNull()
@@ -377,7 +413,8 @@ class PlayerViewModel @Inject constructor(
                         loading = false,
                         stream = localStream,
                         skipTimes = com.anipulse.app.data.video.SkipTimes(),
-                        resumePositionMs = explicitStartMs?.coerceAtLeast(0L)
+                        resumePositionMs = preservePositionMs?.coerceAtLeast(0L)
+                            ?: explicitStartMs?.coerceAtLeast(0L)
                             ?: (saved?.takeIf { p -> !p.watched }?.positionMs ?: 0L),
                     )
                 }
@@ -426,14 +463,14 @@ class PlayerViewModel @Inject constructor(
 
             val startOver = session.startOver && s.episode == session.episode
             val explicitStartMs = session.startPositionMs?.takeIf { s.episode == session.episode }
-            val saved = if (startOver || explicitStartMs != null) {
+            val saved = if (preservePositionMs != null || startOver || explicitStartMs != null) {
                 null
             } else {
                 runSuspendCatching { progressDao.get(animeId, s.episode) }.getOrNull()
             }
             session.startOver = false
             var missingEpMsg: String? = null
-            var stream = try {
+            val stream = try {
                 repo.episodeStream(dub, s.episode)
             } catch (e: CancellationException) {
                 throw e
@@ -462,7 +499,8 @@ class PlayerViewModel @Inject constructor(
                         ending = finalStream.ending,
                         recap = finalStream.recap,
                     ),
-                    resumePositionMs = explicitStartMs?.coerceAtLeast(0L)
+                    resumePositionMs = preservePositionMs?.coerceAtLeast(0L)
+                        ?: explicitStartMs?.coerceAtLeast(0L)
                         ?: (saved?.takeIf { p -> !p.watched }?.positionMs ?: 0L),
                 )
             }
@@ -776,14 +814,39 @@ class PlayerViewModel @Inject constructor(
     private fun startWatchRoomPolling(code: String) {
         watchRoomPollJob?.cancel()
         watchRoomPollJob = viewModelScope.launch {
+            var consecutiveFailures = 0
+            val backoffDelays = longArrayOf(2_500L, 4_000L, 6_000L, 8_000L)
             while (true) {
-                kotlinx.coroutines.delay(2500L)
-                val res = runCatching { gateway.getWatchRoom(code) }.getOrNull()
+                val waitMs = backoffDelays[consecutiveFailures.coerceIn(0, backoffDelays.lastIndex)]
+                kotlinx.coroutines.delay(waitMs)
+                val result = try {
+                    Result.success(gateway.getWatchRoom(code))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Result.failure(e)
+                }
+                val err = result.exceptionOrNull()
+                if (err != null) {
+                    val httpCode = (err as? retrofit2.HttpException)?.code()
+                    if (httpCode == 404) {
+                        _state.update { it.copy(watchRoom = null, watchRoomError = "Комната закрыта") }
+                        break
+                    }
+                    consecutiveFailures++
+                    if (consecutiveFailures >= 4) {
+                        _state.update { it.copy(watchRoom = null, watchRoomError = "Потеряна связь с комнатой") }
+                        break
+                    }
+                    continue
+                }
+                val res = result.getOrNull()
                 if (res == null || !res.ok || res.room == null) {
-                    _state.update { it.copy(watchRoom = null, watchRoomError = "Комната закрыта") }
+                    _state.update { it.copy(watchRoom = null, watchRoomError = res?.error ?: "Комната закрыта") }
                     break
                 }
-                _state.update { it.copy(watchRoom = res.room) }
+                consecutiveFailures = 0
+                _state.update { it.copy(watchRoom = res.room, watchRoomError = null) }
             }
         }
     }

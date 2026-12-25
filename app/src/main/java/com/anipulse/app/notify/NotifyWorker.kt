@@ -48,6 +48,10 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val ctx = applicationContext
+        if (!com.anipulse.app.data.AppIntegrity.isSignatureValid(ctx)) {
+            runCatching { WorkManager.getInstance(ctx).cancelUniqueWork(WORK_NAME) }
+            return@withContext Result.failure()
+        }
         val entryPoint = EntryPointAccessors.fromApplication(ctx, NotifyEntryPoint::class.java)
         val settings = entryPoint.settingsStore()
         val http = entryPoint.okHttpClient().newBuilder()

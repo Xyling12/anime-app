@@ -26,8 +26,6 @@ import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 import retrofit2.HttpException
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 
 data class TitleState(
@@ -86,7 +84,6 @@ class TitleViewModel @Inject constructor(
     private val _state = MutableStateFlow(TitleState())
     val state: StateFlow<TitleState> = _state.asStateFlow()
     private val downloadPreparations = mutableMapOf<Int, Job>()
-    private val downloadStreamMutex = Mutex()
 
     init {
         load()
@@ -434,30 +431,32 @@ class TitleViewModel @Inject constructor(
         val details = state.details ?: return
         val title = details.russian?.ifBlank { null } ?: details.name
         val targetQuality = if (state.downloadQuality > 0) state.downloadQuality else settings.preferredQuality
+        val preferFullHd = context.resources.configuration.smallestScreenWidthDp >= 600 ||
+            com.anipulse.app.data.ClientTelemetry.detectDeviceType(context) == "tv"
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
-                val stream = downloadStreamMutex.withLock { repo.episodeStream(dub, episode) }
-                val url = stream?.let { video -> video.pickQuality(targetQuality)?.let(video.byQuality::get) }
-                if (url.isNullOrBlank()) {
-                    downloadManager.reportError(
-                        animeId, episode, "Не удалось получить ссылку на видео. Попробуйте другую озвучку",
-                    )
-                    return@launch
-                }
+                // Сразу ставим задачу в WorkManager с метаданными озвучки:
+                // свежую ссылку на поток резолвит сам EpisodeDownloadWorker при старте,
+                // поэтому уход с экрана тайтла не обрывает пакетную загрузку и отложенные задачи не протухают.
                 downloadManager.enqueue(
                     animeId = animeId,
                     episode = episode,
                     title = title,
                     dubTitle = dub.title,
-                    streamUrl = url,
+                    streamUrl = "",
                     posterId = details.id.toString(),
                     image = details.image?.original ?: details.image?.preview,
+                    dubId = dub.id,
+                    dubSource = dub.source.name,
+                    dubRef = dub.ref,
+                    targetQuality = targetQuality,
+                    preferFullHd = preferFullHd,
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 downloadManager.reportError(
-                    animeId, episode, "Не удалось получить ссылку на видео. Попробуйте другую озвучку",
+                    animeId, episode, "Не удалось поставить серию в очередь загрузки",
                 )
             } finally {
                 downloadPreparations.remove(episode)

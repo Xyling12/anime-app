@@ -33,7 +33,7 @@ class GatewayFailoverInterceptor(
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val original = chain.request()
-        if (!original.url.isHttps || original.url.host != primaryHost) {
+        if (!original.url.isHttps || original.url.host != primaryHost || original.url.port != 443) {
             return chain.proceed(original)
         }
 
@@ -81,6 +81,7 @@ class GatewayFailoverInterceptor(
             .build()
         return request.newBuilder()
             .url(rewrittenUrl)
+            .removeHeader("Host")
             .build()
     }
 

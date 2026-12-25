@@ -18,6 +18,7 @@ object PlayerUiPrefs {
     private const val KEY_MILESTONE_DISMISSED_UNTIL = "milestone_donate_dismissed_until"
     private const val KEY_DISMISSED_ANNOUNCEMENT = "dismissed_announcement_id"
     private const val KEY_PUSHED_ANNOUNCEMENT = "pushed_announcement_id"
+    private const val KEY_LAST_SYNC_OWNER_USER_ID = "last_sync_owner_user_id"
     private const val KEY_WATCHED_EP_KEYS = "milestone_watched_ep_keys"
     private const val MAX_TRACKED_KEYS = 50
 
@@ -116,6 +117,13 @@ object PlayerUiPrefs {
         val clean = id.trim()
         if (clean.isEmpty()) return
         prefs(context).edit().putString(KEY_PUSHED_ANNOUNCEMENT, clean).apply()
+    }
+
+    fun getLastSyncOwnerUserId(context: Context): Long =
+        prefs(context).getLong(KEY_LAST_SYNC_OWNER_USER_ID, 0L)
+
+    fun setLastSyncOwnerUserId(context: Context, userId: Long) {
+        prefs(context).edit().putLong(KEY_LAST_SYNC_OWNER_USER_ID, userId.coerceAtLeast(0L)).apply()
     }
 
     fun isEndDonateDismissed(context: Context, nowMs: Long = System.currentTimeMillis()): Boolean =
@@ -228,6 +236,8 @@ object PlayerUiPrefs {
         editor.remove(KEY_ACCENT_THEME)
         editor.remove(KEY_VIDEO_GRADE)
         editor.remove(KEY_ACTIVE_PROFILE)
+        editor.remove(KEY_DISMISSED_ANNOUNCEMENT)
+        editor.remove(KEY_PUSHED_ANNOUNCEMENT)
         accentThemeFlow.value = "default"
         previewAccentFlow.value = null
         activeProfileIdFlow.value = "main"
