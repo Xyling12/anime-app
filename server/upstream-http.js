@@ -41,10 +41,11 @@ const DIRECT_PROBE_TIMEOUT_MS = 2000;
 const ANILIST_COVER_DEADLINE_MS = 4000;
 
 const TTL_MS = 10 * 60 * 1000;
-const TITLE_TTL_MS = 30 * 60 * 1000;
+const TITLE_TTL_MS = 6 * 60 * 60 * 1000;
 const ANISKIP_TTL_MS = 60 * 60 * 1000;
 const ANISKIP_NEG_TTL_MS = 10 * 60 * 1000;
 const STALE_TTL_MS = 24 * 60 * 60 * 1000;
+const TITLE_STALE_TTL_MS = 72 * 60 * 60 * 1000;
 const IMG_TTL_MS = 6 * 60 * 60 * 1000;
 const POSTER_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -136,13 +137,22 @@ function filterBlockedAnimePayload(path, body) {
   return null;
 }
 
+function isShikimoriTitlePath(alias, target) {
+  if (alias !== 'shikimori') return false;
+  const path = new URL(target).pathname;
+  return /^\/api\/animes\/\d+(?:\/|$)/.test(path) || path === '/api/genres';
+}
+
 function jsonTtl(alias, target) {
   if (alias === 'aniskip') return ANISKIP_TTL_MS;
-  const path = new URL(target).pathname;
-  if (alias === 'shikimori' && (/^\/api\/animes\/\d+(?:\/|$)/.test(path) || path === '/api/genres')) {
+  if (isShikimoriTitlePath(alias, target)) {
     return TITLE_TTL_MS;
   }
   return TTL_MS;
+}
+
+function jsonStaleTtl(alias, target) {
+  return isShikimoriTitlePath(alias, target) ? TITLE_STALE_TTL_MS : STALE_TTL_MS;
 }
 
 function stripCrossOriginAuthHeaders(headers) {
@@ -542,8 +552,8 @@ function createUpstreamHttp({ kodikProxy = '', fetchDirectImpl = null, fetchProx
 module.exports = {
   UPSTREAMS, BLOCKED_ANIME_IDS, UA, DIRECT_BLOCK_BACKOFF_MS, DIRECT_PROBE_TIMEOUT_MS,
   ANILIST_COVER_DEADLINE_MS, TTL_MS, TITLE_TTL_MS, ANISKIP_TTL_MS,
-  ANISKIP_NEG_TTL_MS, STALE_TTL_MS, IMG_TTL_MS, POSTER_TTL_MS,
+  ANISKIP_NEG_TTL_MS, STALE_TTL_MS, TITLE_STALE_TTL_MS, IMG_TTL_MS, POSTER_TTL_MS,
   PROXY_FALLBACK_HOSTS, ALLOWED_PROXY_CONNECT_HOSTS,
   normalizeShikimoriScore, sanitizeShikimoriPayload, filterBlockedAnimePayload,
-  jsonTtl, isDeterministicUpstreamError, createUpstreamHttp,
+  jsonTtl, jsonStaleTtl, isDeterministicUpstreamError, createUpstreamHttp,
 };

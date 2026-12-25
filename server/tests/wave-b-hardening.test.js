@@ -15,9 +15,13 @@ const {
   DIRECT_PROBE_TIMEOUT_MS,
   ANILIST_COVER_DEADLINE_MS,
   IMG_TTL_MS,
+  TITLE_TTL_MS,
   STALE_TTL_MS,
+  TITLE_STALE_TTL_MS,
   PROXY_FALLBACK_HOSTS,
   ALLOWED_PROXY_CONNECT_HOSTS,
+  jsonTtl,
+  jsonStaleTtl,
   isDeterministicUpstreamError,
   createUpstreamHttp,
 } = require('../upstream-http');
@@ -186,12 +190,20 @@ test('WB-1: upstream-http proxy backoff (45m), 2s direct probe, AniList proxy + 
   imgCache.prune(t0 + 25 * 3600 * 1000);
   assert.equal(imgCache.getStale('https://shikimori.io/uploads/poster/animes/1/main.webp', t0 + 25 * 3600 * 1000), null);
 
-  // Сверка конфигурации шлюза: maxEntries=600, отдельный семафор MAX_IMAGE_INFLIGHT=16, image SWR, handlePoster Cache-Control
+  // Сверка конфигурации шлюза: maxEntries=600, отдельный семафор MAX_IMAGE_INFLIGHT=16, image/JSON SWR, расширенный jsonCache, handlePoster Cache-Control
   const gwSrc = fs.readFileSync(path.join(root, 'server', 'gateway.js'), 'utf8');
+  assert.equal(TITLE_TTL_MS, 6 * 3600 * 1000);
+  assert.equal(TITLE_STALE_TTL_MS, 72 * 3600 * 1000);
+  assert.equal(jsonTtl('shikimori', 'https://shikimori.io/api/animes/52991'), TITLE_TTL_MS);
+  assert.equal(jsonTtl('shikimori', 'https://shikimori.io/api/animes/52991/related'), TITLE_TTL_MS);
+  assert.equal(jsonStaleTtl('shikimori', 'https://shikimori.io/api/animes/52991/franchise'), TITLE_STALE_TTL_MS);
+  assert.equal(jsonStaleTtl('shikimori', 'https://shikimori.io/api/animes?page=1'), STALE_TTL_MS);
   assert.match(gwSrc, /new ByteLruCache\(\{\s*maxBytes:\s*32 \* 1024 \* 1024,\s*maxEntries:\s*600\s*\}\)/);
+  assert.match(gwSrc, /new ByteLruCache\(\{\s*maxBytes:\s*24 \* 1024 \* 1024,\s*maxEntries:\s*5000\s*\}\)/);
   assert.match(gwSrc, /const MAX_IMAGE_INFLIGHT = 16;/);
   assert.match(gwSrc, /activeImageUpstream/);
-  assert.match(gwSrc, /staleUntil:\s*now \+ STALE_TTL_MS/);
+  assert.match(gwSrc, /policy\.kind === 'image' \? STALE_TTL_MS : jsonStaleTtl\(alias, target\)/);
+  assert.match(gwSrc, /staleUntil:\s*now \+ staleTtl/);
   assert.match(gwSrc, /res\.writeHead\(302,\s*\{\s*Location:\s*posterPath,\s*'Cache-Control':\s*'public, max-age=86400'\s*\}\)/);
 });
 

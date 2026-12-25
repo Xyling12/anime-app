@@ -85,6 +85,7 @@ const {
   sanitizeShikimoriPayload,
   filterBlockedAnimePayload,
   jsonTtl,
+  jsonStaleTtl,
   createUpstreamHttp,
 } = require('./upstream-http');
 const {
@@ -143,10 +144,10 @@ const {
 
 const cache = new ByteLruCache({ maxBytes: 32 * 1024 * 1024, maxEntries: 600 });
 // JSON — в отдельном кэше. В общем кэше его вытесняли картинки, а
-// минутный срок означал, что почти каждый просмотр карточки шёл в Shikimori,
-// и под нагрузкой тот отвечал 429 — карточки падали. Описание тайтла за
-// полчаса не меняется; при отказе источника отдаём копию до суток давности.
-const jsonCache = new ByteLruCache({ maxBytes: 16 * 1024 * 1024, maxEntries: 2500 });
+// короткий срок означал, что почти каждый просмотр карточки шёл в Shikimori,
+// и под нагрузкой лимит 85 req/min давал 429 — карточки падали. Описание тайтла
+// держим 6 часов; при отказе источника отдаём копию до 72ч (изображения/прочее — 24ч).
+const jsonCache = new ByteLruCache({ maxBytes: 24 * 1024 * 1024, maxEntries: 5000 });
 const proxyInflight = new Map();
 const MAX_PROXY_INFLIGHT = 12;
 const MAX_IMAGE_INFLIGHT = 16;
@@ -5836,13 +5837,14 @@ async function route(req, res) {
       }
       const now = Date.now();
       const exp = now + (policy.kind === 'image' ? IMG_TTL_MS : jsonTtl(alias, target));
+      const staleTtl = policy.kind === 'image' ? STALE_TTL_MS : jsonStaleTtl(alias, target);
       store.set(target, {
         status: 200,
         body,
         ctype,
         exp,
-        // И JSON, и изображения отдаём по SWR (до 24ч) при фоновой ревалидации или сбое источника.
-        staleUntil: now + STALE_TTL_MS,
+        // Для карточек/жанров Shikimori держим SWR до 72ч, для изображений и прочего JSON — до 24ч.
+        staleUntil: now + staleTtl,
       });
       return { ok: true, body, ctype };
     })();
