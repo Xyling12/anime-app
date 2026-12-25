@@ -373,7 +373,7 @@ test('WB-4: handleSync omits empty watchSamples and batches u.stats without rewr
   assert.equal(comment.json.levelTitle, 'Любитель');
 });
 
-test('WB-5 & WB-6: GET /alapi/admin/announcement ok:true, assetlinks query string, server/package.json 1.2.7, and NL robots.txt LF', async () => {
+test('WB-5 & WB-6: GET /alapi/admin/announcement ok:true, assetlinks query string, server/package.json version sync, and NL robots.txt LF', async () => {
   const adm = await req('/alapi/admin/announcement', { token: tokenAdmin });
   assert.equal(adm.status, 200);
   assert.equal(adm.json.ok, true);
@@ -386,7 +386,6 @@ test('WB-5 & WB-6: GET /alapi/admin/announcement ok:true, assetlinks query strin
 
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'server', 'package.json'), 'utf8'));
   const appVer = JSON.parse(fs.readFileSync(path.join(root, 'server', 'app-version.json'), 'utf8'));
-  assert.equal(pkg.version, '1.2.7');
   assert.equal(pkg.version, appVer.versionName);
 
   const nlCaddyRaw = fs.readFileSync(path.join(root, 'server', 'deploy', 'nl-edge.Caddyfile'), 'utf8');
