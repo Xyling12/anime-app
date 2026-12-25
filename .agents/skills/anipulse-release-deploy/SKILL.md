@@ -19,16 +19,17 @@ ssh -o BatchMode=yes root@anipulsetv.ru "node /opt/anipulse/bug-report-store.js 
 
 Review grouped crashes (`topCrashes`) and user messages (`recentUserReports`) — especially any issues on the latest release or Android TV — before shipping the next update.
 
-## 1. Version Check & Four-Manifest Bump (BEFORE Any Build or Post!)
+## 1. Version Check & Five-Manifest Bump (BEFORE Any Build or Post!)
 
 **CRITICAL RULE — NEVER SKIP:**
 Before building release APKs or preparing ANY release post (4PDA, Telegram, RuStore, Yandex TV), verify that `versionCode` and `versionName` have already been bumped above the last published release (check `CHANGELOG.md` and `server/app-version.json`). If they still match the previous release, STOP and ask the owner for explicit approval to bump `versionCode + 1` and `versionName` in `app/build.gradle.kts` FIRST.
 
-Whenever bumping the release version (`versionName` / `versionCode`), update **all 4 files together**:
+Whenever bumping the release version (`versionName` / `versionCode`), update **all 5 files together**:
 1. `e:\project\project\anime-app\app\build.gradle.kts` (`versionCode` and `versionName` — ask owner approval before modifying `app/build.gradle.kts` per security rules!)
 2. `e:\project\project\anime-app\server\app-version.json` (`versionCode`, `versionName`)
 3. `e:\project\project\anime-app\server\deploy\app-version.json` (`versionCode`, `versionName`)
-4. `e:\project\project\anipulse-web\src\lib\app-meta.ts` (`APP_VERSION`, `APP_UPDATED_DATE`, `APP_UPDATED_LABEL`)
+4. `e:\project\project\anime-app\server\package.json` (`version`)
+5. `e:\project\project\anipulse-web\src\lib\app-meta.ts` (`APP_VERSION`, `APP_UPDATED_DATE`, `APP_UPDATED_LABEL`)
 
 Also update user-facing changelogs in **No-Slop** Russian:
 - `e:\project\project\anime-app\CHANGELOG.md`

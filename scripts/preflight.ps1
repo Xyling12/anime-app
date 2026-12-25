@@ -8,9 +8,9 @@
     2. Состояние git (чистота, расхождение с origin), активный core.hooksPath=.githooks,
        отсутствие конкурирующего package-lock.json в anipulse-web и LF-окончания
        всех хуков, shell-скриптов и systemd-юнитов во всех 3 репозиториях.
-    3. Наличие всех 5 профильных скиллов экосистемы (.agents/skills/*/SKILL.md).
+    3. Наличие всех 6 профильных скиллов экосистемы (.agents/skills/*/SKILL.md).
     4. Синхронизацию версий между app/build.gradle.kts, server/app-version.json,
-       server/deploy/app-version.json и anipulse-web/src/lib/app-meta.ts.
+       server/deploy/app-version.json, server/package.json и anipulse-web/src/lib/app-meta.ts.
     5. (По флагу -RunTests) Строго последовательный прогон автотестов и проверок:
        Gateway (node:test) + синтаксис QA-скриптов -> AnimuPuls_TG (pytest + strict UX/VK) ->
        Web (pnpm run check) -> Android (JUnit + stop daemon).
@@ -150,6 +150,7 @@ Write-Host "`n=== 4. Синхронизация версий релиза ===" -
 $gradlePath  = Join-Path $AppRepo "app\build.gradle.kts"
 $srvVerPath  = Join-Path $AppRepo "server\app-version.json"
 $depVerPath  = Join-Path $AppRepo "server\deploy\app-version.json"
+$srvPkgPath  = Join-Path $AppRepo "server\package.json"
 $webMetaPath = Join-Path $WebRepo "src\lib\app-meta.ts"
 
 $gradleText = [System.IO.File]::ReadAllText($gradlePath)
@@ -158,6 +159,7 @@ $gradleName = if ($gradleText -match 'versionName\s*=\s*"([^"]+)"') { $Matches[1
 
 $srvVer = Get-Content $srvVerPath -Raw | ConvertFrom-Json
 $depVer = Get-Content $depVerPath -Raw | ConvertFrom-Json
+$srvPkg = Get-Content $srvPkgPath -Raw | ConvertFrom-Json
 
 $webMetaText = [System.IO.File]::ReadAllText($webMetaPath)
 $webVerName = if ($webMetaText -match 'APP_VERSION\s*=\s*"([^"]+)"') { $Matches[1] } else { "" }
@@ -168,12 +170,13 @@ if (
   ($gradleCode -eq [int]$depVer.versionCode) -and
   ($gradleName -eq $srvVer.versionName) -and
   ($gradleName -eq $depVer.versionName) -and
+  ($gradleName -eq $srvPkg.version) -and
   ($gradleName -eq $webVerName)
 ) {
-  Write-Ok "Версия синхронизирована во всех 4 манифестах: $gradleName (versionCode=$gradleCode)"
+  Write-Ok "Версия синхронизирована во всех 5 манифестах: $gradleName (versionCode=$gradleCode)"
 } else {
-  Write-Fail ("Рассинхрон версий: build.gradle.kts={0}({1}), server/app-version.json={2}({3}), deploy/app-version.json={4}({5}), app-meta.ts={6}" -f `
-    $gradleName, $gradleCode, $srvVer.versionName, $srvVer.versionCode, $depVer.versionName, $depVer.versionCode, $webVerName)
+  Write-Fail ("Рассинхрон версий: build.gradle.kts={0}({1}), server/app-version.json={2}({3}), deploy/app-version.json={4}({5}), server/package.json={6}, app-meta.ts={7}" -f `
+    $gradleName, $gradleCode, $srvVer.versionName, $srvVer.versionCode, $depVer.versionName, $depVer.versionCode, $srvPkg.version, $webVerName)
 }
 
 if ($RunSecurity) {
