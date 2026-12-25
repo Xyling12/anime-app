@@ -538,7 +538,7 @@ function resolveStretchGoals(collectedRub, baseGoalRub = DEFAULT_MONTHLY_GOAL_RU
 function buildDonateSummary(
   users,
   donationsDb,
-  { nowMs = Date.now(), avatarOf, isBanned, monthlyGoalRub = DEFAULT_MONTHLY_GOAL_RUB, sbpEnabled = false } = {},
+  { nowMs = Date.now(), avatarOf, isBanned, monthlyGoalRub = DEFAULT_MONTHLY_GOAL_RUB } = {},
 ) {
   const monthCutoff = nowMs - 30 * DAY_MS;
   const { startMs: calMonthStart, endMs: calMonthEnd, label: monthlyLabel } = moscowMonthBounds(nowMs);
@@ -608,7 +608,7 @@ function buildDonateSummary(
     plusPlans: Object.values(PLUS_PLANS),
     patronMinRub: PATRON_PERMANENT_RUB,
     legendMinRub: LEGEND_TIER_RUB,
-    providers: { yoomoney: true, sbp: Boolean(sbpEnabled) },
+    providers: { yoomoney: true, sbp: false },
     supporters: supporters.slice(0, 30),
   };
 }
@@ -650,147 +650,6 @@ function isSafeYooMoneyCheckoutUrl(url) {
   return typeof url === 'string' && /^https:\/\/yoomoney\.ru\/transfer\/quickpay\?requestId=[A-Za-z0-9_%-]+$/.test(url);
 }
 
-/** Проверка идентификатора страницы CloudTips (`layoutId`). */
-function isValidCloudTipsLayoutId(raw) {
-  return /^[A-Za-z0-9_-]{4,32}$/.test(String(raw || '').trim());
-}
-
-/**
- * Собирает ссылку на форму оплаты CloudTips (СБП, T-Pay, карты РФ)
- * с предзаполненной суммой и `invoiceid` для автоначисления статуса «Хранитель».
- */
-function buildCloudTipsPayUrl({ layoutId, amountRub, userId = 0, plan = '' }) {
-  const cleanId = String(layoutId || '').trim();
-  if (!isValidCloudTipsLayoutId(cleanId)) return '';
-  const knownPlan = normalizePlusPlan(plan);
-  const isPatron = String(plan || '').trim().toLowerCase() === 'don';
-  const safeSum = knownPlan
-    ? knownPlan.rub
-    : Math.max(10, Math.min(50000, Math.round(Number(amountRub) || 499)));
-  const params = new URLSearchParams();
-  params.set('amount', String(safeSum));
-  const uid = Number(userId);
-  if (Number.isSafeInteger(uid) && uid > 0) {
-    const suffix = knownPlan ? `_${knownPlan.id}` : (isPatron ? '_don' : '');
-    params.set('invoiceid', `ap_${uid}${suffix}`);
-  }
-  return `https://pay.cloudtips.ru/p/${cleanId}?${params.toString()}`;
-}
-
-/** Жёсткая проверка redirect-ссылки CloudTips — исключает open redirect. */
-function isSafeCloudTipsPayUrl(url) {
-  return typeof url === 'string' && /^https:\/\/pay\.cloudtips\.ru\/p\/[A-Za-z0-9_-]{4,32}\?[A-Za-z0-9_=&%-]+$/.test(url);
-}
-
-/** Вычисляет Base64 HMAC-SHA256 подпись тела webhook-уведомления CloudTips (`X-Content-HMAC`). */
-function computeCloudTipsHmac(rawBody, secret) {
-  return crypto
-    .createHmac('sha256', String(secret || '').trim())
-    .update(String(rawBody || ''), 'utf8')
-    .digest('base64');
-}
-
-function readCaseInsensitiveField(entries, candidates) {
-  for (const cand of candidates) {
-    for (const [k, v] of entries) {
-      if (k.toLowerCase() === cand) return v;
-    }
-  }
-  return undefined;
-}
-
-const CLOUDTIPS_PAID_STATUSES = new Set(['completed', 'authorized', 'success', 'succeeded', 'paid']);
-
-/**
- * Проверяет подпись `X-Content-HMAC` (HMAC-SHA256 Base64 от raw body) и разбирает
- * уведомление CloudTips (JSON или application/x-www-form-urlencoded).
- */
-function verifyCloudTipsNotification(rawBody, hmacHeader, secret) {
-  const cleanSecret = typeof secret === 'string' ? secret.trim() : '';
-  if (!cleanSecret) return { ok: false, reason: 'secret_not_configured' };
-
-  const bodyStr = typeof rawBody === 'string' ? rawBody : String(rawBody || '');
-  if (!bodyStr.trim()) return { ok: false, reason: 'empty_body' };
-
-  const provided = String(hmacHeader || '').trim();
-  if (!/^[A-Za-z0-9+/=]{40,64}$/.test(provided)) {
-    return { ok: false, reason: 'bad_hmac_format' };
-  }
-
-  const expected = computeCloudTipsHmac(bodyStr, cleanSecret);
-  const a = Buffer.from(provided, 'utf8');
-  const b = Buffer.from(expected, 'utf8');
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-    return { ok: false, reason: 'hmac_mismatch' };
-  }
-
-  let entries;
-  const trimmed = bodyStr.trim();
-  if (trimmed.startsWith('{')) {
-    try {
-      const parsed = JSON.parse(trimmed);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return { ok: false, reason: 'bad_payload', authenticated: true };
-      }
-      entries = Object.entries(parsed);
-    } catch (_) {
-      return { ok: false, reason: 'bad_payload', authenticated: true };
-    }
-  } else {
-    try {
-      entries = Array.from(new URLSearchParams(bodyStr).entries());
-    } catch (_) {
-      return { ok: false, reason: 'bad_payload', authenticated: true };
-    }
-  }
-
-  const rawStatus = readCaseInsensitiveField(entries, ['status']);
-  const statusStr = rawStatus == null ? '' : String(rawStatus).trim().toLowerCase();
-  if (statusStr && !CLOUDTIPS_PAID_STATUSES.has(statusStr)) {
-    return { ok: false, reason: 'status_not_paid', authenticated: true };
-  }
-
-  const rawCurrency = readCaseInsensitiveField(entries, ['currency']);
-  const currencyStr = rawCurrency == null || String(rawCurrency).trim() === ''
-    ? 'RUB'
-    : String(rawCurrency).trim().toUpperCase();
-  if (currencyStr !== 'RUB' && currencyStr !== '643') {
-    return { ok: false, reason: 'unsupported_currency', authenticated: true };
-  }
-
-  const rawTest = readCaseInsensitiveField(entries, ['testmode', 'test_mode', 'istest']);
-  const testStr = rawTest == null ? '' : String(rawTest).trim().toLowerCase();
-  const isTest = testStr === '1' || testStr === 'true';
-
-  const rawTxId = readCaseInsensitiveField(entries, ['transactionid', 'transaction_id', 'id']);
-  const transactionId = rawTxId == null ? '' : String(rawTxId).trim().slice(0, 80);
-  if (!isTest && !transactionId) {
-    return { ok: false, reason: 'missing_transaction_id', authenticated: true };
-  }
-
-  const rawAmount = readCaseInsensitiveField(entries, ['amount', 'sum']);
-  const amount = Number(String(rawAmount ?? '').replace(',', '.'));
-  if (!isTest && (!Number.isFinite(amount) || amount <= 0 || amount > 500000)) {
-    return { ok: false, reason: 'bad_amount', authenticated: true };
-  }
-
-  const rawInvoice = readCaseInsensitiveField(entries, ['invoiceid', 'invoice_id', 'label', 'orderid']);
-  const invoiceId = rawInvoice == null ? '' : String(rawInvoice).trim().slice(0, 80);
-  const meta = parseDonateLabelMeta(invoiceId);
-
-  return {
-    ok: true,
-    isTest,
-    operationId: transactionId ? `ct_${transactionId}` : '',
-    transactionId,
-    amount: Number.isFinite(amount) && amount > 0 ? Math.round(amount * 100) / 100 : 0,
-    userId: meta.userId,
-    kind: meta.kind,
-    planId: meta.planId,
-    invoiceId,
-  };
-}
-
 module.exports = {
   DAY_MS,
   GRACE_DAYS,
@@ -830,9 +689,4 @@ module.exports = {
   buildDonateSummary,
   buildYooMoneyQuickpayParams,
   isSafeYooMoneyCheckoutUrl,
-  isValidCloudTipsLayoutId,
-  buildCloudTipsPayUrl,
-  isSafeCloudTipsPayUrl,
-  computeCloudTipsHmac,
-  verifyCloudTipsNotification,
 };

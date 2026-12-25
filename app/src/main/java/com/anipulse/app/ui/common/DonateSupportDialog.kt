@@ -325,79 +325,31 @@ fun DonateSupportDialog(
                             }
                         } else {
                             amounts(Modifier.fillMaxWidth())
-                            val sbpEnabled = donateConfig?.providers?.sbp == true
-                            if (sbpEnabled) {
-                                Button(
-                                    onClick = {
-                                        amount?.let {
-                                            openExternalUrl(context, buildCloudTipsPayUrl(it, userId, plan = effectivePlan))
-                                        }
-                                    },
-                                    enabled = amount != null,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(12.dp),
-                                ) {
-                                    Text(
-                                        text = if (amount != null) {
-                                            "Оплатить по СБП · $amount ₽"
-                                        } else {
-                                            "Оплатить по СБП (CloudTips)"
-                                        },
-                                        textAlign = TextAlign.Center,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
+                            Button(
+                                onClick = {
+                                    amount?.let {
+                                        openExternalUrl(context, buildYooMoneyQuickpayUrl(it, userId, paymentType = "AC", plan = effectivePlan))
+                                    }
+                                },
+                                enabled = amount != null,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
                                 Text(
-                                    "СБП, T-Pay и карты РФ (CloudTips) · без автосписаний",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                OutlinedButton(
-                                    onClick = {
-                                        amount?.let {
-                                            openExternalUrl(context, buildYooMoneyQuickpayUrl(it, userId, paymentType = "AC", plan = effectivePlan))
-                                        }
+                                    text = if (amount != null) {
+                                        "Поддержать серверы · $amount ₽"
+                                    } else {
+                                        "Перевести картой РФ (ЮMoney)"
                                     },
-                                    enabled = amount != null,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(12.dp),
-                                ) {
-                                    Text(
-                                        text = if (amount != null) {
-                                            "Оплатить картой РФ (ЮMoney) · $amount ₽"
-                                        } else {
-                                            "Перевести картой РФ (ЮMoney)"
-                                        },
-                                        textAlign = TextAlign.Center,
-                                    )
-                                }
-                            } else {
-                                Button(
-                                    onClick = {
-                                        amount?.let {
-                                            openExternalUrl(context, buildYooMoneyQuickpayUrl(it, userId, paymentType = "AC", plan = effectivePlan))
-                                        }
-                                    },
-                                    enabled = amount != null,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(12.dp),
-                                ) {
-                                    Text(
-                                        text = if (amount != null) {
-                                            "Поддержать серверы · $amount ₽"
-                                        } else {
-                                            "Перевести картой РФ (ЮMoney)"
-                                        },
-                                        textAlign = TextAlign.Center,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
-                                Text(
-                                    "МИР, Visa и Mastercard российских банков · без автосписаний",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                    fontWeight = FontWeight.Bold,
                                 )
                             }
+                            Text(
+                                "МИР, Visa и Mastercard российских банков · без автосписаний",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                             OutlinedButton(
                                 onClick = {
                                     amount?.let {

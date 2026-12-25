@@ -25,8 +25,6 @@ class QrCodeTest {
 
         val quickpayUrl = buildYooMoneyQuickpayUrl(amountRub = 250, userId = 42L)
         assertEquals("https://anipulsetv.ru/alapi/donate/pay?sum=250&type=AC&uid=42", quickpayUrl)
-        val cloudTipsUrl = buildCloudTipsPayUrl(amountRub = 499, userId = 42L, plan = "plus3m")
-        assertEquals("https://anipulsetv.ru/alapi/donate/cloudtips-pay?sum=499&plan=plus3m&uid=42", cloudTipsUrl)
         val payMatrix = QrCodeEncoder.encode(quickpayUrl)
         assertTrue(payMatrix.size >= 29)
         assertFinderPattern(payMatrix, 0, 0)

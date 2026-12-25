@@ -17,18 +17,11 @@ const {
   buildDonateSummary,
   buildYooMoneyQuickpayParams,
   isSafeYooMoneyCheckoutUrl,
-  isValidCloudTipsLayoutId,
-  buildCloudTipsPayUrl,
-  isSafeCloudTipsPayUrl,
-  computeCloudTipsHmac,
-  verifyCloudTipsNotification,
 } = require('../donate');
 
 const root = path.resolve(__dirname, '..', '..');
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'anipulse-donate-'));
 const fixtureKey = 'k'.repeat(24);
-const ctLayoutId = 'ab12cd34';
-const ctSecret = 'c'.repeat(24);
 let gateway, baseUrl, tokenUser1, tokenAdmin;
 
 function hash(value) {
@@ -96,8 +89,6 @@ before(async () => {
       ANIPULSE_SYNC_WRITE_DELAY_MS: '0',
       YOOMONEY_SECRET: fixtureKey,
       YOOMONEY_RECEIVER: '4100119648189567',
-      ANIPULSE_CLOUDTIPS_LAYOUT_ID: ctLayoutId,
-      ANIPULSE_CLOUDTIPS_SECRET: ctSecret,
     },
   });
 
@@ -503,111 +494,4 @@ test('unified timed Keeper revokes status, theme, banner, board and TG tag immed
   assert.equal(telegramTagForStatus({ plusActive: true, patronActive: false }), '');
   const boardTrial = buildDonateSummary([trialUser], { history: [] }, { nowMs: now + 1000 });
   assert.equal(boardTrial.supporters.length, 0);
-});
-
-test('CloudTips SBP helpers, redirect M-10 guard and X-Content-HMAC webhook grant unified Keeper idempotently', async () => {
-  // 1. Unit checks for URL builder & guards
-  assert.equal(isValidCloudTipsLayoutId(ctLayoutId), true);
-  assert.equal(isValidCloudTipsLayoutId('../evil'), false);
-  const built = buildCloudTipsPayUrl({ layoutId: ctLayoutId, amountRub: 10, userId: 7, plan: 'plus3m' });
-  assert.equal(built, `https://pay.cloudtips.ru/p/${ctLayoutId}?amount=499&invoiceid=ap_7_plus3m`);
-  assert.equal(isSafeCloudTipsPayUrl(built), true);
-  assert.equal(isSafeCloudTipsPayUrl('https://evil.example/p/ab12cd34?amount=100'), false);
-  assert.equal(buildCloudTipsPayUrl({ layoutId: 'bad/id', amountRub: 100 }), '');
-
-  // 2. Unit checks for HMAC verification (fail-closed, JSON, form-urlencoded, declined, test)
-  assert.equal(verifyCloudTipsNotification('{}', '', '').reason, 'secret_not_configured');
-  assert.equal(verifyCloudTipsNotification('', 'abc', ctSecret).reason, 'empty_body');
-  assert.equal(verifyCloudTipsNotification('{}', 'not-base64', ctSecret).reason, 'bad_hmac_format');
-
-  const jsonBody = JSON.stringify({ TransactionId: 777001, Amount: 499, Currency: 'RUB', Status: 'Completed', InvoiceId: 'ap_1_plus3m' });
-  const jsonHmac = computeCloudTipsHmac(jsonBody, ctSecret);
-  assert.equal(verifyCloudTipsNotification(jsonBody, 'A'.repeat(44), ctSecret).reason, 'hmac_mismatch');
-  const parsedJson = verifyCloudTipsNotification(jsonBody, jsonHmac, ctSecret);
-  assert.equal(parsedJson.ok, true);
-  assert.equal(parsedJson.operationId, 'ct_777001');
-  assert.equal(parsedJson.userId, 1);
-  assert.equal(parsedJson.planId, 'plus3m');
-
-  const formBody = new URLSearchParams({ transactionid: '777002', amount: '250', currency: 'RUB', status: 'paid', invoiceid: 'ap_1_don' }).toString();
-  const parsedForm = verifyCloudTipsNotification(formBody, computeCloudTipsHmac(formBody, ctSecret), ctSecret);
-  assert.equal(parsedForm.ok, true);
-  assert.equal(parsedForm.operationId, 'ct_777002');
-  assert.equal(parsedForm.amount, 250);
-
-  const declinedBody = JSON.stringify({ TransactionId: 777003, Amount: 499, Currency: 'RUB', Status: 'Declined', InvoiceId: 'ap_1_plus3m' });
-  const declinedRes = await fetch(baseUrl + '/alapi/donate/cloudtips-webhook', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-content-hmac': computeCloudTipsHmac(declinedBody, ctSecret) },
-    body: declinedBody,
-  });
-  assert.equal(declinedRes.status, 200);
-  const declinedJson = await declinedRes.json();
-  assert.equal(declinedJson.code, 0);
-  assert.equal(declinedJson.ignored, 'status_not_paid');
-
-  const testBody = JSON.stringify({ TestMode: 1, TransactionId: 0, Amount: 1, Currency: 'RUB' });
-  const testRes = await fetch(baseUrl + '/alapi/donate/cloudtips-webhook', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-content-hmac': computeCloudTipsHmac(testBody, ctSecret) },
-    body: testBody,
-  });
-  assert.equal(testRes.status, 200);
-  assert.equal((await testRes.json()).test, true);
-
-  // 3. Config reports providers.sbp === true
-  const cfg = await api('/alapi/donate/config', 'GET');
-  assert.equal(cfg.status, 200);
-  assert.equal(cfg.json.providers.yoomoney, true);
-  assert.equal(cfg.json.providers.sbp, true);
-
-  // 4. Redirect endpoint enforces M-10 (authenticated user overrides forged ?uid=999)
-  const payRedirect = await fetch(baseUrl + '/alapi/donate/cloudtips-pay?sum=499&plan=plus3m&uid=999', {
-    method: 'GET',
-    headers: { authorization: `Bearer ${tokenUser1}` },
-    redirect: 'manual',
-  });
-  assert.equal(payRedirect.status, 302);
-  assert.equal(
-    payRedirect.headers.get('location'),
-    `https://pay.cloudtips.ru/p/${ctLayoutId}?amount=499&invoiceid=ap_1_plus3m`,
-  );
-
-  // 5. Invalid HMAC returns 403
-  const badRes = await fetch(baseUrl + '/alapi/donate/cloudtips-webhook', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-content-hmac': 'A'.repeat(43) + '=' },
-    body: jsonBody,
-  });
-  assert.equal(badRes.status, 403);
-
-  // 6. Valid webhook grants Keeper for 90 days and extends existing term
-  const beforeMe = await api('/alapi/auth/me', 'GET', null, tokenUser1);
-  const beforeUntil = Number(beforeMe.json.supporter.until || 0);
-  const okRes = await fetch(baseUrl + '/alapi/donate/cloudtips-webhook', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-content-hmac': jsonHmac },
-    body: jsonBody,
-  });
-  assert.equal(okRes.status, 200);
-  const okJson = await okRes.json();
-  assert.equal(okJson.code, 0);
-  assert.equal(okJson.ok, true);
-  assert.equal(okJson.grantedUserId, 1);
-  assert.equal(okJson.days, 90);
-  const afterMe = await api('/alapi/auth/me', 'GET', null, tokenUser1);
-  assert.ok(afterMe.json.supporter.until >= beforeUntil + 89 * 86400 * 1000);
-
-  // 7. Duplicate TransactionId returns duplicate:true without double-crediting
-  const dupRes = await fetch(baseUrl + '/alapi/donate/cloudtips-webhook', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-content-hmac': jsonHmac },
-    body: jsonBody,
-  });
-  assert.equal(dupRes.status, 200);
-  const dupJson = await dupRes.json();
-  assert.equal(dupJson.code, 0);
-  assert.equal(dupJson.duplicate, true);
-  const afterDupMe = await api('/alapi/auth/me', 'GET', null, tokenUser1);
-  assert.equal(afterDupMe.json.supporter.until, afterMe.json.supporter.until);
 });

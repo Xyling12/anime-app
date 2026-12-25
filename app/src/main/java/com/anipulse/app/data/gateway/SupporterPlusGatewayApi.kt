@@ -47,12 +47,6 @@ data class MonthlyGoalStageDto(
 )
 
 @Serializable
-data class DonateProvidersDto(
-    val yoomoney: Boolean = true,
-    val sbp: Boolean = false,
-)
-
-@Serializable
 data class DonateConfigResponse(
     val yoomoneyReceiver: String = "4100119648189567",
     val boostyUrl: String = "",
@@ -66,7 +60,6 @@ data class DonateConfigResponse(
     val monthlyStages: List<MonthlyGoalStageDto> = emptyList(),
     val monthlyPercent: Int = 0,
     val monthlyLabel: String = "",
-    val providers: DonateProvidersDto = DonateProvidersDto(),
     val supporters: List<PublicSupporterDto> = emptyList(),
 )
 

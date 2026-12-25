@@ -28,10 +28,6 @@ const {
   buildDonateSummary,
   buildYooMoneyQuickpayParams,
   isSafeYooMoneyCheckoutUrl,
-  isValidCloudTipsLayoutId,
-  buildCloudTipsPayUrl,
-  isSafeCloudTipsPayUrl,
-  verifyCloudTipsNotification,
 } = require('./donate');
 const {
   rewriteKodikForEdge,
@@ -2021,23 +2017,6 @@ function getYooMoneySecret() {
   if (process.env.YOOMONEY_SECRET) return process.env.YOOMONEY_SECRET.trim();
   try { return fs.readFileSync(dataPath('yoomoney-secret'), 'utf8').trim(); } catch (_) { return ''; }
 }
-function getCloudTipsLayoutId() {
-  const fromEnv = process.env.ANIPULSE_CLOUDTIPS_LAYOUT_ID
-    ? process.env.ANIPULSE_CLOUDTIPS_LAYOUT_ID.trim()
-    : '';
-  let raw = fromEnv;
-  if (!raw) {
-    try { raw = fs.readFileSync(dataPath('cloudtips-layout-id'), 'utf8').trim(); } catch (_) { raw = ''; }
-  }
-  return isValidCloudTipsLayoutId(raw) ? raw : '';
-}
-function getCloudTipsSecret() {
-  if (process.env.ANIPULSE_CLOUDTIPS_SECRET) return process.env.ANIPULSE_CLOUDTIPS_SECRET.trim();
-  try { return fs.readFileSync(dataPath('cloudtips-secret'), 'utf8').trim(); } catch (_) { return ''; }
-}
-function isCloudTipsSbpEnabled() {
-  return Boolean(getCloudTipsLayoutId() && getCloudTipsSecret());
-}
 // «Файла нет» → дефолт (норма при первом запуске). «Файл есть, но не парсится» → throw:
 // иначе следующий saveJson молча затёр бы всё хранилище дефолтом (полная потеря чата/ЛС и т.п.).
 // throw ловится общим обработчиком route() → клиент получит 500, данные останутся нетронуты.
@@ -3116,12 +3095,7 @@ async function handleDonateConfig(req, res) {
   const users = loadUsersReadOnly().users || [];
   const donationsDb = loadJsonReadOnly(DONATIONS_FILE, { operations: {}, history: [] });
   const monthlyGoalRub = Number(process.env.ANIPULSE_MONTHLY_GOAL_RUB) || undefined;
-  const summary = buildDonateSummary(users, donationsDb, {
-    avatarOf,
-    isBanned,
-    monthlyGoalRub,
-    sbpEnabled: isCloudTipsSbpEnabled(),
-  });
+  const summary = buildDonateSummary(users, donationsDb, { avatarOf, isBanned, monthlyGoalRub });
   res.setHeader('Cache-Control', 'no-store');
   return jsonRes(res, 200, {
     yoomoneyReceiver: YOOMONEY_RECEIVER,
@@ -3461,104 +3435,6 @@ async function creditVerifiedDonation({
   notifyAdmins(alertText, { inApp: true, telegram: true });
 
   return { duplicate: false, grantedUserId, days: record.days, kind: record.kind, record };
-}
-
-async function handleCloudTipsPay(req, res) {
-  if (req.method !== 'GET') return jsonRes(res, 405, { error: 'method' });
-  if (tooMany(proxyIpHits, 'ct-pay:' + clientIp(req), 25, 60_000)) {
-    return jsonRes(res, 429, { error: 'rate limit' });
-  }
-  if (!isCloudTipsSbpEnabled()) {
-    return jsonRes(res, 503, { error: 'sbp_not_configured' });
-  }
-  const parsed = new URL(req.url, 'http://local');
-  const rawSum = Number(parsed.searchParams.get('sum') || '499');
-  const rawPlan = String(parsed.searchParams.get('plan') || '').trim().toLowerCase();
-  const knownPlan = normalizePlusPlan(rawPlan);
-  const isPatronMode = rawPlan === 'don';
-  const rawUid = Number(parsed.searchParams.get('uid') || '0');
-  const authed = authUser(req);
-  // Защита M-10 от подмены получателя через ?uid=<чужой_id>
-  const effectiveUid = (authed && Number.isSafeInteger(authed.id) && authed.id > 0)
-    ? authed.id
-    : (Number.isSafeInteger(rawUid) && rawUid > 0 ? rawUid : 0);
-
-  const targetUrl = buildCloudTipsPayUrl({
-    layoutId: getCloudTipsLayoutId(),
-    amountRub: knownPlan ? knownPlan.rub : rawSum,
-    userId: effectiveUid,
-    plan: knownPlan ? knownPlan.id : (isPatronMode ? 'don' : ''),
-  });
-  if (!isSafeCloudTipsPayUrl(targetUrl)) {
-    return jsonRes(res, 503, { error: 'sbp_not_configured' });
-  }
-  res.writeHead(302, {
-    Location: targetUrl,
-    'Cache-Control': 'no-store',
-    'Referrer-Policy': 'no-referrer',
-  });
-  res.end();
-}
-
-let ctRejectAlertAt = 0;
-let ctRejectSuppressed = 0;
-async function handleCloudTipsWebhook(req, res) {
-  if (req.method !== 'POST') return jsonRes(res, 405, { code: 13, error: 'method' });
-  if (tooMany(proxyIpHits, 'ct-hook:' + clientIp(req), 60, 60_000)) {
-    console.warn('[cloudtips-webhook] rate limited');
-    return jsonRes(res, 429, { code: 13, error: 'rate limit' });
-  }
-  const raw = await readRawBody(req, 32 * 1024);
-  if (raw == null) {
-    console.warn('[cloudtips-webhook] bad body');
-    return jsonRes(res, 400, { code: 13, error: 'bad body' });
-  }
-  const hmacHeader = String(req.headers['x-content-hmac'] || req.headers['content-hmac'] || '');
-  const verified = verifyCloudTipsNotification(raw, hmacHeader, getCloudTipsSecret());
-  if (!verified.ok) {
-    if (verified.authenticated && verified.reason === 'status_not_paid') {
-      return jsonRes(res, 200, { code: 0, ok: true, ignored: 'status_not_paid' });
-    }
-    console.warn('[cloudtips-webhook] rejected:', verified.reason);
-    if (verified.reason === 'secret_not_configured' || verified.reason === 'hmac_mismatch') {
-      const now = Date.now();
-      if (now - ctRejectAlertAt >= 15 * 60 * 1000) {
-        const extra = ctRejectSuppressed > 0 ? ` (+${ctRejectSuppressed} скрыто за 15 мин)` : '';
-        ctRejectAlertAt = now;
-        ctRejectSuppressed = 0;
-        notifyAdmins(
-          `Внимание: вебхук CloudTips отклонён (${verified.reason})${extra}`,
-          { inApp: false, telegram: true },
-        );
-      } else {
-        ctRejectSuppressed += 1;
-      }
-    }
-    const status = verified.reason === 'secret_not_configured'
-      ? 503
-      : (verified.reason === 'bad_hmac_format' || verified.reason === 'hmac_mismatch' ? 403 : 400);
-    return jsonRes(res, status, { code: 13, ok: false, reason: verified.reason });
-  }
-  if (verified.isTest) {
-    console.log('[cloudtips-webhook] test notification verified OK', { tx: verified.transactionId, invoice: verified.invoiceId });
-    return jsonRes(res, 200, { code: 0, ok: true, test: true });
-  }
-  const result = await creditVerifiedDonation({
-    provider: 'cloudtips',
-    providerLabel: 'СБП / CloudTips',
-    operationId: verified.operationId,
-    userId: verified.userId,
-    kind: verified.kind,
-    planId: verified.planId,
-    amountRub: verified.amount,
-    netAmountRub: verified.amount,
-    rawLabel: verified.invoiceId,
-  });
-  return jsonRes(res, 200, {
-    code: 0,
-    ok: true,
-    ...(result.duplicate ? { duplicate: true } : { grantedUserId: result.grantedUserId, days: result.days, kind: result.kind }),
-  });
 }
 
 let ymRejectAlertAt = 0;
@@ -5752,8 +5628,6 @@ async function route(req, res) {
   if (req.url.startsWith('/alapi/auth/tg-link-code')) return handleTgLinkCode(req, res);
   if (req.url.startsWith('/alapi/auth/tg-unlink')) return handleTgUnlink(req, res);
   if (req.url.startsWith('/alapi/auth/tg-test')) return handleTgTestPush(req, res);
-  if (req.url.startsWith('/alapi/donate/cloudtips-webhook')) return handleCloudTipsWebhook(req, res);
-  if (req.url.startsWith('/alapi/donate/cloudtips-pay')) return handleCloudTipsPay(req, res);
   if (req.url.startsWith('/alapi/donate/yoomoney-webhook')) return handleYooMoneyWebhook(req, res);
   if (req.url.startsWith('/alapi/donate/pay')) return handleDonatePay(req, res);
   if (req.url.startsWith('/alapi/donate/config')) return handleDonateConfig(req, res);

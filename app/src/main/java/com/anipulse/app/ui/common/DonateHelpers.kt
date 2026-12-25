@@ -71,23 +71,6 @@ fun buildYooMoneyQuickpayUrl(
     }
 }
 
-/**
- * Ссылка на серверный редирект /alapi/donate/cloudtips-pay (СБП, T-Pay и карты РФ через CloudTips)
- * с предзаполненной суммой и привязкой аккаунта `invoiceid`.
- */
-fun buildCloudTipsPayUrl(
-    amountRub: Int,
-    userId: Long = 0L,
-    plan: String? = null,
-): String {
-    val safeSum = amountRub.coerceIn(10, 50_000)
-    return buildString {
-        append(Api.activeOrigin()).append("/alapi/donate/cloudtips-pay?sum=").append(safeSum)
-        if (!plan.isNullOrBlank()) append("&plan=").append(plan)
-        if (userId > 0L) append("&uid=").append(userId)
-    }
-}
-
 /** Короткая ссылка для QR-кода на Android TV (крупный QR v3, читается с дивана). */
 fun buildTvSupportQrUrl(amountRub: Int, userId: Long = 0L, plan: String? = null): String =
     buildString {
