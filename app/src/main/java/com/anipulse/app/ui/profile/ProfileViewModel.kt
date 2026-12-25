@@ -213,6 +213,75 @@ class ProfileViewModel @Inject constructor(
         )
     }
 
+    private var lastSyncedToken: String? = settings.authToken
+
+    private fun ProfileState.resetAccountState(): ProfileState =
+        clearRankings().copy(
+            watchedEpisodes = 0,
+            watchTimeMs = 0,
+            startedTitles = 0,
+            favoritesCount = 0,
+            watchingTitles = 0,
+            plannedTitles = 0,
+            completedTitles = 0,
+            userId = 0,
+            nick = null,
+            email = null,
+            linked = emptyList(),
+            authBusy = false,
+            authError = null,
+            resetCodeSent = false,
+            avatarId = 0,
+            avatarRev = 0,
+            avatarUploadError = null,
+            emailVerified = true,
+            verifyBusy = false,
+            verifyMessage = null,
+            bindEmailBusy = false,
+            bindEmailCodeSent = false,
+            bindEmailError = null,
+            bindEmailSuccess = null,
+            resendCooldownSec = 0,
+            bio = "",
+            favoriteGenre = "",
+            profileSaveBusy = false,
+            profileSaveMessage = null,
+            admin = false,
+            analytics = null,
+            analyticsBusy = false,
+            adminSupporterBusy = false,
+            adminSupporterMessage = null,
+            adminSupporterError = null,
+            adminAnnActive = null,
+            adminAnnBusy = false,
+            adminAnnMessage = null,
+            adminAnnError = null,
+            supporter = null,
+            supporterSaveBusy = false,
+            supporterSaveMessage = null,
+            tgLinkBusy = false,
+            tgDeepLink = null,
+            tgLinkMessage = null,
+            shikiImportBusy = false,
+            shikiImportMessage = null,
+            moments = emptyList(),
+            familyProfiles = emptyList(),
+            activeProfileId = "main",
+            familyProfileBusy = false,
+            familyProfileMessage = null,
+            profileAnalytics = null,
+            customLists = emptyList(),
+            customListBusy = false,
+            customListMessage = null,
+            featureVotes = null,
+            featureVoteBusy = false,
+            featureVoteMessage = null,
+            tvQrCode = null,
+            tvQrUrl = null,
+            tvQrBusy = false,
+            tvQrError = null,
+        )
+
     private fun notifyAuthChanged() {
         runCatching {
             context.sendBroadcast(
@@ -243,11 +312,15 @@ class ProfileViewModel @Inject constructor(
         val token = settings.authToken ?: return
         viewModelScope.launch {
             runCatching { gateway.me("Bearer $token") }.onSuccess { me ->
+                // Защита от гонки: если за время сетевого запроса пользователь вышел или сменил аккаунт,
+                // устаревший ответ /auth/me не должен перезаписать данные нового аккаунта.
+                if (settings.authToken != token) return@onSuccess
                 if (me.nick != null) {
                     settings.authNick = me.nick
                     settings.authEmail = me.email
                     settings.avatarId = me.avatar
                     settings.authAdmin = me.admin
+                    lastSyncedToken = token
                     _state.update {
                         it.copy(
                             userId = me.userId,
@@ -274,6 +347,7 @@ class ProfileViewModel @Inject constructor(
                     logout() // токен протух
                 }
             }.onFailure { e ->
+                if (settings.authToken != token) return@onFailure
                 if ((e as? retrofit2.HttpException)?.code() == 401) {
                     logout()
                 }
@@ -359,14 +433,11 @@ class ProfileViewModel @Inject constructor(
     @OptIn(coil.annotation.ExperimentalCoilApi::class)
     fun logout(deleteDownloads: Boolean = false) {
         val oldToken = settings.authToken
+        lastSyncedToken = null
         tvQrPollJob?.cancel()
         tvQrPollJob = null
         rankings.cancel()
         settings.clearAuth()
-        settings.avatarId = 0
-        settings.episodeNotifyIds = emptySet()
-        settings.clearRecentSearches()
-        settings.notifyStateJson = null
         com.anipulse.app.data.PlayerUiPrefs.clearAccountScopedData(context)
         com.anipulse.app.notify.NotifyWorker.syncSchedule(context, false)
         runCatching { context.deleteSharedPreferences("anipulse_notify_state") }
@@ -397,73 +468,7 @@ class ProfileViewModel @Inject constructor(
                 runCatching { gateway.logout("Bearer $oldToken") }
             }
         }
-        _state.update {
-            it.clearRankings().copy(
-                watchedEpisodes = 0,
-                watchTimeMs = 0,
-                startedTitles = 0,
-                favoritesCount = 0,
-                watchingTitles = 0,
-                plannedTitles = 0,
-                completedTitles = 0,
-                userId = 0,
-                nick = null,
-                email = null,
-                linked = emptyList(),
-                authBusy = false,
-                authError = null,
-                resetCodeSent = false,
-                avatarId = 0,
-                avatarRev = 0,
-                avatarUploadError = null,
-                emailVerified = true,
-                verifyBusy = false,
-                verifyMessage = null,
-                bindEmailBusy = false,
-                bindEmailCodeSent = false,
-                bindEmailError = null,
-                bindEmailSuccess = null,
-                resendCooldownSec = 0,
-                bio = "",
-                favoriteGenre = "",
-                profileSaveBusy = false,
-                profileSaveMessage = null,
-                admin = false,
-                analytics = null,
-                analyticsBusy = false,
-                adminSupporterBusy = false,
-                adminSupporterMessage = null,
-                adminSupporterError = null,
-                adminAnnActive = null,
-                adminAnnBusy = false,
-                adminAnnMessage = null,
-                adminAnnError = null,
-                supporter = null,
-                supporterSaveBusy = false,
-                supporterSaveMessage = null,
-                tgLinkBusy = false,
-                tgDeepLink = null,
-                tgLinkMessage = null,
-                shikiImportBusy = false,
-                shikiImportMessage = null,
-                moments = emptyList(),
-                familyProfiles = emptyList(),
-                activeProfileId = "main",
-                familyProfileBusy = false,
-                familyProfileMessage = null,
-                profileAnalytics = null,
-                customLists = emptyList(),
-                customListBusy = false,
-                customListMessage = null,
-                featureVotes = null,
-                featureVoteBusy = false,
-                featureVoteMessage = null,
-                tvQrCode = null,
-                tvQrUrl = null,
-                tvQrBusy = false,
-                tvQrError = null,
-            )
-        }
+        _state.update { it.resetAccountState() }
     }
 
     fun refreshAnalytics() {
@@ -869,7 +874,7 @@ class ProfileViewModel @Inject constructor(
     fun syncFromSettings() {
         val nick = settings.authNick
         val token = settings.authToken
-        val authChanged = nick != _state.value.nick || (token != null && _state.value.userId == 0L)
+        val authChanged = token != lastSyncedToken || nick != _state.value.nick || (token != null && _state.value.userId == 0L)
         _state.update {
             it.copy(
                 autoSkipOpening = settings.autoSkipOpening,
@@ -883,10 +888,20 @@ class ProfileViewModel @Inject constructor(
             )
         }
         if (authChanged) {
-            _state.update { it.copy(nick = nick, email = settings.authEmail, avatarId = settings.avatarId, admin = settings.authAdmin) }
+            lastSyncedToken = token
+            rankings.cancel()
+            _state.update {
+                it.resetAccountState().copy(
+                    nick = nick,
+                    email = settings.authEmail,
+                    avatarId = settings.avatarId,
+                    admin = settings.authAdmin,
+                )
+            }
             token?.let { t ->
                 viewModelScope.launch {
                     runCatching { gateway.me("Bearer $t") }.onSuccess { me ->
+                        if (settings.authToken != t) return@onSuccess
                         if (me.nick != null) {
                             settings.authNick = me.nick
                             settings.authEmail = me.email
@@ -907,11 +922,12 @@ class ProfileViewModel @Inject constructor(
                                 )
                             }
                             loadProfileMeta(t, me.nick)
+                            refreshMoments()
+                            refreshWave3Data()
                             if (me.admin) {
-                        refreshAnalytics()
-                        refreshAdminAnnouncement()
-                    }
-                            notifyAuthChanged()
+                                refreshAnalytics()
+                                refreshAdminAnnouncement()
+                            }
                             runCatching { syncRepository.syncAll() }
                             refreshLocalStatsNow()
                             refreshStatsAndLeaderboard()

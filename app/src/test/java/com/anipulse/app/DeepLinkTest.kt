@@ -47,14 +47,15 @@ class DeepLinkTest {
     }
 
     @Test
-    fun `validates OAuth callback code length and ASCII characters`() {
-        org.junit.Assert.assertTrue(isValidOAuthCode("a".repeat(32)))
-        org.junit.Assert.assertTrue(isValidOAuthCode("0123456789abcdef".repeat(4)))
+    fun `validates OAuth callback code length and base64url characters`() {
+        org.junit.Assert.assertTrue(isValidOAuthCode("a".repeat(40)))
+        org.junit.Assert.assertTrue(isValidOAuthCode("AZaz09_-".repeat(6)))
         org.junit.Assert.assertFalse(isValidOAuthCode(null))
         org.junit.Assert.assertFalse(isValidOAuthCode(""))
-        org.junit.Assert.assertFalse(isValidOAuthCode("short-code"))
+        org.junit.Assert.assertFalse(isValidOAuthCode("a".repeat(39)))
         org.junit.Assert.assertFalse(isValidOAuthCode("a".repeat(129)))
         org.junit.Assert.assertFalse(isValidOAuthCode("a".repeat(20) + " " + "b".repeat(20)))
-        org.junit.Assert.assertFalse(isValidOAuthCode("a".repeat(20) + "\n" + "b".repeat(20)))
+        org.junit.Assert.assertFalse(isValidOAuthCode("a".repeat(20) + "+" + "b".repeat(20)))
+        org.junit.Assert.assertFalse(isValidOAuthCode("a".repeat(20) + "/" + "b".repeat(20)))
     }
 }

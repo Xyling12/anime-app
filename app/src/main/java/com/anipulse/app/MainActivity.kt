@@ -53,6 +53,9 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var gateway: GatewayApi
     @Inject lateinit var syncRepository: dagger.Lazy<com.anipulse.app.data.SyncRepository>
     @Inject lateinit var progressDao: dagger.Lazy<com.anipulse.app.data.db.ProgressDao>
+    @Inject lateinit var okHttpClient: dagger.Lazy<okhttp3.OkHttpClient>
+    @Inject lateinit var videoCache: dagger.Lazy<com.anipulse.app.data.video.VideoCache>
+    @Inject lateinit var downloadManager: dagger.Lazy<com.anipulse.app.data.download.DownloadManager>
 
     private var analyticsJob: Job? = null
     private var storeUpdateHelper: com.anipulse.app.store.StoreUpdateHelper? = null
@@ -215,37 +218,7 @@ class MainActivity : ComponentActivity() {
                                     TextButton(
                                         onClick = {
                                             pendingLogin = null
-                                            val newUserId = me.userId.takeIf { it > 0L }
-                                                ?: token.substringBefore('.').toLongOrNull()?.takeIf { it > 0L }
-                                                ?: 0L
-                                            val prevOwner = com.anipulse.app.data.PlayerUiPrefs.getLastSyncOwnerUserId(this@MainActivity)
-                                            val switchingAccount = newUserId > 0L && prevOwner != 0L && prevOwner != newUserId
-                                            if (switchingAccount) {
-                                                // Смена аккаунта через OAuth без предварительного logout:
-                                                // сбрасываем локальные данные прежнего аккаунта ДО записи нового токена.
-                                                settings.clearAuth()
-                                                com.anipulse.app.data.PlayerUiPrefs.clearAccountScopedData(this@MainActivity)
-                                                com.anipulse.app.notify.NotifyWorker.syncSchedule(this@MainActivity, false)
-                                            }
-                                            lifecycleScope.launch {
-                                                if (switchingAccount) {
-                                                    kotlinx.coroutines.withContext(
-                                                        kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable,
-                                                    ) {
-                                                        runCatching { syncRepository.get().clearLocalData() }
-                                                    }
-                                                }
-                                                settings.authToken = token
-                                                settings.authNick = nick
-                                                settings.authEmail = me.email
-                                                settings.avatarId = me.avatar
-                                                settings.authAdmin = me.admin
-                                                sendBroadcast(Intent(ACTION_AUTH_CHANGED).setPackage(packageName))
-                                                Toast.makeText(this@MainActivity, "Добро пожаловать, $nick!", Toast.LENGTH_LONG).show()
-                                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                                    runCatching { syncRepository.get().syncAll() }
-                                                }
-                                            }
+                                            commitOAuthLogin(token, me)
                                         },
                                         modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
                                     ) { Text("Войти") }
@@ -499,9 +472,66 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Атомарная фиксация OAuth-входа: при прямой смене аккаунта A -> B целиком
+     * выполняется в независимом NonCancellable-контексте (переживает пересоздание/закрытие
+     * Activity), полностью очищает локальные данные/кэши прежнего пользователя и только
+     * затем записывает новый токен и запускает syncAll().
+     */
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun commitOAuthLogin(token: String, me: com.anipulse.app.data.MeResponse) {
+        val appCtx = applicationContext
+        val nick = me.nick.orEmpty()
+        val newUserId = me.userId.takeIf { it > 0L }
+            ?: token.substringBefore('.').toLongOrNull()?.takeIf { it > 0L }
+            ?: 0L
+        val prevOwner = com.anipulse.app.data.PlayerUiPrefs.getLastSyncOwnerUserId(appCtx)
+            .takeIf { it > 0L }
+            ?: settings.authToken?.substringBefore('.')?.toLongOrNull()?.takeIf { it > 0L }
+            ?: 0L
+        val switchingAccount = newUserId > 0L && prevOwner != 0L && prevOwner != newUserId
+
+        if (switchingAccount) {
+            settings.clearAuth()
+            com.anipulse.app.data.PlayerUiPrefs.clearAccountScopedData(appCtx)
+            com.anipulse.app.notify.NotifyWorker.syncSchedule(appCtx, false)
+            runCatching { appCtx.deleteSharedPreferences("anipulse_notify_state") }
+        }
+
+        OAUTH_COMMIT_SCOPE.launch(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+            if (switchingAccount) {
+                runCatching { syncRepository.get().clearLocalData() }
+                runCatching { okHttpClient.get().cache?.evictAll() }
+                runCatching { coil.Coil.imageLoader(appCtx).memoryCache?.clear() }
+                runCatching { coil.Coil.imageLoader(appCtx).diskCache?.clear() }
+                runCatching { videoCache.get().clear() }
+                runCatching { com.anipulse.app.data.CrashReporter.clearPendingCrash(appCtx) }
+                runCatching { downloadManager.get().cancelAllActiveDownloads() }
+            }
+            settings.authToken = token
+            settings.authNick = nick
+            settings.authEmail = me.email
+            settings.avatarId = me.avatar
+            settings.authAdmin = me.admin
+            runCatching { appCtx.sendBroadcast(Intent(ACTION_AUTH_CHANGED).setPackage(appCtx.packageName)) }
+            runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(appCtx) }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                if (!isFinishing && !isDestroyed) {
+                    Toast.makeText(this@MainActivity, "Добро пожаловать, $nick!", Toast.LENGTH_LONG).show()
+                }
+            }
+            runCatching { syncRepository.get().syncAll() }
+            runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(appCtx) }
+        }
+    }
+
     companion object {
         const val ACTION_AUTH_CHANGED = "com.anipulse.app.AUTH_CHANGED"
         private const val OAUTH_CALLBACK_WINDOW_MS = 15 * 60 * 1000L
+        private val OAUTH_COMMIT_SCOPE = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+        )
     }
 }
 
@@ -520,8 +550,9 @@ internal fun isTrustedAppLinkOrigin(
 }
 
 internal fun isValidOAuthCode(code: String?): Boolean {
-    if (code.isNullOrEmpty() || code.length !in 32..128) return false
-    return code.all { ch -> ch.code in 0x21..0x7E }
+    // Сервер генерирует 43-символьный base64url и проверяет /^[A-Za-z0-9_-]{40,128}$/.
+    if (code.isNullOrEmpty() || code.length !in 40..128) return false
+    return code.all { ch -> ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch == '_' || ch == '-' }
 }
 
 private val ANIME_PATH_RE = Regex("^/anime/(\\d+)(?:-[^/]*)?(?:/seriya/(\\d+))?/?$")
