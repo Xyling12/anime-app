@@ -69,10 +69,10 @@ Outputs:
 
 ## 3. Production Deployment & Post-Deploy Checks (`server/deploy/DEPLOY.md`)
 
-Never edit files directly on production servers — commit to Git first, roll out from Git, and verify `0` drift across all 24 tracked files on both servers (never print secrets or infrastructure IPs):
+Never edit files directly on production servers — commit to Git first, roll out from Git, and verify `0` drift across all 29 tracked files on both servers (never print secrets or infrastructure IPs):
 
 1. **Moscow API Gateway & Daily Backups (`anipulsetv.ru`, `127.0.0.1:8090`, `MemoryMax=512M`)**:
-   - Modules in `/opt/anipulse/`: `gateway.js`, `proxy-security.js`, `analytics-store.js`, `anilibria-match.js`, `backup.js`, `bug-report-store.js`, `donate.js`, `hls-sign.js`, `kodik-check.js`, `kodik-decode.js`, `kodik-dubs.js`, `kodik-redirect.js`, `upstream-throttle.js`, and `app-version.json` (plus `AniPulse-vX.Y.Z.apk` for `/alapi/apk`).
+   - Modules in `/opt/anipulse/`: `gateway.js`, `proxy-security.js`, `analytics-store.js`, `anilibria-match.js`, `backup.js`, `bug-report-store.js`, `donate.js`, `watch-party.js`, `wave3.js`, `hls-sign.js`, `kodik-check.js`, `kodik-decode.js`, `kodik-dubs.js`, `kodik-redirect.js`, `upstream-throttle.js`, and `app-version.json` (plus `AniPulse-vX.Y.Z.apk` for `/alapi/apk`).
    - Stage `.js` files with `.js` suffix (`node --check` fails with `ERR_UNKNOWN_FILE_EXTENSION` on `.js.new`), backup `gateway.js`, `install -o anipulse -g anipulse -m 0644`, restart `anipulse-gateway`, and confirm `anipulse-gateway`, `anipulse-backup.timer` (`03:40 UTC`, `/opt/anipulse/backups`), and `caddy` are `active`.
    - When deploying Moscow `Caddyfile`, substitute `<SERVER_IP_DASHED>.sslip.io` with the live host's sslip domain before `caddy validate` and verify co-hosted sites remain up.
 2. **NL Edge Mirror & Signed HLS/Telegram Relay (`anipulsetv.duckdns.org:8443`)**:
@@ -81,12 +81,12 @@ Never edit files directly on production servers — commit to Git first, roll ou
    - Caddy imports `/etc/caddy/anipulse-edge-secret.caddy` (`0600`) and runs without `--environ` so secrets never leak to `journalctl`.
 3. **Web (`anipulse-web`)**:
    - Pushing runtime changes on `master` triggers GitHub Actions `Build and Push Docker Image` -> `Deploy to production` (`check-site.mjs` + `ping-indexnow.mjs`); pure docs/`.agents/**` commits skip Docker builds via `paths-ignore`.
-   - Manual live check: `npm run check:site` in `e:\project\project\anipulse-web`.
+   - Manual live check: `pnpm run check:site` in `e:\project\project\anipulse-web`.
 4. **Community & Shorts Bot (`AnimuPuls_TG` on NL VPS)**:
    - `/opt/anipulse/AnimuPuls_TG` (`anipulse:anipulse`, venv `/opt/anipulse/AnimuPuls_TG/venv`, secrets `/etc/anipulse/secrets/` `0600`).
-   - Roll out via `powershell -ExecutionPolicy Bypass -File e:\project\project\AnimuPuls_TG\scripts\deploy_nl_vps.ps1` (runs local `preflight.ps1 -StrictUx`, excludes `data/` and `logs/` on `tar` extraction to prevent SQLite `readonly` ownership bugs, verifies server `compileall` + `--strict-ux`, restarts ONLY `anipulse-bot.service`, asserts `anipulse-bot`, `xray`, `caddy`, `anipulse-hls-relay` are all `active`, checks journal for zero tracebacks, and verifies NL mirror `HTTP 200`).
+   - Roll out via `powershell -ExecutionPolicy Bypass -File e:\project\project\AnimuPuls_TG\scripts\deploy_nl_vps.ps1` (runs local `preflight.ps1 -StrictUx -StrictVk`, excludes `data/` and `logs/` on `tar` extraction to prevent SQLite `readonly` ownership bugs, verifies server `compileall` + `--strict-ux` + `--strict-vk`, restarts `anipulse-bot.service` and `anipulse-vk-bot.service`, asserts `anipulse-bot`, `anipulse-vk-bot`, `xray`, `caddy`, `anipulse-hls-relay` are all `active`, checks journal for zero tracebacks, and verifies NL mirror `HTTP 200`).
 5. **Mandatory Drift Verification**:
-   - Run `check-deploy-drift.sh` against both Moscow (`HOST=anipulsetv.ru`) and NL (`NL_HOST=<NL_HOST>`) — must report `Проверено: 24, расхождений: 0`.
+   - Run `check-deploy-drift.sh` against both Moscow (`HOST=anipulsetv.ru`) and NL (`NL_HOST=<NL_HOST>`) — must report `Проверено: 29, расхождений: 0` (excluding co-hosted site blocks if checked separately).
 
 ## 4. Release Distribution & Communications (Strict No-Slop)
 

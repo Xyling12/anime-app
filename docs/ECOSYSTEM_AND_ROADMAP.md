@@ -1,6 +1,6 @@
 # Паспорт экосистемы и план работ AniPulse
 
-Сводный документ, связывающий три репозитория и два боевых узла платформы **AniPulse** в единый инженерный конвейер и фиксирующий актуальное состояние проекта на **24 декабря 2026** (опубликован релиз **`1.2.7 / 43`** на OTA/вебе/Telegram/4PDA, в RuStore и Яндекс ТВ — на модерации; подготовлен конвейер и спецификация волны **`1.2.8 / 44`** [`docs/V128_FEEDBACK_SPEC.md`](V128_FEEDBACK_SPEC.md)).
+Сводный документ, связывающий три репозитория и два боевых узла платформы **AniPulse** в единый инженерный конвейер и фиксирующий актуальное состояние проекта на **25 декабря 2026** (релиз **`1.2.7 / 43`** опубликован на OTA/вебе/Telegram/4PDA и отправлен в публикацию на Яндекс ТВ, в RuStore на модерации; фиксы Волн 1–2 **`1.2.8 / 44`** готовы локально в `anime-app@30a070e` и `anipulse-web@64f2dbf` по [`docs/V128_FEEDBACK_SPEC.md`](V128_FEEDBACK_SPEC.md); подготовлен 12-блочный мастер-план полного аудита и рефакторинга экосистемы [`docs/FULL_AUDIT_PLAN.md`](FULL_AUDIT_PLAN.md)).
 
 ---
 
@@ -10,7 +10,7 @@
 
 | Репозиторий | Назначение | Основная ветка | Автотесты и локальный гейт | CI / Security в GitHub Actions | Профильные скиллы |
 |---|---|---|---|---|---|
-| [`anime-app`](../README.md) | Android / Планшеты / Android TV / Яндекс ТВ (`app/`) + API-шлюз `/alapi/*` и HLS-ретранслятор (`server/`) | `main` | `node --test "server/tests/*.test.js"` (116 тестов), `./gradlew testDirectDebugUnitTest`, спецификация глобального QA [`docs/GLOBAL_QA_SPEC.md`](GLOBAL_QA_SPEC.md) | `ci.yml`, `security.yml` (Gitleaks, Semgrep Kotlin/Android/JS, NPM Audit, Trivy Gradle lock) | `anipulse-qa-devices`, `anipulse-release-deploy`, `anipulse-security` |
+| [`anime-app`](../README.md) | Android / Планшеты / Android TV / Яндекс ТВ (`app/`) + API-шлюз `/alapi/*` и HLS-ретранслятор (`server/`) | `main` | `node --test "server/tests/*.test.js"` (123 теста), `./gradlew testDirectDebugUnitTest` + `testRustoreDebugUnitTest`, глобальный QA [`docs/GLOBAL_QA_SPEC.md`](GLOBAL_QA_SPEC.md), 12-блочный аудит [`docs/FULL_AUDIT_PLAN.md`](FULL_AUDIT_PLAN.md) | `ci.yml`, `security.yml` (Gitleaks, Semgrep Kotlin/Android/JS, NPM Audit, Trivy Gradle lock) | `anipulse-qa-devices`, `anipulse-release-deploy`, `anipulse-security`, `anipulse-full-audit` |
 | `../anipulse-web` | Боевой сайт `https://anipulsetv.ru` и зеркало `:8443` (Next.js 16.4, React 19, Tailwind CSS 4, `hls.js`, строго `pnpm`) | `master` | `pnpm run check` (`eslint --max-warnings=0 && tsc --noEmit`), `pnpm run build`, `pnpm run test:e2e` (62/62, 5 экранов), `pnpm run check:site` | `ci.yml`, `docker-publish.yml` (BuildKit GHA cache), `deploy.yml` (`check-site` + `IndexNow`), `security.yml` | `anipulse-parity` |
 | `../AnimuPuls_TG` | Telegram Forum-бот (5 топиков), VK-контур (`vk.ru/anipulsetv_ru`: 24/7 бот, карточки, клипы) и YouTube Shorts / TikTok | `main` | `scripts\preflight.ps1 -StrictUx -StrictVk` (`462` pytest + `53` TG UX + `37` VK strict) и `scripts\deploy_nl_vps.ps1` | `ci.yml` (Python 3.12/3.13 + LF/bash + `--strict-ux` + `--strict-vk`), `security.yml` (Gitleaks, Semgrep Python, Trivy) | `anipulse-tg-ops` |
 
@@ -24,8 +24,11 @@
 ### Обязательные команды конвейера
 
 ```powershell
-# 1. Быстрая диагностика локального окружения и охранных инвариантов (< 5 сек)
-powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\preflight.ps1 -RunSecurity
+# 1. Быстрая диагностика локального окружения, безопасности, бренда и базы техдолга (< 5 сек)
+powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\preflight.ps1 -RunSecurity -RunAuditBaseline
+
+# 1.1 Read-only телеметрия аудита: монолиты, гигиена репо, контракты API, паритет ассетов, DNS и размеры JSON на VPS
+powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\audit-baseline.ps1 -Remote -JsonOut e:\project\project\anime-app\qa-report\audit-baseline.json
 
 # 2. Строгая read-only проверка безопасности, прав (0600) и off-site бэкапов на обоих VPS
 powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\security-check.ps1 -Strict -RemoteStat
@@ -36,7 +39,7 @@ powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\pr
 # 4. Сверка баг-репортов и крашей перед новой волной фиксов или повышением versionCode
 ssh -o BatchMode=yes root@anipulsetv.ru "node /opt/anipulse/bug-report-store.js --days 30"
 
-# 5. Read-only сверка отсутствия дрейфа между git и обоими серверами (28 файлов)
+# 5. Read-only сверка отсутствия дрейфа между git и обоими серверами (29 файлов)
 & "C:\Program Files\Git\bin\bash.exe" -c "HOST=anipulsetv.ru NL_HOST=anipulsetv.duckdns.org ./server/deploy/check-deploy-drift.sh"
 
 # 6. Живая read-only канарейка потоков, расписания МСК и RU/NL зеркала (:8443)

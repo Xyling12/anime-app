@@ -22,6 +22,7 @@
 param(
   [switch]$RunTests,
   [switch]$RunSecurity,
+  [switch]$RunAuditBaseline,
   [switch]$StopDaemons,
   [string]$RootDir = (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
 )
@@ -135,13 +136,14 @@ $skillPaths = @(
   (Join-Path $AppRepo ".agents\skills\anipulse-qa-devices\SKILL.md"),
   (Join-Path $AppRepo ".agents\skills\anipulse-release-deploy\SKILL.md"),
   (Join-Path $AppRepo ".agents\skills\anipulse-security\SKILL.md"),
+  (Join-Path $AppRepo ".agents\skills\anipulse-full-audit\SKILL.md"),
   (Join-Path $TgRepo  ".agents\skills\anipulse-tg-ops\SKILL.md")
 )
 $missingSkills = @($skillPaths | Where-Object { -not (Test-Path $_) })
 if ($missingSkills.Count -gt 0) {
   Write-Fail "Отсутствуют скиллы: $($missingSkills -join ', ')"
 } else {
-  Write-Ok "Все 5 профильных скиллов экосистемы на месте"
+  Write-Ok "Все 6 профильных скиллов экосистемы на месте"
 }
 
 Write-Host "`n=== 4. Синхронизация версий релиза ===" -ForegroundColor Cyan
@@ -185,6 +187,16 @@ if ($RunSecurity) {
     & powershell -ExecutionPolicy Bypass -File $keeperScript -Strict -RootDir $RootDir
     if ($LASTEXITCODE -ne 0) {
       Write-Fail "Проверка бренда единого «Хранителя» (check-keeper-brand.ps1 -Strict) обнаружила остаточные вхождения"
+    }
+  }
+}
+
+if ($RunAuditBaseline) {
+  $auditScript = Join-Path $PSScriptRoot "audit-baseline.ps1"
+  if (Test-Path $auditScript) {
+    & powershell -ExecutionPolicy Bypass -File $auditScript -RootDir $RootDir
+    if ($LASTEXITCODE -ne 0) {
+      Write-Fail "Базовая проверка аудита (audit-baseline.ps1) обнаружила критичные расхождения"
     }
   }
 }
@@ -263,12 +275,17 @@ if ($RunTests) {
     Pop-Location
   }
 
-  # 4.4 Android / Android TV (unit-тесты последовательно + остановка демона)
+  # 4.4 Android / Android TV (unit-тесты direct + rustore последовательно + остановка демона)
   Push-Location $AppRepo
   try {
-    & .\gradlew.bat testDirectDebugUnitTest --no-daemon
-    if ($LASTEXITCODE -ne 0) { Write-Fail "anime-app: testDirectDebugUnitTest завершился с ошибкой" }
-    else { Write-Ok "anime-app: модульные тесты DirectDebug пройдены" }
+    & .\gradlew.bat --max-workers=1 "-Dkotlin.daemon.jvm.options=-Xmx2048m" testDirectDebugUnitTest
+    if ($LASTEXITCODE -ne 0) {
+      Write-Fail "anime-app: testDirectDebugUnitTest завершился с ошибкой"
+    } else {
+      & .\gradlew.bat --max-workers=1 "-Dkotlin.daemon.jvm.options=-Xmx2048m" testRustoreDebugUnitTest
+      if ($LASTEXITCODE -ne 0) { Write-Fail "anime-app: testRustoreDebugUnitTest завершился с ошибкой" }
+      else { Write-Ok "anime-app: модульные тесты DirectDebug и RustoreDebug пройдены" }
+    }
   } finally {
     & .\gradlew.bat --stop | Out-Null
     Pop-Location

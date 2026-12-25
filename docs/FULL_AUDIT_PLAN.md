@@ -1,0 +1,85 @@
+# Мастер-план полного аудита и рефакторинга экосистемы AniPulse
+
+Документ фиксирует структурированное разбиение всей экосистемы **AniPulse** (`anipulse-web`, `anime-app`, `AnimuPuls_TG`, оба боевых VPS, DNS/SMTP, Docker, CI/CD и площадки публикации) на **12 независимых блоков** для системного разбора на баги, рефакторинг, безопасность, UI/UX, производительность, SEO/GEO, паритет, инфраструктуру и техдолг.
+
+Дата фиксации точки старта: **25 декабря 2026**.
+
+---
+
+## 1. Правила и предохранители аудита (соблюдать в каждом блоке)
+
+1. **Конфиденциальность находок безопасности:**
+   - Подробные описания незакрытых уязвимостей и сценарии эксплуатации НЕ коммитить в отслеживаемые файлы Git.
+   - Фиксировать их только в gitignored-файле `SECURITY_AUDIT_YYYY-MM-DD.md` или в локальных артефактах сессии; в коммиты и документацию попадают только факты после закрытия и подтверждения тестами.
+2. **Нулевая утечка секретов, PII и IP:**
+   - Никогда не читать, не выводить и не логировать содержимое `.secrets/`, `*.dpapi`, `.env`, `smtp.json`, токены ботов/OAuth, ключи подписи APK, списки email пользователей и сырые IP-адреса серверов.
+3. **Защищённые файлы Android (только Read-Only аудит):**
+   - `SettingsStore.kt`, `AppDatabase.kt`, `DatabaseKey.kt`, `AppIntegrity.kt`, `AnimeLibApp.kt`, `MainActivity.kt`, `network_security_config.xml`, `AndroidManifest.xml`, `proguard-rules.pro`, `app/build.gradle.kts`.
+   - Любое изменение в них допускается **только после отдельного подтверждения владельца**.
+4. **Неприкосновенность узла NL (`xray :443`):**
+   - Порт `:443` на Нидерландском VPS принадлежит `xray`. Никогда не останавливать/не менять `xray` и не переносить NL Caddy с `https_port 8443`.
+5. **Протокол безопасного рефакторинга монолитов:**
+   - При распиле `server/gateway.js` (`6 637` строк) каждый новый `server/*.js` модуль обязан быть одновременно добавлен:
+     1) в `server/deploy/anipulse-gateway.security.conf` (`ReadOnlyPaths`);
+     2) в `server/deploy/check-deploy-drift.sh` (`compare_host`);
+     3) в `server/deploy/DEPLOY.md` и проверен через `scripts/audit-baseline.ps1` + `scripts/security-check.ps1 -Strict` + `node --test "server/tests/*.test.js"`.
+   - При распиле `PlayerScreen.kt` (`3 046`), `ProfileScreen.kt` (`2 885`), `Player.tsx` (`2 184`), `TitleScreen.kt` (`1 553`), `ProfileViewModel.kt` (`1 524`), `ProfileClient.tsx` (`1 272`), `GatewayApi.kt` (`1 214`), `trailer.py` (`1 099`) делать по одному логическому шагу за коммит с полным прогоном локального гейта.
+6. **Локальная проверка до пуша и деплоя (Local-First) + последовательные сборки на Windows:**
+   - Никогда не запускать `next build` и `.\gradlew.bat` параллельно; после Gradle всегда выполнять `.\gradlew.bat --stop`.
+   - Для `anipulse-web` используется строго `pnpm` (`pnpm-lock.yaml`).
+
+---
+
+## 2. Шкала приоритетов находок
+
+| Уровень | Критерий | Реакция |
+|---|---|---|
+| **P0 (Critical)** | Уязвимость безопасности, краш/OOM у пользователей, потеря данных, поломка плеера/оплаты/входа, сбой доставки писем или бэкапов, риск отклонения в RuStore/Яндекс ТВ | Исправлять немедленно до следующих фич |
+| **P1 (High)** | Заметный UX/вёрсточный дефект, деградация CWV/SEO/GEO, расхождение паритета Web ↔ Android/TV, рассинхрон API-контрактов | Закрывать в рамках текущей волны |
+| **P2 (Medium)** | Крупный рефакторинг монолитов, оптимизация CSS/бандлов, стабилизация ботов/клипов, усиление тестов | Выполнять планово малыми безопасными PR/коммитами |
+| **P3 (Low / Hygiene)** | Уборка мёртвых файлов, старых ассетов, одноразовых скриптов, актуализация доков | Чистить пакетно с проверкой `preflight.ps1` |
+
+---
+
+## 3. Двенадцать блоков аудита
+
+| № | Блок | Охват | Профильные скиллы / инструменты | Приоритет | Статус |
+|---|---|---|---|---|---|
+| **1** | **API-шлюз, хранение данных и серверная безопасность** | `anime-app/server/*.js` (`gateway.js` `6 637` строк, `proxy-security.js`, `hls-relay.js`, `hls-sign.js`, `upstream-throttle.js`, `backup.js`, `bug-report-store.js`, `analytics-store.js`, `watch-party.js`, `wave3.js`), `server/tests/*.test.js` | `anipulse-security`, `node:test`, `security-check.ps1` | P0 | `[ ]` |
+| **2** | **Видеодвижок, плеер, источники и офлайн-загрузки** | `PlayerScreen.kt` (`3 046`), `Player.tsx` (`2 184`), `PlayerViewModel.kt` (`749`), `Anime4KSurfaceView.kt`, `Anime4KCanvas.tsx`, `PlayerBufferPolicy.kt`, `data/video/*`, `data/download/*`, `EpisodeDownloadsDialog.kt`, `kodik-*.js`, `anilibria-match.js`, `WatchParty*` | `anipulse-parity`, `anipulse-qa-devices`, `qa-canary.mjs`, Playwright `03`, BlueStacks + TV | P0 | `[ ]` |
+| **3** | **Аккаунт, «Хранитель», донаты, профиль и соцфункции** | `ProfileScreen.kt` (`2 885`), `ProfileViewModel.kt` (`1 524`), `ProfileClient.tsx` (`1 272`), `DonateSupport.kt` (`1 033`), `Wave3ProfilePanels.tsx` (`1 018`), `PlusHubScreen.kt`, `SupportClient.tsx`, `donate.js`, `wave3.js`, `SyncRepository.kt`, `AuthDialog*`, `Comments.tsx`, `tv/*`, `u/[nick]/*`, `leaderboard/*` | `anipulse-parity`, `anipulse-security`, `check-keeper-brand.ps1`, Playwright `04`/`05`/`06` | P0 | `[ ]` |
+| **4** | **Контентные экраны и крайние UX-сценарии** | `TitleScreen.kt` (`1 553`), `HomeScreen.kt` (`948`), `LibraryScreen.kt` (`747`), `CatalogScreen.kt`, `ScheduleScreen.kt`, `AnimeLibRoot.kt`, `AniPulseWidgetProvider.kt`, `notify/*`; Web `page.tsx`, `catalog/*`, `schedule/*`, `my/*`, `anime/[id]/*`, `SearchAutocomplete.tsx`; сбои upstream, merge гостя, `401` на лету, `Wi-Fi ↔ LTE` | `anipulse-parity`, `anipulse-qa-devices`, Playwright `02`/`06`, BlueStacks | P1 | `[ ]` |
+| **5** | **Дизайн-система, вёрстка, адаптивность, A11y и TV D-pad** | Web CSS (`approved-design.css` `1 175` + `cinema.css` `825` + `base.css` `395` поверх Tailwind 4), `NavBar.tsx`, `Footer.tsx`, `ThemeProvider.tsx`; Android `Theme.kt`, `Adaptive.kt`, `Insets.kt`, `TvSupport.kt`; `fontScale 1.3x–1.5x`, поворот экрана, PiP, iOS `safe-area` | `anipulse-parity`, `a11y-debugging`, Playwright `01-layout-matrix`, Chrome DevTools | P1 | `[ ]` |
+| **6** | **Производительность, Core Web Vitals, кэш, PWA и память** | `next.config.ts`, `public/sw.js`, `PosterImage.tsx`, `og/poster/[id]`, бандл-чанки, шрифты `Onest`; Android Coil, SQLCipher startup, Compose recompositions, `MemoryMax` и `armeabi-v7a` RAM | `debug-optimize-lcp`, `web-perf`, `anipulse-qa-devices`, `check:site`, `dumpsys meminfo` | P1 | `[ ]` |
+| **7** | **SEO, GEO (AI-поиск), Schema.org и юрконтур** | `robots.ts`, `sitemap.xml`, `sitemaps/[part]`, `llms.txt`, `llms-full.txt`, `lib/meta.ts`, `lib/seo-text.ts`, `lib/landings.ts`, `lib/legal.ts`, 6 юрстраниц сайта + `store-assets/yandex-tv/{eula.html,privacy.html}` | `seo-technical`, `seo-geo`, `seo-schema`, `check-site.mjs` | P1 | `[ ]` |
+| **8** | **Клиентская безопасность Android/TV и комплаенс сторов** | Защищённые файлы Android (read-only), `GatewayApi.kt` (`1 214`), `GatewayFailoverInterceptor.kt`, `WebPlayerPolicy.kt`, `CrashReporter.kt`, `docs/RUSTORE_ASO.md`, `scripts/rustore_publish.py`, Яндекс ТВ | `anipulse-security`, `anipulse-release-deploy`, Semgrep, Trivy, `rustore_publish.py --validate-only` | P0 | `[ ]` |
+| **9** | **Экосистема роста: Telegram-бот, VK-бот, парсеры и Shorts/Clips** | `AnimuPuls_TG`: `bot/*` (`plus_bridge.py` `559`, `media.py` `635`), `vk_bot/*` (`handlers.py` `575`), `parsers/*` (`shikimori.py` `504`), `shorts/*` (`trailer.py` `1 099`, `moment.py` `816`, `vk_autopost.py` `677`, `content.py` `671`) | `anipulse-tg-ops`, `anipulse-security`, `AnimuPuls_TG/scripts/preflight.ps1 -StrictUx -StrictVk` | P2 | `[ ]` |
+| **10** | **Инфраструктура (RU + NL), Docker, зависимости, CI/CD и гигиена** | `server/deploy/*`, `AnimuPuls_TG/deploy/*`, `anipulse-web.Dockerfile`, `compose.yml`, `.github/workflows/*`, `package.json`, `requirements.txt`, `libs.versions.toml`, чистка мусора (`Player.orig.tsx`, `.worktrees`, `_deprecated_manga.py`, `_probe_*`, `DTF-AND-4PDA-DRAFTS.md`) | `anipulse-security`, `anipulse-release-deploy`, `check-deploy-drift.sh`, `audit-baseline.ps1` | P1 | `[ ]` |
+| **11** | **Почта (SMTP/DNS), аналитика, мониторинг и DR-восстановление** | SMTP в `gateway.js`, bounce `mailer-daemon@yandex.ru`, DNS `SPF/DKIM/DMARC`, `Metrika.tsx` / `ym-hide-content`, `analytics-store.js`, `ClientTelemetry.kt`, `bug-report-store.js`, тестовый restore-прогон `AES-256-GCM` бэкапа в `/tmp` | `anipulse-security`, `audit-baseline.ps1 -Remote`, DNS/SSH read-only проверки | P0 | `[ ]` |
+| **12** | **Контракты API, масштабируемость данных, PWA/App Links и медиа-ассеты** | Сверка схем `/alapi/*` между 4 клиентами + `qa-sandbox-gateway.mjs`, замер роста `users.json`/`donations.json` при `MemoryMax=512M` + план миграции на SQLite, `assetlinks.json` SHA-256, `manifest.json`, `public/brand/cloudtips-*`, `public/screenshots/tv/1.1.2`, 5 файлов `Onest`, 3 `tiktok*.txt`, паритет `avatars`/`badges` | `anipulse-parity`, `audit-baseline.ps1 -Remote` | P1 | `[ ]` |
+
+---
+
+## 4. Порядок прохождения волнами
+
+1. **Волна A — Ядро, безопасность, деньги и почта (P0):** Блоки `1 → 2 → 3 → 8 → 11`.
+2. **Волна B — Витрина, скорость, SEO/GEO и контракты (P1):** Блоки `4 → 5 → 6 → 7 → 12`.
+3. **Волна C — Инфра, боты и генеральная уборка (P1–P2):** Блоки `10 → 9`.
+
+---
+
+## 5. Стартовая команда замера базы (Baseline Gate)
+
+Перед началом работы над любым блоком и после закрытия каждой волны прогонять:
+
+```powershell
+# 1. Быстрый предполёт + безопасность + чистота бренда Хранителя + телеметрия техдолга/контрактов
+powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\preflight.ps1 -RunSecurity -RunAuditBaseline
+
+# 2. То же + удалённый read-only срез VPS (права 0600, размеры JSON, DNS SPF/DMARC, дрейф)
+powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\security-check.ps1 -Strict -RemoteStat
+powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\audit-baseline.ps1 -Remote -JsonOut e:\project\project\anime-app\qa-report\audit-baseline.json
+
+# 3. Полный последовательный прогон всех локальных автотестов (Gateway -> TG/VK -> Web -> Android)
+powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\preflight.ps1 -RunSecurity -RunTests
+```

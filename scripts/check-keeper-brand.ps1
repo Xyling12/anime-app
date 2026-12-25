@@ -67,14 +67,28 @@ if (Test-Path $webSrc) {
     }
 }
 
-# 4. AnimuPuls_TG/bot Python-код
-$tgBot = Join-Path $TgRepo "bot"
-if (Test-Path $tgBot) {
-  Get-ChildItem -Path $tgBot -Recurse -File -Filter '*.py' |
-    Where-Object { $_.FullName -notmatch $ExcludePathRegex } |
-    ForEach-Object {
-      $targets += @{ Repo = 'AnimuPuls_TG/bot'; Path = $_.FullName; Pattern = $TextPattern }
-    }
+# 4. AnimuPuls_TG (bot, vk_bot, shorts) Python-код
+foreach ($sub in @('bot', 'vk_bot', 'shorts')) {
+  $tgDir = Join-Path $TgRepo $sub
+  if (Test-Path $tgDir) {
+    Get-ChildItem -Path $tgDir -Recurse -File -Filter '*.py' |
+      Where-Object { $_.FullName -notmatch $ExcludePathRegex } |
+      ForEach-Object {
+        $targets += @{ Repo = 'AnimuPuls_TG'; Path = $_.FullName; Pattern = $TextPattern }
+      }
+  }
+}
+
+# 5. Юридические HTML Яндекс ТВ и веб-манифест
+$ytvDir = Join-Path $AppRepo "store-assets\yandex-tv"
+if (Test-Path $ytvDir) {
+  Get-ChildItem -Path $ytvDir -File -Filter '*.html' | ForEach-Object {
+    $targets += @{ Repo = 'anime-app/store'; Path = $_.FullName; Pattern = $TextPattern }
+  }
+}
+$webManifest = Join-Path $WebRepo "public\manifest.json"
+if (Test-Path $webManifest) {
+  $targets += @{ Repo = 'anipulse-web/src'; Path = $webManifest; Pattern = $TextPattern }
 }
 
 $totalHits = 0
@@ -82,8 +96,9 @@ $totalFiles = 0
 $byRepo = [ordered]@{
   'anime-app/server' = @{ Files = 0; Hits = 0 }
   'anime-app/app'    = @{ Files = 0; Hits = 0 }
+  'anime-app/store'  = @{ Files = 0; Hits = 0 }
   'anipulse-web/src' = @{ Files = 0; Hits = 0 }
-  'AnimuPuls_TG/bot' = @{ Files = 0; Hits = 0 }
+  'AnimuPuls_TG'     = @{ Files = 0; Hits = 0 }
 }
 
 $fileRows = @()
