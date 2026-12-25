@@ -165,6 +165,7 @@ function createUpstreamHttp({ kodikProxy = '', fetchDirectImpl = null, fetchProx
     if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
     return true;
   }
+  shikiTurn.retryAfterMs = () => shikiLimiter.retryAfterMs();
 
   function fetchFollowDirect(urlStr, {
     cookieJar = new Map(),

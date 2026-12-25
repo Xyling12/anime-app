@@ -157,9 +157,13 @@ if ($unsafeXml.Count -gt 0) {
   Write-Ok "AnimuPuls_TG: везде используется defusedxml (0 импортов xml.etree)"
 }
 
-# 3.2 AnimuPuls_TG: systemd-юниты с ANIPULSE_SECRETS_DIR и ProtectSystem=strict обязаны иметь /etc/anipulse/secrets в ReadWritePaths
+# 3.2 AnimuPuls_TG: systemd-юниты с ротацией OAuth-токенов и ProtectSystem=strict обязаны иметь /etc/anipulse/secrets в ReadWritePaths
+# (anipulse-vk-bot.service и bot.service только читают статичные токены и намеренно остаются read-only.)
+$readOnlyTokenUnits = @("anipulse-vk-bot.service", "bot.service")
 $badSecretUnits = @()
-Get-ChildItem -Path (Join-Path $TgRepo "deploy") -Filter "*.service" -File | ForEach-Object {
+Get-ChildItem -Path (Join-Path $TgRepo "deploy") -Filter "*.service" -File |
+  Where-Object { $_.Name -notin $readOnlyTokenUnits } |
+  ForEach-Object {
   $uText = [System.IO.File]::ReadAllText($_.FullName)
   if (($uText -match 'ProtectSystem=strict') -and ($uText -match 'ANIPULSE_SECRETS_DIR=/etc/anipulse/secrets')) {
     if ($uText -notmatch 'ReadWritePaths=.*\/etc\/anipulse\/secrets') {
@@ -173,12 +177,14 @@ if ($badSecretUnits.Count -gt 0) {
   Write-Ok "AnimuPuls_TG: все systemd-юниты с ротацией токенов имеют доступ к /etc/anipulse/secrets"
 }
 
-# 3.3 AnimuPuls_TG: ffmpeg -tls_verify 1 при сетевом чтении HLS
-$momentText = [System.IO.File]::ReadAllText((Join-Path $TgRepo "shorts\moment.py"))
+# 3.3 AnimuPuls_TG: ffmpeg -tls_verify 1 при сетевом чтении HLS (shorts/aniliberty.py после распила moment.py)
+$anilibertyPath = Join-Path $TgRepo "shorts\aniliberty.py"
+$momentTlsPath = if (Test-Path $anilibertyPath) { $anilibertyPath } else { Join-Path $TgRepo "shorts\moment.py" }
+$momentText = [System.IO.File]::ReadAllText($momentTlsPath)
 if ($momentText -notmatch '-tls_verify') {
-  Write-Finding "AnimuPuls_TG/shorts/moment.py: вызовы ffmpeg по HTTPS HLS не передают '-tls_verify 1'"
+  Write-Finding "AnimuPuls_TG/shorts/aniliberty.py: вызовы ffmpeg по HTTPS HLS не передают '-tls_verify 1'"
 } else {
-  Write-Ok "AnimuPuls_TG/shorts/moment.py: включена проверка TLS-сертификатов в ffmpeg (-tls_verify 1)"
+  Write-Ok "AnimuPuls_TG/shorts/aniliberty.py: включена проверка TLS-сертификатов в ffmpeg (-tls_verify 1)"
 }
 
 # 3.4 anipulse-web: safeJsonLd для application/ld+json

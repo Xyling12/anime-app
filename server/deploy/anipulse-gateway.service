@@ -7,6 +7,9 @@ ExecStart=/usr/bin/node /opt/anipulse/gateway.js
 Restart=always
 RestartSec=3
 User=anipulse
+Group=anipulse
+TimeoutStopSec=15
+TasksMax=256
 MemoryMax=512M
 
 [Install]

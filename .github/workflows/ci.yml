@@ -47,9 +47,10 @@ jobs:
 
       - name: Validate Linux scripts, LF endings & version manifest sync
         run: |
-          bash -n server/deploy/check-deploy-drift.sh
-          bash -n .githooks/pre-commit
-          if grep -Pq '\r$' server/deploy/check-deploy-drift.sh server/deploy/*.conf server/deploy/*.service server/deploy/*.timer server/deploy/*Caddyfile* .githooks/pre-commit; then
+          for f in server/deploy/*.sh .githooks/pre-commit; do
+            bash -n "$f"
+          done
+          if grep -Pq '\r$' server/deploy/*.sh server/deploy/*.conf server/deploy/*.service server/deploy/*.timer server/deploy/*Caddyfile* .githooks/pre-commit; then
             echo "Обнаружены CRLF окончания в Linux-файлах (server/deploy/ или .githooks/)"
             exit 1
           fi

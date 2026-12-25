@@ -5514,7 +5514,7 @@ async function route(req, res) {
     res.setHeader('Access-Control-Allow-Credentials', 'true');
     res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-AniPulse-Client');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Expose-Headers', 'X-Session-Cookie');
+    res.setHeader('Access-Control-Expose-Headers', 'X-Session-Cookie, Retry-After');
     res.setHeader('Access-Control-Max-Age', '86400');
   }
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
@@ -5737,7 +5737,13 @@ async function route(req, res) {
           return { ok: false, status: 503, error: 'aniskip busy', retryAfter: '2' };
         }
         if (alias === 'shikimori' && !(await shikiTurn())) {
-          return { ok: false, status: 429, error: 'upstream request failed' };
+          const retryMs = typeof shikiTurn.retryAfterMs === 'function' ? shikiTurn.retryAfterMs() : 2000;
+          return {
+            ok: false,
+            status: 429,
+            error: 'upstream request failed',
+            retryAfter: String(Math.max(1, Math.min(5, Math.ceil(retryMs / 1000)))),
+          };
         }
         if (activeUpstream >= MAX_PROXY_INFLIGHT) {
           return { ok: false, status: 503, error: 'proxy is busy', retryAfter: '2' };
