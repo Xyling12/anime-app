@@ -176,6 +176,7 @@ def main() -> int:
     ap.add_argument("--reply-message", default="", help="Текст ответа на отзыв RuStore")
     ap.add_argument("--replace-draft", action="store_true", help="Удалить существующий DRAFT перед созданием нового")
     ap.add_argument("--apk", type=Path, help="Путь к подписанному rustoreRelease APK")
+    ap.add_argument("--app-name", default="", help="Название приложения на витрине RuStore (до 30 символов, должно совпадать с android:label)")
     ap.add_argument("--whats-new", default="", help="Описание изменений для пользователей (до 500 символов)")
     ap.add_argument("--whats-new-file", type=Path, help="Файл UTF-8 с текстом «Что нового» (до 500 символов)")
     ap.add_argument("--short-description", default="", help="Краткое описание приложения для ASO (до 80 символов)")
@@ -188,6 +189,7 @@ def main() -> int:
     ap.add_argument("--submit", action="store_true", help="Сразу отправить черновик на модерацию")
     args = ap.parse_args()
 
+    app_name = args.app_name.strip()
     whats_new = args.whats_new_file.read_text(encoding="utf-8").strip() if args.whats_new_file else args.whats_new.strip()
     short_desc = args.short_description_file.read_text(encoding="utf-8").strip() if args.short_description_file else args.short_description.strip()
     full_desc = args.full_description_file.read_text(encoding="utf-8").strip() if args.full_description_file else args.full_description.strip()
@@ -195,6 +197,7 @@ def main() -> int:
 
     if args.validate_only:
         errs = []
+        errs += validate_rustore_text("appName", app_name, 30, allow_risky=args.allow_risky_terms)
         errs += validate_rustore_text("whatsNew", whats_new, 500, allow_risky=args.allow_risky_terms)
         errs += validate_rustore_text("shortDescription", short_desc, 80, allow_risky=args.allow_risky_terms)
         errs += validate_rustore_text("fullDescription", full_desc, 4000, allow_risky=args.allow_risky_terms)
@@ -215,6 +218,7 @@ def main() -> int:
         items = [
             {
                 "versionId": x.get("versionId"),
+                "appName": x.get("appName"),
                 "versionName": x.get("versionName"),
                 "versionCode": x.get("versionCode"),
                 "status": x.get("versionStatus"),
@@ -265,6 +269,7 @@ def main() -> int:
         return 2
 
     errs = []
+    errs += validate_rustore_text("appName", app_name, 30, allow_risky=args.allow_risky_terms)
     errs += validate_rustore_text("whatsNew", whats_new, 500, allow_risky=args.allow_risky_terms)
     errs += validate_rustore_text("shortDescription", short_desc, 80, allow_risky=args.allow_risky_terms)
     errs += validate_rustore_text("fullDescription", full_desc, 4000, allow_risky=args.allow_risky_terms)
@@ -284,6 +289,8 @@ def main() -> int:
         "publishType": args.publish_type,
         "whatsNew": whats_new[:500],
     }
+    if app_name:
+        draft_payload["appName"] = app_name[:30]
     if short_desc:
         draft_payload["shortDescription"] = short_desc[:80]
     if full_desc:
