@@ -55,7 +55,6 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.anipulse.app.data.video.SkipTimes
-import com.anipulse.app.ui.common.AgeRatingBadge
 import com.anipulse.app.ui.common.rememberIsTv
 import com.anipulse.app.ui.common.tvFocusHighlight
 
@@ -192,12 +191,11 @@ internal fun PlayerTimelineRow(
 }
 
 @Composable
-internal fun PlayerSkipAndAgeOverlay(
+internal fun PlayerSkipOverlay(
     positionProvider: () -> Long,
     durationMs: Long,
     streamReadyForSkip: Boolean,
     skipEligible: Boolean,
-    showAgeBadgeWhenNoCta: Boolean,
     state: PlayerUiState,
     hasNext: Boolean,
     openingDismissed: Boolean,
@@ -325,13 +323,6 @@ internal fun PlayerSkipAndAgeOverlay(
                 }
             }
         }
-    } else if (showAgeBadgeWhenNoCta) {
-        AgeRatingBadge(
-            modifier = modifier
-                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-                .padding(12.dp),
-            rating = state.rating,
-        )
     }
 }
 

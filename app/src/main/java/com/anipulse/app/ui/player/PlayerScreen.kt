@@ -274,12 +274,6 @@ fun PlayerScreen(
                 onBack = onBack,
             )
         }
-        if (!isInPipMode && (stream == null || !stream.isNative)) {
-            AgeRatingBadge(
-                modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
-                rating = state.rating,
-            )
-        }
     }
 }
 
@@ -1692,12 +1686,11 @@ private fun NativePlayer(
             mediaReadyStreamKey == loadedStreamKey &&
             loadedEpisode == state.episode &&
             durationMs > 30_000L
-        PlayerSkipAndAgeOverlay(
+        PlayerSkipOverlay(
             positionProvider = { positionMsState.longValue },
             durationMs = durationMs,
             streamReadyForSkip = streamReadyForSkip,
             skipEligible = !isInPipMode && !screenLocked && !overlayActive && !anyMenuOpen,
-            showAgeBadgeWhenNoCta = !isInPipMode && !screenLocked && !controlsVisible,
             state = state,
             hasNext = viewModel.hasNext(),
             openingDismissed = openingDismissed,
