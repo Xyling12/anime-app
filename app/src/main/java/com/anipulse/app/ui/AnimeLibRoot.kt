@@ -19,9 +19,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -102,6 +104,12 @@ private val tabs = listOf(
     Tab("profile", "Профиль", Icons.Rounded.Person, Icons.Outlined.PersonOutline),
 )
 
+private val mainTabRoutes = tabs.mapTo(HashSet()) { it.route }
+
+internal fun isMainTabRoute(route: String?): Boolean = route != null && route in mainTabRoutes
+
+internal fun shouldShowMainNavigation(route: String?): Boolean = route != "player"
+
 @Composable
 fun AnimeLibRoot(
     pendingAnimeId: Long? = null,
@@ -160,9 +168,11 @@ fun AnimeLibRoot(
         }
         val backStack by navController.currentBackStackEntryAsState()
         val currentDestination = backStack?.destination
-        // Нижняя навигация + общая шапка видны только на 5 основных вкладках;
-        // страница тайтла и плеер — во весь экран.
+        // Общая верхняя шапка видна только на 5 основных вкладках, а панель навигации
+        // (NavigationRail на планшетах/ТВ или нижнее меню на телефоне) остаётся доступной
+        // на всех экранах, кроме полноэкранного плеера — для возврата в один тап.
         val currentTab = tabs.firstOrNull { tab -> currentDestination?.hierarchy?.any { it.route == tab.route } == true }
+        val showMainNav = shouldShowMainNavigation(currentDestination?.route)
         // OTA: диалог «Вышло обновление» (сервер /alapi/app-version, только для direct-сборки)
         val updateInfo by menuViewModel.update.collectAsState()
         var updateDismissed by remember { mutableStateOf(false) }
@@ -264,7 +274,7 @@ fun AnimeLibRoot(
                 .then(if (!isPlayerRoute) Modifier.tvOverscanSafe() else Modifier),
         ) {
         Row(Modifier.fillMaxSize()) {
-            if (currentTab != null && adaptive.useNavigationRail) {
+            if (showMainNav && adaptive.useNavigationRail) {
                 androidx.compose.material3.NavigationRail(
                     containerColor = com.anipulse.app.ui.theme.AniPulseTokens.ElevatedSurface,
                     modifier = Modifier
@@ -282,10 +292,10 @@ fun AnimeLibRoot(
                         Modifier.padding(top = 12.dp, bottom = 10.dp).size(34.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
                     )
                     tabs.forEach { tab ->
-                        val selected = tab.route == currentTab.route
+                        val selected = tab.route == currentTab?.route
                         androidx.compose.material3.NavigationRailItem(
                             selected = selected,
-                            onClick = { navController.switchTab(tab.route) },
+                            onClick = { navController.selectMainTab(tab.route) },
                             modifier = Modifier.tvFocusHighlight(androidx.compose.foundation.shape.RoundedCornerShape(12.dp)),
                             icon = {
                                 Icon(
@@ -370,7 +380,7 @@ fun AnimeLibRoot(
                 }
             },
             bottomBar = {
-                if (currentTab != null && !adaptive.useNavigationRail) {
+                if (showMainNav && !adaptive.useNavigationRail) {
                     androidx.compose.material3.Surface(
                         color = com.anipulse.app.ui.theme.AniPulseTokens.ElevatedSurface,
                         tonalElevation = 0.dp,
@@ -386,11 +396,11 @@ fun AnimeLibRoot(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 tabs.forEach { tab ->
-                                    val selected = tab.route == currentTab.route
+                                    val selected = tab.route == currentTab?.route
                                     Box(
                                         Modifier.weight(1f).heightIn(min = 64.dp)
                                             .tvFocusHighlight(androidx.compose.foundation.shape.RoundedCornerShape(8.dp), scaleFocused = 1f)
-                                            .selectable(selected = selected, role = Role.Tab) { navController.switchTab(tab.route) },
+                                            .selectable(selected = selected, role = Role.Tab) { navController.selectMainTab(tab.route) },
                                     ) {
                                         if (selected) {
                                             Box(
@@ -427,7 +437,18 @@ fun AnimeLibRoot(
                 }
             },
         ) { padding ->
-        Column(Modifier.fillMaxSize().padding(if (currentTab != null) padding else androidx.compose.foundation.layout.PaddingValues(0.dp))) {
+        val hasBottomNavOnNested = currentTab == null && showMainNav && !adaptive.useNavigationRail
+        val contentPadding = when {
+            currentTab != null -> padding
+            hasBottomNavOnNested -> PaddingValues(bottom = padding.calculateBottomPadding())
+            else -> PaddingValues(0.dp)
+        }
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(contentPadding)
+                .then(if (hasBottomNavOnNested) Modifier.consumeWindowInsets(contentPadding) else Modifier),
+        ) {
             if (currentTab != null && sessionExpired) {
                 SessionExpiredBanner(
                     onSignIn = {
@@ -772,8 +793,24 @@ private fun androidx.navigation.NavController.switchTab(route: String) {
     }
 }
 
-/** Переход строго в корень вкладки (снимает вложенные экраны поверх вкладки, например при клике по жанру). */
+/** Переход строго в корень вкладки: сначала снимает вложенные экраны поверх текущей вкладки, чтобы цепочка тайтлов не сохранялась в savedState. */
 private fun androidx.navigation.NavController.switchTabToRoot(route: String) {
-    switchTab(route)
+    while (currentDestination?.route?.let { !isMainTabRoute(it) } == true) {
+        if (!popBackStack()) break
+    }
+    if (currentDestination?.route != route) {
+        switchTab(route)
+    }
     popBackStack(route, inclusive = false)
+}
+
+/** Переход из нижней панели / бокового меню: с вложенных экранов (тайтл, продолжения, кабинет) возвращает в корень раздела в один клик. */
+private fun androidx.navigation.NavController.selectMainTab(route: String) {
+    val currentRoute = currentDestination?.route
+    if (!isMainTabRoute(currentRoute)) {
+        switchTabToRoot(route)
+        return
+    }
+    if (currentRoute == route) return
+    switchTab(route)
 }

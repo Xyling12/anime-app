@@ -192,6 +192,8 @@ fun TitleScreen(
     }
 
     val animeId = viewModel.animeId
+    val adaptive = rememberAdaptiveLayout()
+    val cutoutSides = if (adaptive.useNavigationRail) WindowInsetsSides.End else WindowInsetsSides.Horizontal
 
     if (state.error != null) {
         Box(
@@ -199,7 +201,7 @@ fun TitleScreen(
                 .fillMaxSize()
                 .topSafePadding()
                 .navigationBarsPadding()
-                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+                .windowInsetsPadding(WindowInsets.displayCutout.only(cutoutSides)),
         ) {
             IconButton(
                 onClick = onBack,
@@ -226,7 +228,6 @@ fun TitleScreen(
     }
 
     val d = state.details
-    val adaptive = rememberAdaptiveLayout()
     val wide = adaptive.widthClass != WidthClass.COMPACT
     val contentWidth = Modifier.widthIn(max = 1120.dp).fillMaxWidth()
 
@@ -262,7 +263,7 @@ fun TitleScreen(
             .fillMaxSize()
             .topSafePadding()
             .navigationBarsPadding()
-            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+            .windowInsetsPadding(WindowInsets.displayCutout.only(cutoutSides))
             .imePadding(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

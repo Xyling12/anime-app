@@ -83,12 +83,14 @@ fun HomeAllScreen(
         HomeSection.TOP_RATED -> "Высший рейтинг"
         null -> "Подборка"
     }
+    val adaptive = rememberAdaptiveLayout()
+    val cutoutSides = if (adaptive.useNavigationRail) WindowInsetsSides.End else WindowInsetsSides.Horizontal
     Column(
         Modifier
             .fillMaxSize()
             .topSafePadding()
             .navigationBarsPadding()
-            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+            .windowInsetsPadding(WindowInsets.displayCutout.only(cutoutSides)),
     ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
