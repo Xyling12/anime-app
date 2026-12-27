@@ -1,14 +1,14 @@
 package com.anipulse.app.ui.player
 
 import android.app.Activity
-import android.app.PictureInPictureParams
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.util.Rational
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -94,6 +94,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.app.PictureInPictureModeChangedInfo
+import androidx.core.content.ContextCompat
 import androidx.core.util.Consumer
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -188,6 +189,7 @@ fun PlayerScreen(
 
     DisposableEffect(componentActivity) {
         if (componentActivity == null) return@DisposableEffect onDispose {}
+        isInPipMode = componentActivity.isInPictureInPictureMode
         val listener = Consumer<PictureInPictureModeChangedInfo> { info ->
             isInPipMode = info.isInPictureInPictureMode
         }
@@ -195,7 +197,14 @@ fun PlayerScreen(
         onDispose { componentActivity.removeOnPictureInPictureModeChangedListener(listener) }
     }
 
-    val isTablet = LocalConfiguration.current.smallestScreenWidthDp >= 600
+    // Замораживаем smallestScreenWidthDp на время PiP: на складных телефонах и планшетах
+    // сжатие окна до ~135dp не должно переключать isTablet / preferFullHd и перезапускать поток.
+    val rawSmallestWidthDp = LocalConfiguration.current.smallestScreenWidthDp
+    var stableSmallestWidthDp by remember { mutableIntStateOf(rawSmallestWidthDp) }
+    if (!isInPipMode && rawSmallestWidthDp != stableSmallestWidthDp) {
+        stableSmallestWidthDp = rawSmallestWidthDp
+    }
+    val isTablet = stableSmallestWidthDp >= 600
     val isTv = rememberIsTv()
 
     // Полноэкранный ландшафт на время плеера только на смартфонах; на планшетах и ТВ сохраняем свободную ориентацию.
@@ -206,18 +215,22 @@ fun PlayerScreen(
             when (event) {
                 Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> {
                     window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    activity?.hidePlayerSystemBars()
+                    if (activity?.isInPictureInPictureMode != true) {
+                        activity?.hidePlayerSystemBars()
+                    }
                 }
                 Lifecycle.Event.ON_STOP -> window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        if (!isTablet && !isTv) {
+        if (!isTablet && !isTv && activity?.isInPictureInPictureMode != true) {
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         }
         window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        activity?.hidePlayerSystemBars()
+        if (activity?.isInPictureInPictureMode != true) {
+            activity?.hidePlayerSystemBars()
+        }
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             if (!isTablet && !isTv) {
@@ -231,21 +244,33 @@ fun PlayerScreen(
         }
     }
 
+    LaunchedEffect(isInPipMode, activity, isTablet, isTv) {
+        if (!isInPipMode && activity != null) {
+            activity.hidePlayerSystemBars()
+            if (!isTablet && !isTv) {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
+        }
+    }
+
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         val stream = state.stream
         val isWebFallback = stream != null && !stream.isNative && stream.embedUrl != null
         if (isWebFallback) {
             WebPlayer(stream!!.embedUrl!!)
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier.padding(8.dp).background(Color(0x66000000), RoundedCornerShape(24.dp)),
-            ) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад", tint = Color.White) }
+            if (!isInPipMode) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.padding(8.dp).background(Color(0x66000000), RoundedCornerShape(24.dp)),
+                ) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад", tint = Color.White) }
+            }
         } else {
             val overlayActive = state.loading || state.error != null || state.finishedSeason
             NativePlayer(
                 state = state,
                 viewModel = viewModel,
                 isInPipMode = isInPipMode,
+                stableSmallestWidthDp = stableSmallestWidthDp,
                 overlayActive = overlayActive,
                 onPositionTracked = { pos -> if (pos > 0L) lastSavedPositionMs = pos },
                 onBack = onBack,
@@ -284,27 +309,13 @@ private interface PlayerCacheEntryPoint {
     fun videoCache(): VideoCache
 }
 
-private fun buildPipParams(
-    sourceRect: android.graphics.Rect?,
-    autoEnter: Boolean,
-): PictureInPictureParams {
-    val builder = PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9))
-    if (sourceRect != null && !sourceRect.isEmpty) {
-        builder.setSourceRectHint(sourceRect)
-    }
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        builder.setAutoEnterEnabled(autoEnter)
-        builder.setSeamlessResizeEnabled(true)
-    }
-    return builder.build()
-}
-
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 private fun NativePlayer(
     state: PlayerUiState,
     viewModel: PlayerViewModel,
     isInPipMode: Boolean,
+    stableSmallestWidthDp: Int,
     overlayActive: Boolean,
     onPositionTracked: (Long) -> Unit,
     onBack: () -> Unit,
@@ -314,7 +325,6 @@ private fun NativePlayer(
     val activity = context as? Activity
     val lifecycleOwner = LocalLifecycleOwner.current
     val audio = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
-    val config = LocalConfiguration.current
 
     val videoCache = remember(context) {
         EntryPointAccessors
@@ -447,8 +457,10 @@ private fun NativePlayer(
         val view = a4kViewRef ?: return@DisposableEffect onDispose {}
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_PAUSE -> view.onPause()
-                Lifecycle.Event.ON_RESUME -> view.onResume()
+                // В PiP Activity находится в состоянии PAUSED (STARTED), поэтому ставим GL на паузу
+                // только по ON_STOP — иначе картинка с Anime4K замирает в мини-окне.
+                Lifecycle.Event.ON_STOP -> view.onPause()
+                Lifecycle.Event.ON_START -> view.onResume()
                 else -> Unit
             }
         }
@@ -470,7 +482,7 @@ private fun NativePlayer(
     var sleepTimerMinutes by remember { mutableIntStateOf(0) }
     var sleepAtEpisodeEnd by remember { mutableStateOf(false) }
     val isTv = rememberIsTv()
-    val preferFullHd = isTv || config.smallestScreenWidthDp >= 600
+    val preferFullHd = isTv || stableSmallestWidthDp >= 600
     var selectedQuality by remember(state.stream, state.preferredQuality, state.forcedQuality, preferFullHd) {
         mutableStateOf(state.forcedQuality ?: state.stream?.pickQuality(state.preferredQuality, preferFullHd))
     }
@@ -563,6 +575,7 @@ private fun NativePlayer(
             if (fromEnded) episodeFinishedHandled = true
             Toast.makeText(context, "Таймер сна: серия завершена", Toast.LENGTH_SHORT).show()
         } else if (
+            !isInPipMode &&
             viewModel.hasNext() &&
             PlayerUiPrefs.shouldShowGuestAuthNudge(
                 context = context,
@@ -574,6 +587,7 @@ private fun NativePlayer(
             exo.pause()
             guestAuthPromptCount = watchedCount
         } else if (
+            !isInPipMode &&
             BuildConfig.ENABLE_OTA &&
             viewModel.hasNext() &&
             PlayerUiPrefs.shouldShowMilestoneDonate(
@@ -620,10 +634,20 @@ private fun NativePlayer(
         }
     }
 
-    LaunchedEffect(activity, videoBounds, isPlaying) {
+    LaunchedEffect(activity, videoBounds, videoSize, isPlaying, isInPipMode) {
         if (activity != null) {
             runCatching {
-                activity.setPictureInPictureParams(buildPipParams(videoBounds, autoEnter = isPlaying))
+                activity.setPictureInPictureParams(
+                    buildPipParams(
+                        context = context,
+                        sourceRect = if (isInPipMode) null else videoBounds,
+                        videoWidth = videoSize.first,
+                        videoHeight = videoSize.second,
+                        autoEnter = isPlaying,
+                        isPlaying = isPlaying,
+                        includeActions = true,
+                    ),
+                )
             }
         }
     }
@@ -631,7 +655,17 @@ private fun NativePlayer(
         onDispose {
             if (activity != null) {
                 runCatching {
-                    activity.setPictureInPictureParams(buildPipParams(null, autoEnter = false))
+                    activity.setPictureInPictureParams(
+                        buildPipParams(
+                            context = context,
+                            sourceRect = null,
+                            videoWidth = 16,
+                            videoHeight = 9,
+                            autoEnter = false,
+                            isPlaying = false,
+                            includeActions = false,
+                        ),
+                    )
                 }
             }
         }
@@ -921,7 +955,7 @@ private fun NativePlayer(
         }
     }
     LaunchedEffect(seekFeedback, seekTick) {
-        if (seekFeedback != 0) {
+        if (seekFeedback != 0 && !isInPipMode) {
             delay(1200)
             seekFeedback = 0
             seekFeedbackLabel = null
@@ -973,6 +1007,7 @@ private fun NativePlayer(
 
     var suppressNextPlayPauseKeyUp by remember { mutableStateOf(false) }
     var lastPlayPauseToggleMs by remember { mutableLongStateOf(0L) }
+    val currentIsInPipMode by rememberUpdatedState(isInPipMode)
     val togglePlayPause: () -> Unit = {
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - lastPlayPauseToggleMs >= 200L) {
@@ -987,7 +1022,29 @@ private fun NativePlayer(
             }
             isPlaying = exo.isPlaying
         }
-        controlsVisible = true
+        if (!currentIsInPipMode) controlsVisible = true
+    }
+
+    val pipTogglePlayPause by rememberUpdatedState(togglePlayPause)
+    val pipSeekBy by rememberUpdatedState<(Long) -> Unit> { delta -> seekBy(delta) }
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action != ACTION_PIP_CONTROL) return
+                when (intent.getStringExtra(EXTRA_PIP_COMMAND)) {
+                    PIP_CMD_TOGGLE_PLAY -> pipTogglePlayPause()
+                    PIP_CMD_REWIND_10 -> pipSeekBy(-10_000L)
+                    PIP_CMD_FORWARD_10 -> pipSeekBy(10_000L)
+                }
+            }
+        }
+        ContextCompat.registerReceiver(
+            context,
+            receiver,
+            IntentFilter(ACTION_PIP_CONTROL),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
     fun selectDubPreservingState(dub: com.anipulse.app.data.video.Dub) {
@@ -1224,13 +1281,17 @@ private fun NativePlayer(
                 modifier = Modifier
                     .fillMaxSize()
                     .onGloballyPositioned { coords ->
-                        val rect = coords.boundsInWindow()
-                        videoBounds = android.graphics.Rect(
-                            rect.left.roundToInt(),
-                            rect.top.roundToInt(),
-                            rect.right.roundToInt(),
-                            rect.bottom.roundToInt(),
-                        )
+                        if (!isInPipMode) {
+                            val rect = coords.boundsInWindow()
+                            if (rect.width > 0f && rect.height > 0f) {
+                                videoBounds = android.graphics.Rect(
+                                    rect.left.roundToInt(),
+                                    rect.top.roundToInt(),
+                                    rect.right.roundToInt(),
+                                    rect.bottom.roundToInt(),
+                                )
+                            }
+                        }
                     },
             )
         } else {
@@ -1256,13 +1317,17 @@ private fun NativePlayer(
                 modifier = Modifier
                     .fillMaxSize()
                     .onGloballyPositioned { coords ->
-                        val rect = coords.boundsInWindow()
-                        videoBounds = android.graphics.Rect(
-                            rect.left.roundToInt(),
-                            rect.top.roundToInt(),
-                            rect.right.roundToInt(),
-                            rect.bottom.roundToInt(),
-                        )
+                        if (!isInPipMode) {
+                            val rect = coords.boundsInWindow()
+                            if (rect.width > 0f && rect.height > 0f) {
+                                videoBounds = android.graphics.Rect(
+                                    rect.left.roundToInt(),
+                                    rect.top.roundToInt(),
+                                    rect.right.roundToInt(),
+                                    rect.bottom.roundToInt(),
+                                )
+                            }
+                        }
                     },
             )
         }
@@ -1275,7 +1340,7 @@ private fun NativePlayer(
 
         if (buffering) CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
 
-        if (seekFeedback != 0) {
+        if (seekFeedback != 0 && !isInPipMode) {
             Row(
                 Modifier
                     .align(if (seekFeedback < 0) Alignment.CenterStart else Alignment.CenterEnd)
@@ -1311,9 +1376,9 @@ private fun NativePlayer(
                 .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                 .padding(horizontal = 24.dp, vertical = 20.dp),
         )
-        if (brightnessOverlay >= 0) GestureBadge(Icons.Filled.Brightness6, brightnessOverlay)
-        if (volumeOverlay >= 0) GestureBadge(Icons.AutoMirrored.Filled.VolumeUp, volumeOverlay)
-        resizeFeedback?.let { label ->
+        if (brightnessOverlay >= 0 && !isInPipMode) GestureBadge(Icons.Filled.Brightness6, brightnessOverlay)
+        if (volumeOverlay >= 0 && !isInPipMode) GestureBadge(Icons.AutoMirrored.Filled.VolumeUp, volumeOverlay)
+        if (!isInPipMode) resizeFeedback?.let { label ->
             Box(
                 Modifier
                     .align(Alignment.Center)
@@ -1459,7 +1524,15 @@ private fun NativePlayer(
                                 watchPartyDialog = false
                                 runCatching {
                                     activity?.enterPictureInPictureMode(
-                                        buildPipParams(videoBounds, autoEnter = true),
+                                        buildPipParams(
+                                            context = context,
+                                            sourceRect = videoBounds,
+                                            videoWidth = videoSize.first,
+                                            videoHeight = videoSize.second,
+                                            autoEnter = isPlaying,
+                                            isPlaying = isPlaying,
+                                            includeActions = true,
+                                        ),
                                     )
                                 }.onFailure {
                                     Toast.makeText(context, "Мини-плеер недоступен на этом устройстве", Toast.LENGTH_SHORT).show()
