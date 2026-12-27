@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -49,8 +50,6 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.anipulse.app.data.Api
 import com.anipulse.app.data.ChatMessage
-import com.anipulse.app.data.shikimori.ShikiRelatedNode
-import com.anipulse.app.data.shikimori.posterFor
 import com.anipulse.app.ui.common.Avatar
 import com.anipulse.app.ui.common.SupporterBadge
 import com.anipulse.app.ui.common.rememberPosterPreferFull
@@ -62,114 +61,168 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-internal fun TitleRelatedRail(
+internal fun TitleWatchOrderSection(
     currentId: Long,
-    related: List<ShikiRelatedNode>,
+    watchOrder: WatchOrder,
     wide: Boolean,
     modifier: Modifier,
     onOpenTitle: (Long) -> Unit,
 ) {
+    var mode by remember(currentId, watchOrder.defaultMode) { mutableStateOf(watchOrder.defaultMode) }
+    val items = remember(watchOrder, mode) { watchOrder.itemsFor(mode) }
+    val listState = rememberLazyListState()
     val preferFull = rememberPosterPreferFull(wide)
-    val uniqueRelated = remember(related) {
-        related.filter { it.anime != null }.distinctBy { it.anime!!.id }
+
+    LaunchedEffect(currentId, mode, items) {
+        val currentIdx = items.indexOfFirst { it.id == currentId }
+        if (currentIdx >= 0) {
+            listState.scrollToItem((currentIdx - 1).coerceAtLeast(0))
+        }
     }
-    LazyRow(
-        modifier = modifier,
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        itemsIndexed(uniqueRelated, key = { _, n -> n.anime!!.id }) { idx, node ->
-            val a = node.anime ?: return@itemsIndexed
-            val isCurrent = a.id == currentId
-            Surface(
-                modifier = Modifier
-                    .width(120.dp)
-                    .tvFocusHighlight(RoundedCornerShape(14.dp), scaleFocused = 1.02f)
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(enabled = !isCurrent) { onOpenTitle(a.id) },
-                shape = RoundedCornerShape(14.dp),
-                color = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else AniPulseTokens.CardSurface,
-                border = BorderStroke(
-                    1.dp,
-                    if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                ),
+
+    Column(modifier = modifier) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                "Порядок просмотра",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Box(
+                Modifier
+                    .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
             ) {
-                Column(Modifier.padding(8.dp)) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(160.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant),
-                    ) {
-                        var relPosterUrl by remember(a.id, preferFull) { mutableStateOf(posterFor(a.id, a.image, preferFull)) }
-                        val relReq = rememberPosterRequest(
-                            url = relPosterUrl,
-                            animeId = a.id,
-                            preferFull = preferFull,
-                            widthPx = if (preferFull) 320 else 240,
-                            heightPx = if (preferFull) 480 else 360,
-                        )
-                        AsyncImage(
-                            model = relReq,
-                            contentDescription = null,
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop,
-                            onError = {
-                                val fallback = Api.GATEWAY + "poster/${a.id}"
-                                if (relPosterUrl != fallback) relPosterUrl = fallback
-                            },
-                        )
+                Text(
+                    items.size.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+        if (watchOrder.hasToggle) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = mode == WatchOrderMode.MAIN,
+                    onClick = { mode = WatchOrderMode.MAIN },
+                    label = { Text("Основные · ${watchOrder.main.size}") },
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp), scaleFocused = 1.02f),
+                )
+                FilterChip(
+                    selected = mode == WatchOrderMode.ALL,
+                    onClick = { mode = WatchOrderMode.ALL },
+                    label = { Text("Все части · ${watchOrder.all.size}") },
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp), scaleFocused = 1.02f),
+                )
+            }
+        }
+        LazyRow(
+            state = listState,
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            itemsIndexed(items, key = { _, item -> item.id }) { idx, item ->
+                val isCurrent = item.id == currentId
+                Surface(
+                    modifier = Modifier
+                        .width(128.dp)
+                        .tvFocusHighlight(RoundedCornerShape(14.dp), scaleFocused = 1.02f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(enabled = !isCurrent) { onOpenTitle(item.id) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else AniPulseTokens.CardSurface,
+                    border = BorderStroke(
+                        if (isCurrent) 2.dp else 1.dp,
+                        if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                    ),
+                ) {
+                    Column(Modifier.padding(8.dp)) {
                         Box(
                             Modifier
-                                .align(Alignment.TopStart)
-                                .padding(4.dp)
-                                .background(Color(0xCC000000), RoundedCornerShape(8.dp))
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                .fillMaxWidth()
+                                .height(168.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant),
                         ) {
-                            Text(
-                                "#${idx + 1}",
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelSmall,
+                            var relPosterUrl by remember(item.id, item.posterUrl) { mutableStateOf(item.posterUrl) }
+                            val relReq = rememberPosterRequest(
+                                url = relPosterUrl,
+                                animeId = item.id,
+                                preferFull = preferFull,
+                                widthPx = if (preferFull) 320 else 240,
+                                heightPx = if (preferFull) 480 else 360,
                             )
-                        }
-                        if (isCurrent) {
+                            AsyncImage(
+                                model = relReq,
+                                contentDescription = null,
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop,
+                                onError = {
+                                    val fallback = Api.GATEWAY + "poster/${item.id}"
+                                    if (relPosterUrl != fallback) relPosterUrl = fallback
+                                },
+                            )
                             Box(
                                 Modifier
-                                    .align(Alignment.BottomStart)
+                                    .align(Alignment.TopStart)
                                     .padding(4.dp)
-                                    .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
+                                    .background(Color(0xCC000000), RoundedCornerShape(8.dp))
                                     .padding(horizontal = 6.dp, vertical = 2.dp),
                             ) {
                                 Text(
-                                    "Этот тайтл",
-                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    "#${idx + 1}",
+                                    color = Color.White,
                                     style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
                                 )
                             }
+                            if (isCurrent) {
+                                Box(
+                                    Modifier
+                                        .align(Alignment.BottomStart)
+                                        .padding(4.dp)
+                                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        "Вы здесь",
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
                         }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            item.title,
+                            color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                            minLines = 2,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            item.subtitle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelSmall,
+                            minLines = 1,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        a.russian?.ifBlank { null } ?: a.name,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        style = MaterialTheme.typography.labelMedium,
-                        minLines = 2,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        listOfNotNull(
-                            a.airedOn?.take(4),
-                            node.relationLabel().takeIf { it.isNotEmpty() && !isCurrent },
-                        ).joinToString(" · "),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelSmall,
-                        minLines = 1,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
             }
         }

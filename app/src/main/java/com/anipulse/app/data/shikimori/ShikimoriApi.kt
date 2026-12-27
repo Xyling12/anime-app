@@ -31,11 +31,14 @@ interface ShikimoriApi {
 
     /**
      * Связанные тайтлы (sequel/prequel/side_story/…) с типом связи.
-     * franchise-endpoint отдаёт только граф связей (`links`) без `order` —
-     * он неудобен, поэтому используем related и сортируем по году выхода.
+     * Используется как фолбэк для порядка просмотра и в плеере для поиска продолжения.
      */
     @GET("api/animes/{id}/related")
     suspend fun related(@Path("id") id: Long): List<ShikiRelatedNode>
+
+    /** Полный граф франшизы для сквозного порядка просмотра на всех сезонах. */
+    @GET("api/animes/{id}/franchise")
+    suspend fun franchise(@Path("id") id: Long): ShikiFranchiseResponse
 
     @GET("api/calendar")
     suspend fun calendar(@Query("censored") censored: Boolean = false): List<ShikiCalendarEntry>

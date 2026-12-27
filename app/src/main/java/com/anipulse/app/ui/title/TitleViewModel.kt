@@ -11,7 +11,6 @@ import com.anipulse.app.data.db.FavoriteDao
 import com.anipulse.app.data.db.ProgressDao
 import com.anipulse.app.data.download.DownloadEvent
 import com.anipulse.app.data.shikimori.ShikiAnimeDetails
-import com.anipulse.app.data.shikimori.ShikiRelatedNode
 import com.anipulse.app.data.video.Dub
 import com.anipulse.app.data.video.PlaybackSession
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -60,8 +59,8 @@ data class TitleState(
     val isAdmin: Boolean = false,
     val isPlusActive: Boolean = false,
     val episodeNotifyEnabled: Boolean = false,
-    // Связанные тайтлы (sequel/prequel/side_story/…) — порядок просмотра.
-    val related: List<ShikiRelatedNode> = emptyList(),
+    // Сквозной порядок просмотра (/franchise с фолбэком на /related).
+    val watchOrder: WatchOrder = WatchOrder(),
 ) {
     fun isDownloadActive(episode: Int): Boolean = episode in preparingDownloads || episode in activeDownloads
 }
@@ -363,17 +362,25 @@ class TitleViewModel @Inject constructor(
         }
         viewModelScope.launch {
             val detailsDeferred = async { runCatching { repo.details(animeId) } }
-            val relatedDeferred = async { runCatching { repo.related(animeId) }.getOrDefault(emptyList()) }
+            val franchiseDeferred = async { repo.franchise(animeId) }
             val details = detailsDeferred.await()
                 .onFailure { e -> _state.update { it.copy(isLoading = false, error = e.message ?: "Ошибка загрузки") } }
                 .getOrNull() ?: return@launch
 
             _state.update { it.copy(details = details, isLoading = false) }
 
-            // Связанные тайтлы могут догрузиться чуть позже — обновим стейт, как только будет готово.
-            val related = relatedDeferred.await()
-            if (related.isNotEmpty()) {
-                _state.update { it.copy(related = related) }
+            // Загружаем порядок просмотра параллельно с озвучками, чтобы не задерживать плеер.
+            launch {
+                val fromFranchise = franchiseDeferred.await()?.let { buildWatchOrderFromFranchise(it, animeId) }
+                if (fromFranchise != null && !fromFranchise.isEmpty && fromFranchise.all.size >= 2) {
+                    _state.update { it.copy(watchOrder = fromFranchise) }
+                } else {
+                    val related = repo.related(animeId)
+                    if (related.isNotEmpty()) {
+                        val fallbackOrder = buildWatchOrderFromRelated(details, related)
+                        _state.update { it.copy(watchOrder = fallbackOrder) }
+                    }
+                }
             }
 
             fetchDubsFor(details)

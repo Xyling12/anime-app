@@ -2,6 +2,7 @@ package com.anipulse.app.data
 
 import com.anipulse.app.data.shikimori.ShikiAnime
 import com.anipulse.app.data.shikimori.ShikiAnimeDetails
+import com.anipulse.app.data.shikimori.ShikiFranchiseResponse
 import com.anipulse.app.data.shikimori.ShikiRelatedNode
 import com.anipulse.app.data.shikimori.ShikimoriApi
 import com.anipulse.app.data.video.Dub
@@ -66,6 +67,9 @@ class AnimeRepository @Inject constructor(
         .getOrDefault(emptyList())
         .filter { it.anime != null && ContentPolicy.allowed(it.anime) }
         .sortedBy { it.anime?.airedOn.orEmpty() }
+
+    /** Граф франшизы (`/api/animes/{id}/franchise`) для сквозного порядка просмотра. */
+    suspend fun franchise(id: Long): ShikiFranchiseResponse? = runCatching { shikimori.franchise(id) }.getOrNull()
 
     /** Календарь выхода серий (Shikimori). */
     suspend fun calendar() = shikimori.calendar()

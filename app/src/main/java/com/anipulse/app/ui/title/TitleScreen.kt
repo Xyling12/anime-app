@@ -403,21 +403,13 @@ fun TitleScreen(
             }
         }
 
-        if (!state.isLoading && d != null && state.related.isNotEmpty()) {
-            item(key = "title_related_header") {
-                Text(
-                    "Порядок просмотра",
-                    contentWidth.padding(horizontal = 16.dp, vertical = 8.dp),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            item(key = "title_related_rail") {
-                TitleRelatedRail(
+        if (!state.isLoading && d != null && !state.watchOrder.isEmpty) {
+            item(key = "title_watch_order") {
+                TitleWatchOrderSection(
                     currentId = animeId,
-                    related = state.related,
+                    watchOrder = state.watchOrder,
                     wide = wide,
-                    modifier = contentWidth,
+                    modifier = contentWidth.padding(top = 6.dp),
                     onOpenTitle = onOpenTitle,
                 )
             }

@@ -33,8 +33,8 @@ android {
         applicationId = "com.anipulse.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 47
-        versionName = "1.2.11"
+        versionCode = 48
+        versionName = "1.2.12"
 
         ndk {
             // Нативные библиотеки SQLCipher весят ~5 МБ на каждую архитектуру. x86 и x86_64

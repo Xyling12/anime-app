@@ -117,14 +117,77 @@ data class ShikiRelatedNode(
     @SerialName("relation_russian") val relationRussian: String? = null,
     val anime: ShikiAnime? = null,
 ) {
-    fun relationLabel(): String = relationRussian ?: when (relation) {
-        "sequel" -> "Продолжение"
-        "prequel" -> "Предыстория"
-        "side_story" -> "Сайд-стори"
-        "parent" -> "Основа"
-        "spinoff" -> "Спин-офф"
-        "alternative" -> "Альтернатива"
-        "other", null -> ""
-        else -> relation.replaceFirstChar { it.uppercase() }
+    fun relationLabel(): String = normalizeRelationLabel(relation, relationRussian)
+}
+
+/** Узел графа франшизы из `/api/animes/{id}/franchise`. */
+@Serializable
+data class ShikiFranchiseNode(
+    val id: Long,
+    val name: String = "",
+    @SerialName("image_url") val imageUrl: String? = null,
+    val year: Int? = null,
+    val kind: String? = null,
+    val date: Long? = null,
+)
+
+/** Связь графа франшизы из `/api/animes/{id}/franchise`. */
+@Serializable
+data class ShikiFranchiseLink(
+    @SerialName("source_id") val sourceId: Long = 0,
+    @SerialName("target_id") val targetId: Long = 0,
+    val relation: String? = null,
+)
+
+/** Ответ `/api/animes/{id}/franchise`. */
+@Serializable
+data class ShikiFranchiseResponse(
+    val nodes: List<ShikiFranchiseNode> = emptyList(),
+    val links: List<ShikiFranchiseLink> = emptyList(),
+    @SerialName("current_id") val currentId: Long? = null,
+)
+
+/** Постер узла франшизы: повышаем `x96`/`x48` до `preview` и проксируем через шлюз. */
+fun franchisePosterUrl(id: Long, imageUrl: String?): String {
+    bundledPoster(id)?.let { return it }
+    val raw = imageUrl?.trim().orEmpty()
+    if (raw.isNotEmpty() && !raw.contains("missing") && !raw.contains("/globals/") && !raw.contains("/assets/")) {
+        val rawPath = runCatching { java.net.URI(raw).rawPath }.getOrNull()
+        val path = when {
+            rawPath == null -> null
+            rawPath.startsWith("/") -> rawPath
+            raw.startsWith("http://") || raw.startsWith("https://") -> null
+            else -> "/$rawPath"
+        }
+        if (path != null && !path.contains("..")) {
+            val upgraded = when {
+                path.startsWith("/system/animes/x96/") -> "/system/animes/preview/" + path.removePrefix("/system/animes/x96/")
+                path.startsWith("/system/animes/x48/") -> "/system/animes/preview/" + path.removePrefix("/system/animes/x48/")
+                else -> path
+            }
+            if (upgraded.startsWith("/system/animes/") || upgraded.startsWith("/uploads/poster/animes/")) {
+                return com.anipulse.app.data.Api.SHIKIMORI_IMAGES + upgraded
+            }
+        }
+    }
+    return com.anipulse.app.data.Api.GATEWAY + "poster/$id"
+}
+
+/** Приводит технические названия связей Shikimori к коротким понятным подписям. */
+internal fun normalizeRelationLabel(relation: String?, relationRussian: String?): String {
+    val rel = relation?.trim()?.lowercase().orEmpty()
+    val ru = relationRussian?.trim().orEmpty()
+    val ruLower = ru.lowercase()
+    return when {
+        rel == "summary" || rel == "full_story" || "обобщ" in ruLower || "пересказ" in ruLower -> "Пересказ"
+        rel == "spin_off" || rel == "spinoff" || "спин" in ruLower -> "Спин-офф"
+        rel == "side_story" || "побоч" in ruLower -> "Дополнение"
+        rel == "alternative_version" || rel == "alternative_setting" || rel == "alternative" || "альтер" in ruLower -> "Другая версия"
+        rel == "sequel" || "продолж" in ruLower -> "Продолжение"
+        rel == "prequel" || "предыст" in ruLower -> "Предыстория"
+        rel == "parent" || rel == "parent_story" -> "Основа"
+        rel == "other" || rel.isEmpty() && ru.isEmpty() -> ""
+        ru.isNotEmpty() -> ru
+        else -> rel.replaceFirstChar { it.uppercase() }
     }
 }
