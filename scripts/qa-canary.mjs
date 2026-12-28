@@ -3,13 +3,13 @@
  * Живая read-only канарейка AniPulse (RU + NL зеркало :8443).
  *
  * Проверяет без каких-либо мутаций боевых данных:
- *  1. Синхронизацию /alapi/app-version, /alapi/donate/config (no-store), /alapi/auth/tv-code + tv-poll.
+ *  1. Синхронизацию /alapi/app-version, /alapi/donate/config (no-store). TV QR проверяем только в локальной песочнице.
  *  2. Поиск («Токийский гуль», «Фрирен», «Пожиратель звёзд») и каталог.
  *  3. Расписание по МСК (/alapi/shikimori/api/calendar) и ленту обновлений (/alapi/anilibria-updates).
  *  4. Реальные озвучки и видеопотоки (HTTP 200/206 + #EXTM3U) по 5 категориям:
  *     - Хит 1080p (Фрирен 52991 — AniLibria + Kodik)
  *     - Многосезонный дунхуа с offset (Пожиратель звёзд 4 — 56524)
- *     - Классика («Токийский гуль» 22319 + постер)
+ *     - Классика («Стальной алхимик» 5114 + постер)
  *     - Полнометражный фильм («Твоё имя» 32281)
  *     - Актуальный текущий онгоинг
  *  5. Доступность ключевых страниц сайта на RU (anipulsetv.ru) и NL-зеркале (anipulsetv.duckdns.org:8443),
@@ -21,6 +21,7 @@
  */
 
 import fs from 'node:fs';
+import { checkAnilibria, checkPlaylist, freshEpisode, kodikUrl } from './qa-video.mjs';
 import path from 'node:path';
 
 const RU_ORIGIN = (process.env.QA_RU_ORIGIN || 'https://anipulsetv.ru').replace(/\/+$/, '');
@@ -30,11 +31,12 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AniPulse-QA-Canary/1.0';
 function parseArgs(argv) {
   let jsonOut = '';
   let skipNl = false;
+  const readOnly = argv.includes('--read-only');
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--json' && argv[i + 1]) jsonOut = argv[++i];
     else if (argv[i] === '--skip-nl') skipNl = true;
   }
-  return { jsonOut, skipNl };
+  return { jsonOut, skipNl, readOnly };
 }
 
 async function httpReq(url, opts = {}) {
@@ -144,10 +146,10 @@ async function run() {
     return `goal=${r.json.monthlyGoalRub}₽, collected=${r.json.monthlyCollectedRub}₽, plans=${r.json.plusPlans.length}`;
   });
 
-  await check('Core API', 'TV QR /alapi/auth/tv-code -> tv-poll', async () => {
+  if (!args.readOnly && ['localhost', '127.0.0.1', '[::1]'].includes(new URL(RU_ORIGIN).hostname)) await check('Core API', 'TV QR /alapi/auth/tv-code -> tv-poll', async () => {
     const c = await httpReq(`${RU_ORIGIN}/alapi/auth/tv-code`, { method: 'POST' });
     if (c.status !== 200 || !c.json?.ok || !c.json?.code || !c.json?.pollSecret) {
-      throw new Error(`tv-code HTTP ${c.status}: ${c.text.slice(0, 140)}`);
+      throw new Error(`tv-code HTTP ${c.status}`);
     }
     const p = await httpReq(`${RU_ORIGIN}/alapi/auth/tv-poll`, {
       method: 'POST',
@@ -155,9 +157,9 @@ async function run() {
       body: JSON.stringify({ code: c.json.code, pollSecret: c.json.pollSecret }),
     });
     if (p.status !== 200 || p.json?.status !== 'pending') {
-      throw new Error(`tv-poll HTTP ${p.status}: ${p.text.slice(0, 140)}`);
+      throw new Error(`tv-poll HTTP ${p.status}`);
     }
-    return `code=${c.json.code}, status=pending`;
+    return 'status=pending';
   });
 
   // 2. Поиск, каталог, комплаенс-фильтр и расписание
@@ -195,7 +197,7 @@ async function run() {
     return 'поиск очищен, kodik-dubs=404';
   });
 
-  let ongoingAlias = null;
+  let ongoing;
   await check('Schedule', 'Календарь релизов и лента обновлений', async () => {
     const [cal, upd] = await Promise.all([
       httpReq(`${RU_ORIGIN}/alapi/shikimori/api/calendar`),
@@ -209,31 +211,24 @@ async function run() {
     if (upd.status !== 200 || !Array.isArray(upd.json) || upd.json.length === 0) {
       throw new Error(`anilibria-updates HTTP ${upd.status}`);
     }
-    ongoingAlias = upd.json[0]?.alias || upd.json[0]?.id || null;
+    ongoing = freshEpisode(upd.json);
     return `calendar=${cal.json.length} (валидных дат: ${validDates}), updates=${upd.json.length}`;
   });
 
   // 3. Эталонные тайтлы и живые потоки видео
-  await check('Video', 'Фрирен (52991) — AniLibria 1080p + Kodik HLS', async () => {
-    const [al, dubs] = await Promise.all([
-      httpReq(`${RU_ORIGIN}/alapi/anilibria-find?shikimoriId=52991&title=${encodeURIComponent('Фрирен')}`),
-      httpReq(`${RU_ORIGIN}/alapi/kodik-dubs?shikimoriId=52991`),
-    ]);
-    const dubCount = Array.isArray(dubs.json) ? dubs.json.length : 0;
-    if (dubs.status !== 200 || dubCount === 0) throw new Error(`kodik-dubs HTTP ${dubs.status}, count=${dubCount}`);
-    const firstDub = dubs.json[0];
-    const kStream = await httpReq(
-      `${RU_ORIGIN}/alapi/kodik?link=${encodeURIComponent(firstDub.link)}&ep=1`,
-    );
-    if (kStream.status !== 200) throw new Error(`kodik stream HTTP ${kStream.status}`);
-    const kUrl = pickStreamUrl(kStream.json);
-    if (!kUrl) throw new Error(`пустой URL потока Kodik: ${kStream.text.slice(0, 120)}`);
-    const hls = await httpReq(kUrl);
-    if (hls.status !== 200 && hls.status !== 206) throw new Error(`HLS HTTP ${hls.status}`);
-    const hasM3u = hls.text.includes('#EXTM3U');
-    if (!hasM3u) throw new Error('ответ HLS не содержит #EXTM3U');
-    const alInfo = al.status === 200 && al.json?.found ? `AniLibria=${al.json.alias || al.json.id}` : 'AniLibria=fallback';
-    return `${alInfo}, Kodik dubs=${dubCount}, HLS=200 (#EXTM3U)`;
+  await check('Video', 'Фрирен (52991) — AniLibria 1080p', () =>
+    checkAnilibria(httpReq, RU_ORIGIN, { shikimoriId: 52991, title: 'Фрирен', episode: 1 }, true));
+
+  async function checkKodik(link, episode) {
+    const stream = await httpReq(kodikUrl(RU_ORIGIN, link, episode));
+    if (stream.status !== 200) throw new Error(`Серия ${episode}, HTTP ${stream.status}`);
+    await checkPlaylist(httpReq, pickStreamUrl(stream.json));
+  }
+
+  await check('Video', 'Фрирен (52991) — Kodik HLS', async () => {
+    const dubs = await httpReq(`${RU_ORIGIN}/alapi/kodik-dubs?shikimoriId=52991`);
+    await checkKodik(dubs.json?.[0]?.link, 1);
+    return 'серия 1, #EXTM3U';
   });
 
   await check('Video', 'Пожиратель звёзд 4 (56524) — многосезонный offset дунхуа', async () => {
@@ -244,10 +239,8 @@ async function run() {
     const maxEps = Math.max(...dubs.json.map((d) => Number(d.episodesCount || 0)));
     if (maxEps < 50) throw new Error(`слишком мало серий для S4: ${maxEps}`);
     const topDub = dubs.json.find((d) => Number(d.episodesCount || 0) === maxEps) || dubs.json[0];
-    const s1 = await httpReq(`${RU_ORIGIN}/alapi/kodik?link=${encodeURIComponent(topDub.link)}&ep=1`);
-    const sLast = await httpReq(`${RU_ORIGIN}/alapi/kodik?link=${encodeURIComponent(topDub.link)}&ep=${maxEps}`);
-    if (s1.status !== 200 || !pickStreamUrl(s1.json)) throw new Error(`ep1 HTTP ${s1.status}`);
-    if (sLast.status !== 200 || !pickStreamUrl(sLast.json)) throw new Error(`ep${maxEps} HTTP ${sLast.status}`);
+    await checkKodik(topDub.link, 1);
+    await checkKodik(topDub.link, maxEps);
     return `dubs=${dubs.json.length}, maxEps=${maxEps}, ep1 & ep${maxEps} OK`;
   });
 
@@ -262,8 +255,7 @@ async function run() {
     if (poster.status !== 200 || !(poster.headers.get('content-type') || '').startsWith('image/')) {
       throw new Error(`poster HTTP ${poster.status} (${poster.headers.get('content-type')})`);
     }
-    const stream = await httpReq(`${RU_ORIGIN}/alapi/kodik?link=${encodeURIComponent(dubs.json[0].link)}&ep=1`);
-    if (stream.status !== 200 || !pickStreamUrl(stream.json)) throw new Error(`ep1 stream HTTP ${stream.status}`);
+    await checkKodik(dubs.json[0].link, 1);
     return `dubs=${dubs.json.length}, ep1 OK, poster=${poster.headers.get('content-type')}`;
   });
 
@@ -272,25 +264,14 @@ async function run() {
     if (dubs.status !== 200 || !Array.isArray(dubs.json) || dubs.json.length === 0) {
       throw new Error(`kodik-dubs HTTP ${dubs.status}`);
     }
-    const stream = await httpReq(`${RU_ORIGIN}/alapi/kodik?link=${encodeURIComponent(dubs.json[0].link)}&ep=1`);
-    if (stream.status !== 200 || !pickStreamUrl(stream.json)) throw new Error(`film stream HTTP ${stream.status}`);
+    await checkKodik(dubs.json[0].link, 1);
     return `dubs=${dubs.json.length}, stream OK`;
   });
 
-  if (ongoingAlias) {
-    await check('Video', `Свежая серия онгоинга AniLibria (${ongoingAlias})`, async () => {
-      const rel = await httpReq(`${RU_ORIGIN}/alapi/anilibria/api/v1/anime/releases/${encodeURIComponent(ongoingAlias)}`);
-      if (rel.status !== 200 || !rel.json) throw new Error(`release HTTP ${rel.status}`);
-      const eps = Array.isArray(rel.json.episodes) ? rel.json.episodes : [];
-      if (eps.length === 0) throw new Error('нет эпизодов в релизе');
-      const lastEp = eps[eps.length - 1];
-      const hlsUrl = lastEp.hls_1080 || lastEp.hls_720 || lastEp.hls_480;
-      if (!hlsUrl) throw new Error('у последней серии нет HLS-ссылки');
-      const hls = await httpReq(hlsUrl);
-      if (hls.status !== 200 && hls.status !== 206) throw new Error(`AniLibria HLS HTTP ${hls.status}`);
-      return `ep=${lastEp.ordinal || eps.length}, HLS=200 (${lastEp.hls_1080 ? '1080p' : '720p'})`;
-    });
-  }
+  await check('Video', 'Свежая серия AniLibria из ленты', async () => {
+    if (!ongoing) return { warn: true, detail: 'Пропуск. В ленте нет AniLibria с ID тайтла и номером серии' };
+    return checkAnilibria(httpReq, RU_ORIGIN, ongoing);
+  });
 
   // 4. Основные маршруты сайта (RU)
   for (const p of ['/', '/catalog', '/schedule', '/plus', '/support', '/tv', '/my', '/profile', '/anime/52991']) {
@@ -323,16 +304,16 @@ async function run() {
       return 'все 3 маршрута HTTP 200';
     });
 
-    await check('NL Mirror', 'Подписанный HLS-релей (200 валидная / 403 поддельная)', async () => {
+    if (!args.readOnly) await check('NL Mirror', 'Подписанный HLS-релей (200 валидная / 403 поддельная)', async () => {
       const dubs = await httpReq(`${NL_ORIGIN}/alapi/kodik-dubs?shikimoriId=52991`);
       if (dubs.status !== 200 || !Array.isArray(dubs.json) || dubs.json.length === 0) {
         throw new Error(`NL kodik-dubs HTTP ${dubs.status}`);
       }
-      const stream = await httpReq(`${NL_ORIGIN}/alapi/kodik?link=${encodeURIComponent(dubs.json[0].link)}&ep=1`);
+      const stream = await httpReq(kodikUrl(NL_ORIGIN, dubs.json[0].link, 1));
       if (stream.status !== 200) throw new Error(`NL kodik HTTP ${stream.status}`);
       const hlsUrl = pickStreamUrl(stream.json);
       if (!hlsUrl.includes('/hls/')) {
-        return { warn: true, detail: `NL отдал прямой URL без /hls/ реврайта: ${hlsUrl.slice(0, 70)}` };
+        return { warn: true, detail: 'NL отдал прямой URL без /hls/ реврайта' };
       }
       const valid = await httpReq(hlsUrl);
       if (valid.status !== 200 && valid.status !== 206) throw new Error(`валидный /hls/ вернул HTTP ${valid.status}`);
