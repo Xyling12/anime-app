@@ -13,6 +13,7 @@ import com.anipulse.app.ui.common.launchForegroundPolling
 import dagger.Lazy
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -46,6 +47,24 @@ class RootMenuViewModel @Inject constructor(
 
     /** Доступное обновление (versionCode на сервере больше нашего) или null. */
     val update = MutableStateFlow<AppVersion?>(null)
+    private var retryUpdateWhenOnline = false
+
+    private suspend fun checkDirectUpdate() {
+        if (!BuildConfig.ENABLE_OTA) return
+        retryUpdateWhenOnline = false
+        try {
+            val latest = gateway.appVersion()
+            if (latest.versionCode <= 0 || latest.url.isBlank()) {
+                retryUpdateWhenOnline = true
+                return
+            }
+            update.value = latest.takeIf { it.versionCode > BuildConfig.VERSION_CODE }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            retryUpdateWhenOnline = true
+        }
+    }
 
     /** Активное объявление с VPS, если пользователь его ещё не закрывал. */
     val activeAnnouncement = MutableStateFlow<com.anipulse.app.data.AnnouncementDto?>(null)
@@ -70,11 +89,7 @@ class RootMenuViewModel @Inject constructor(
         if (BuildConfig.ENABLE_OTA) {
             // Проверяем OTA при запуске и далее раз в 6 часов (не раз в минуту).
             viewModelScope.launchForegroundPolling(6L * 60L * 60L * 1000L) {
-                runCatching { gateway.appVersion() }.onSuccess { v ->
-                    if (v.versionCode > BuildConfig.VERSION_CODE && v.url.isNotBlank()) {
-                        update.value = v
-                    }
-                }
+                checkDirectUpdate()
             }
         }
         com.anipulse.app.notify.AnnouncementWorker.ensureScheduled(context)
@@ -82,6 +97,7 @@ class RootMenuViewModel @Inject constructor(
         refreshAuth()
         viewModelScope.launch {
             networkMonitor.onlineEvents.collect {
+                if (BuildConfig.ENABLE_OTA && retryUpdateWhenOnline) launch { checkDirectUpdate() }
                 launch(Dispatchers.IO) { runCatching { syncRepository.get().syncAll() } }
                 refreshAnnouncement()
                 refreshAuth()

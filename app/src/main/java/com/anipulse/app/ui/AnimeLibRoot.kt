@@ -175,7 +175,7 @@ fun AnimeLibRoot(
         val showMainNav = shouldShowMainNavigation(currentDestination?.route)
         // OTA: диалог «Вышло обновление» (сервер /alapi/app-version, только для direct-сборки)
         val updateInfo by menuViewModel.update.collectAsState()
-        var updateDismissed by remember { mutableStateOf(false) }
+        var updateDismissed by remember(updateInfo?.versionCode) { mutableStateOf(false) }
         val updCtx = androidx.compose.ui.platform.LocalContext.current
         androidx.compose.runtime.DisposableEffect(updCtx, menuViewModel) {
             val receiver = object : android.content.BroadcastReceiver() {
@@ -245,7 +245,8 @@ fun AnimeLibRoot(
                                     android.widget.Toast.LENGTH_LONG,
                                 ).show()
                             }
-                            updateDismissed = true
+                            // Если на ТВ нет браузера, оставляем возможность повторить или выбрать «Позже».
+                            updateDismissed = opened
                         },
                         colors = androidx.compose.material3.ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
