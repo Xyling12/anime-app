@@ -519,6 +519,78 @@ test('H-02: OAuth bind cookie is required for Android init and for Web /auth/exc
   assert.equal(okEx.json.nick, 'Verified');
 });
 
+test('OAuth SW Navigation Preload & prefetch are ignored (204) without mutating cookies/state; repeat init reuses valid bind cookie', async () => {
+  const statePath = path.join(data, 'oauth-state.json');
+
+  // 1. SW Navigation Preload и Sec-Purpose: prefetch на init возвращают 204 без Set-Cookie
+  for (const provider of ['yandex', 'vk']) {
+    const preloadInit = await reqJson(`/alapi/auth/${provider}?state=web`, {
+      headers: { 'service-worker-navigation-preload': 'true' },
+    });
+    assert.equal(preloadInit.status, 204);
+    assert.equal(preloadInit.headers.get('set-cookie'), null);
+
+    const prefetchInit = await reqJson(`/alapi/auth/${provider}?state=web`, {
+      headers: { 'sec-purpose': 'prefetch' },
+    });
+    assert.equal(prefetchInit.status, 204);
+    assert.equal(prefetchInit.headers.get('set-cookie'), null);
+  }
+
+  // 2. Реальный init выдаёт oauth_bind и state; повторный init с тем же cookie не перезаписывает секрет
+  const initYa1 = await reqJson('/alapi/auth/yandex?state=web');
+  assert.equal(initYa1.status, 302);
+  const setCookie1 = initYa1.headers.getSetCookie ? initYa1.headers.getSetCookie().join('; ') : (initYa1.headers.get('set-cookie') || '');
+  const bindMatch1 = setCookie1.match(/oauth_bind=([^;]+)/);
+  assert.ok(bindMatch1, 'first init must issue oauth_bind');
+  const bindSecret1 = bindMatch1[1];
+  const nonce1 = new URL(initYa1.headers.get('location')).searchParams.get('state');
+
+  const initYa2 = await reqJson('/alapi/auth/yandex?state=web', {
+    headers: { cookie: `oauth_bind=${bindSecret1}` },
+  });
+  assert.equal(initYa2.status, 302);
+  const setCookie2 = initYa2.headers.getSetCookie ? initYa2.headers.getSetCookie().join('; ') : (initYa2.headers.get('set-cookie') || '');
+  const bindMatch2 = setCookie2.match(/oauth_bind=([^;]+)/);
+  assert.ok(bindMatch2, 'second init must refresh oauth_bind');
+  assert.equal(bindMatch2[1], bindSecret1, 'second init in same browser must preserve existing valid bind secret');
+
+  // 3. SW Navigation Preload на callback (Яндекс и VK) возвращает 204 и НЕ удаляет nonce/state
+  const preloadCbYa = await reqJson(`/alapi/auth/yandex/callback?code=fake&state=${encodeURIComponent(nonce1)}`, {
+    headers: {
+      'service-worker-navigation-preload': 'true',
+      cookie: `oauth_bind=${bindSecret1}`,
+    },
+  });
+  assert.equal(preloadCbYa.status, 204);
+  assert.equal(preloadCbYa.headers.get('set-cookie'), null);
+  const afterPreloadYa = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+  assert.ok(afterPreloadYa.yandex && afterPreloadYa.yandex[nonce1], 'yandex nonce must survive SW navigation preload');
+
+  // Проверка VK callback против SW Navigation Preload
+  const initVk = await reqJson('/alapi/auth/vk?state=web', {
+    headers: { cookie: `oauth_bind=${bindSecret1}` },
+  });
+  assert.equal(initVk.status, 302);
+  const vkState = new URL(initVk.headers.get('location')).searchParams.get('state');
+  const preloadCbVk = await reqJson(`/alapi/auth/vk/callback?code=fake&state=${encodeURIComponent(vkState)}`, {
+    headers: {
+      'service-worker-navigation-preload': 'true',
+      cookie: `oauth_bind=${bindSecret1}`,
+    },
+  });
+  assert.equal(preloadCbVk.status, 204);
+  assert.equal(preloadCbVk.headers.get('set-cookie'), null);
+  const afterPreloadVk = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+  assert.ok(afterPreloadVk.pkce && afterPreloadVk.pkce[vkState], 'vk pkce state must survive SW navigation preload');
+
+  // 4. Неверный cookie на реальном callback всё равно жёстко отклоняется (400)
+  const badBindCb = await reqJson(`/alapi/auth/yandex/callback?code=fake&state=${encodeURIComponent(nonce1)}`, {
+    headers: { cookie: 'oauth_bind=wrong_secret_value_0123456789abcdef' },
+  });
+  assert.equal(badBindCb.status, 400);
+});
+
 test('M-02: IPv6 addresses within same /64 share auth rate-limit bucket', async () => {
   for (let i = 1; i <= 5; i++) {
     const r = await reqJson('/alapi/auth/login', {

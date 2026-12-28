@@ -4909,6 +4909,16 @@ function isValidOAuthInitState(s) {
     s === 'web.consent.2026-07-22' ||
     /^(web\.)?link\.[A-Za-z0-9_-]{40,128}$/.test(s);
 }
+function isSpeculativeOAuthRequest(req) {
+  if (req.headers['service-worker-navigation-preload']) return true;
+  const purpose = String(req.headers['sec-purpose'] || req.headers['purpose'] || '').toLowerCase();
+  return purpose.includes('prefetch') || purpose.includes('prerender');
+}
+function getOrCreateOAuthBindSecret(req) {
+  const existing = parseCookies(req)[oauthBindCookieName(req)] || '';
+  if (/^[A-Za-z0-9_-]{32,64}$/.test(existing)) return existing;
+  return crypto.randomBytes(24).toString('base64url');
+}
 function setOAuthBindCookie(req, res, secret) {
   const securePart = isHttpsRequest(req) ? '; Secure' : '';
   appendSetCookie(res, `${oauthBindCookieName(req)}=${secret}; HttpOnly${securePart}; SameSite=Lax; Path=/; Max-Age=600`);
@@ -5075,6 +5085,10 @@ const yandexStateStore = {
 };
 async function handleOAuthYandex(req, res, isCallback) {
   try {
+    if (isSpeculativeOAuthRequest(req)) {
+      res.writeHead(204, { 'Cache-Control': 'no-store' });
+      return res.end();
+    }
     const cfg = (oauthCfg().yandex) || {};
     if (!cfg.client_id) { res.writeHead(503); return res.end('yandex oauth not configured'); }
     const q = new URL('http://x' + req.url).searchParams;
@@ -5086,7 +5100,7 @@ async function handleOAuthYandex(req, res, isCallback) {
       if (!isValidOAuthInitState(rawState)) {
         res.writeHead(400); return res.end('invalid state');
       }
-      const bindSecret = crypto.randomBytes(24).toString('base64url');
+      const bindSecret = getOrCreateOAuthBindSecret(req);
       const bindHash = crypto.createHash('sha256').update(bindSecret).digest('hex');
       setOAuthBindCookie(req, res, bindSecret);
       const nonce = crypto.randomBytes(16).toString('hex');
@@ -5101,11 +5115,33 @@ async function handleOAuthYandex(req, res, isCallback) {
     }
     const code = q.get('code'), nonce = q.get('state') || '';
     const saved = yandexStateStore.get(nonce);
-    if (!code || !saved) { clearOAuthBindCookie(req, res); res.writeHead(400); return res.end('no code/state'); }
+    if (!code || !saved) {
+      clearOAuthBindCookie(req, res);
+      console.error('yandex callback rejected:', JSON.stringify({
+        reason: 'no_code_or_state',
+        hasCode: !!code,
+        hasState: !!nonce,
+        knownState: !!saved,
+        hasBindCookie: Boolean(parseCookies(req)[oauthBindCookieName(req)]),
+        yaError: q.get('error'),
+      }));
+      const human = q.get('error')
+        ? 'Яндекс отклонил вход: ' + (q.get('error_description') || q.get('error'))
+        : (!saved && nonce)
+          ? 'Ссылка уже использована или устарела (10 мин) — вернитесь на сайт и попробуйте ещё раз'
+          : 'Яндекс не вернул код авторизации — попробуйте ещё раз';
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      return res.end(human);
+    }
     yandexStateStore.delete(nonce);
     if (!verifyOAuthBindCookie(req, saved.bindHash)) {
       clearOAuthBindCookie(req, res);
-      res.writeHead(400); return res.end('invalid oauth binding');
+      console.error('yandex callback rejected:', JSON.stringify({
+        reason: 'invalid_oauth_binding',
+        hasBindCookie: Boolean(parseCookies(req)[oauthBindCookieName(req)]),
+      }));
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      return res.end('Сессия авторизации не подтверждена. Вернитесь на сайт и попробуйте войти ещё раз.');
     }
     const body = 'grant_type=authorization_code&code=' + encodeURIComponent(code) +
       '&client_id=' + cfg.client_id + '&client_secret=' + cfg.client_secret;
@@ -5120,6 +5156,10 @@ async function handleOAuthYandex(req, res, isCallback) {
 }
 async function handleOAuthVk(req, res, isCallback) {
   try {
+    if (isSpeculativeOAuthRequest(req)) {
+      res.writeHead(204, { 'Cache-Control': 'no-store' });
+      return res.end();
+    }
     const cfg = (oauthCfg().vk) || {};
     if (!cfg.client_id) { res.writeHead(503); return res.end('vk oauth not configured'); }
     const q = new URL('http://x' + req.url).searchParams;
@@ -5131,7 +5171,7 @@ async function handleOAuthVk(req, res, isCallback) {
       if (!isValidOAuthInitState(rawState)) {
         res.writeHead(400); return res.end('invalid state');
       }
-      const bindSecret = crypto.randomBytes(24).toString('base64url');
+      const bindSecret = getOrCreateOAuthBindSecret(req);
       const bindHash = crypto.createHash('sha256').update(bindSecret).digest('hex');
       setOAuthBindCookie(req, res, bindSecret);
       const verifier = crypto.randomBytes(32).toString('base64url');
