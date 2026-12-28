@@ -692,11 +692,8 @@ async function handleAnilibriaFind(req, res) {
     if (!pending) {
       pending = resolveAnilibriaReleaseById(idNum, rawNames).then(({ result, hadUpstreamError }) => {
         const buf = Buffer.from(JSON.stringify(result));
-        const ttl = result.found
-          ? 15 * 60 * 1000
-          : hadUpstreamError
-            ? 60 * 1000
-            : 10 * 60 * 1000;
+        // Пустой ответ не должен скрывать появившуюся озвучку на десять минут.
+        const ttl = result.found ? 15 * 60 * 1000 : hadUpstreamError ? 15_000 : 60_000;
         anilibriaFindCache.set(cacheKey, { body: buf, exp: Date.now() + ttl });
         return buf;
       });
@@ -1338,7 +1335,7 @@ async function handleBugReport(req, res) {
   if (tooMany(analyticsIpHits, 'bug:' + clientIp(req), 3, 60 * 60 * 1000)) return jsonRes(res, 429, { error: 'Слишком много репортов, попробуйте позже' });
   const to = bugReportTo();
   const b = await readBody(req);
-  const text = sanitizeText(b && b.text, 2000);
+  const text = bugReportStore.normalizeReportText(b && b.text);
   if (!text) return jsonRes(res, 400, { error: 'Опишите проблему' });
   const contact = sanitizeText(b && b.contact, 120);
   const device = sanitizeText(b && b.device, 80);

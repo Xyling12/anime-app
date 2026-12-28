@@ -197,6 +197,26 @@ after(async () => {
   await require('./_cleanup').stopChildAndCleanup(gateway, dataDir);
 });
 
+test('шлюз сохраняет стек и группирует падения по версии на момент сбоя', async () => {
+  const store = require('../bug-report-store');
+  const file = path.join(dataDir, 'bug-reports.jsonl');
+  for (const [time, method] of [['08:10', 'chooseConfig'], ['13:04', 'chooseConfig'], ['13:05', 'other']]) {
+    const text = [
+      '[CRASH] AniPulse v1.2.12 (48)',
+      'Время: 2026-12-27T' + time + ':01.990Z | ABI: armeabi-v7a',
+      'Поток: main',
+      'java.lang.IllegalArgumentException: No config chosen',
+      '  at android.opengl.GLSurfaceView$BaseConfigChooser.' + method + '(GLSurfaceView.java:903)',
+    ].join('\r\n');
+    const res = await api('/alapi/bugreport', { method: 'POST', body: { text, appVersion: '1.2.13 (49)' } });
+    assert.equal(res.status, 200);
+  }
+  const summary = store.summarizeBugReports(file);
+  assert.deepEqual(summary.byVersion, { '1.2.12 (48)': 3 });
+  assert.deepEqual(summary.topCrashes.map(g => g.count), [2, 1]);
+  assert.match(store.loadBugReports(file)[0].text, /\njava\.lang\./);
+});
+
 test('admin sees the immutable evidence snapshot', async () => {
   const response = await api('/alapi/admin/reports');
   assert.equal(response.status, 200);

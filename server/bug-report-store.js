@@ -7,17 +7,39 @@ const path = require('path');
 const VERSION_RE = /AniPulse\s+v?([0-9]+\.[0-9]+\.[0-9]+(?:\s*\(\d+\))?)/i;
 
 function extractAppVersion(explicitVersion, text) {
+  const raw = String(text || '').trim();
+  // Отправить сохранённое падение можно уже после обновления APK.
+  const header = raw.match(/^\[CRASH\]\s+AniPulse\s+v?(\d+\.\d+\.\d+(?:[ \t]*\(\d+\))?)(?=\s|$)/i);
+  if (header) return header[1].replace(/\s+/g, ' ').trim().slice(0, 40);
   const clean = String(explicitVersion || '').trim().slice(0, 40);
   if (clean) return clean;
-  const m = String(text || '').match(VERSION_RE);
-  return m ? m[1].trim() : '';
+  const m = raw.match(VERSION_RE);
+  return m ? m[1].replace(/\s+/g, ' ').trim().slice(0, 40) : '';
 }
 
 function detectKind(text) {
-  const s = String(text || '').trim();
+  const s = String(text || '').replace(/\r\n?/g, '\n').trim();
   if (s.startsWith('[CRASH]')) return 'crash';
-  if (/(?:Exception|Error|Fatal|ANR)\b/.test(s) && /\n\s*at\s+[a-zA-Z0-9_.$]+/.test(s)) return 'crash';
+  if (/(?:Exception|Error|Throwable|Fatal|ANR)\b/.test(s) && /\n\s*at\s+[a-zA-Z0-9_.$]+/.test(s)) return 'crash';
   return 'user';
+}
+
+function normalizeReportText(text) {
+  const raw = String(text || '').replace(/\r\n?/g, '\n').trim();
+  // Строки стека нужны для группировки, обычные обращения остаются однострочными.
+  return (detectKind(raw) === 'crash'
+    ? raw.replace(/[^\S\n]+/g, ' ')
+    : raw.replace(/\s+/g, ' ')).slice(0, 2000);
+}
+
+function crashLines(text) {
+  // Старый шлюз объединял заголовок, исключение и все кадры в одну строку.
+  const trace = String(text || '').trim()
+    .replace(/^\[CRASH\].*?\s(?=[\w.$]+(?:Exception|Error|Throwable)\b)/s, '')
+    .replace(/\s+(?=at [\w.$<>/-]+\()/g, '\n')
+    .replace(/\s+(?=Caused by:\s)/g, '\n')
+    .replace(/\s+(?=\.\.\.\s+\d+\s+more\b)/g, '\n');
+  return trace.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
 }
 
 function computeFingerprint(kind, text) {
@@ -26,13 +48,18 @@ function computeFingerprint(kind, text) {
     const norm = s.toLowerCase().replace(/\s+/g, ' ').slice(0, 120);
     return 'user:' + crypto.createHash('sha256').update(norm).digest('hex').slice(0, 10);
   }
-  const lines = s.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const lines = crashLines(s);
   const excLine = lines.find(l => /(?:Exception|Error|Throwable)/.test(l) && !l.startsWith('[CRASH]')) || lines[0] || '';
   const frames = lines
     .filter(l => l.startsWith('at '))
     .slice(0, 4)
-    .map(l => l.replace(/:\d+\)/g, ')'));
-  const basis = [excLine.replace(/\b0x[0-9a-f]+\b/gi, '0x?').replace(/\b\d+\b/g, '#'), ...frames].join('\n');
+    .map(l => l
+      .replace(/\((?:SourceFile|Unknown Source)(?::\d+)?\)/g, '()')
+      .replace(/:\d+\)/g, ')'));
+  const normExc = excLine
+    .replace(/\b0x[0-9a-f]+\b/gi, '0x?')
+    .replace(/\b\d+(?:[KMGT]?i?B|ms)?\b/gi, '#');
+  const basis = [normExc, ...frames].join('\n');
   return 'crash:' + crypto.createHash('sha256').update(basis).digest('hex').slice(0, 12);
 }
 
@@ -95,7 +122,7 @@ function anonymizeUser(filePath, userId) {
     if (!trimmed) continue;
     try {
       const obj = JSON.parse(trimmed);
-      if (Number(obj.userId) === uid) {
+      if (obj && typeof obj === 'object' && !Array.isArray(obj) && Number(obj.userId) === uid) {
         obj.userId = null;
         obj.contact = '';
         changed += 1;
@@ -116,16 +143,24 @@ function anonymizeUser(filePath, userId) {
 }
 
 function loadBugReports(filePath, { sinceDays = 30, nowMs = Date.now() } = {}) {
-  if (!fs.existsSync(filePath)) return [];
+  if (!filePath || !fs.existsSync(filePath)) return [];
+  let raw;
+  try {
+    raw = fs.readFileSync(filePath, 'utf8');
+  } catch (_) {
+    return [];
+  }
   const cutoff = sinceDays > 0 ? nowMs - sinceDays * 24 * 60 * 60 * 1000 : 0;
-  const raw = fs.readFileSync(filePath, 'utf8');
   const out = [];
-  for (const line of raw.split('\n')) {
+  for (const line of raw.replace(/^\uFEFF/, '').split('\n')) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     try {
       const obj = JSON.parse(trimmed);
-      const t = Date.parse(obj.ts || '');
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) continue;
+      if (typeof obj.text !== 'string' && typeof obj.kind !== 'string' && typeof obj.fingerprint !== 'string') continue;
+      const ts = typeof obj.ts === 'string' ? obj.ts : '';
+      const t = Date.parse(ts);
       if (cutoff && Number.isFinite(t) && t < cutoff) continue;
       out.push(obj);
     } catch (_) {}
@@ -138,15 +173,28 @@ function summarizeBugReports(filePath, { sinceDays = 30, maxCrashes = 15, maxUse
   const byVersionMap = new Map();
   const crashGroups = new Map();
   const userReports = [];
+  let crashesCount = 0;
 
   for (const it of items) {
-    const v = it.appVersion || 'unknown';
+    const text = typeof it.text === 'string' ? it.text : '';
+    const kind = it.kind === 'crash' || it.kind === 'user' ? it.kind : detectKind(text);
+    const ts = typeof it.ts === 'string' ? it.ts : '';
+    const rawAppVersion = typeof it.appVersion === 'string' ? it.appVersion : '';
+    const device = typeof it.device === 'string' ? it.device : '';
+    const osVersion = typeof it.osVersion === 'string' ? it.osVersion : '';
+    const contact = typeof it.contact === 'string' ? it.contact : '';
+
+    const version = kind === 'crash' ? extractAppVersion(rawAppVersion, text) : rawAppVersion;
+    const v = version || 'unknown';
     if (v !== '__proto__' && v !== 'constructor' && v !== 'prototype') {
       byVersionMap.set(v, (byVersionMap.get(v) || 0) + 1);
     }
 
-    if (it.kind === 'crash') {
-      const key = it.fingerprint || 'crash:unknown';
+    if (kind === 'crash') {
+      crashesCount += 1;
+      // Пересчёт при чтении исправляет также сводки старых JSONL без перезаписи журнала.
+      const fallbackFp = typeof it.fingerprint === 'string' && it.fingerprint ? it.fingerprint : 'crash:unknown';
+      const key = text ? computeFingerprint('crash', text) : fallbackFp;
       let g = crashGroups.get(key);
       if (!g) {
         g = {
@@ -154,34 +202,36 @@ function summarizeBugReports(filePath, { sinceDays = 30, maxCrashes = 15, maxUse
           count: 0,
           versions: new Set(),
           devices: new Set(),
-          latestTs: it.ts,
-          sample: String(it.text || '').split(/\r?\n/).slice(0, 6).join('\n'),
+          latestTs: ts,
+          sample: text ? crashLines(text).slice(0, 6).join('\n') : '',
         };
         crashGroups.set(key, g);
       }
       g.count += 1;
-      if (it.appVersion) g.versions.add(it.appVersion);
-      if (it.device) g.devices.add(`${it.device}${it.osVersion ? ' (' + it.osVersion + ')' : ''}`);
-      if (it.ts > g.latestTs) {
-        g.latestTs = it.ts;
-        g.sample = String(it.text || '').split(/\r?\n/).slice(0, 6).join('\n');
+      if (version) g.versions.add(version);
+      if (device) g.devices.add(`${device}${osVersion ? ' (' + osVersion + ')' : ''}`);
+      if (ts && (!g.latestTs || ts > g.latestTs)) {
+        g.latestTs = ts;
+        if (text) g.sample = crashLines(text).slice(0, 6).join('\n');
+      } else if (!g.sample && text) {
+        g.sample = crashLines(text).slice(0, 6).join('\n');
       }
     } else {
       userReports.push({
         id: it.id,
-        ts: it.ts,
-        appVersion: it.appVersion || '',
-        userId: it.userId,
-        device: it.device || '',
-        osVersion: it.osVersion || '',
-        contact: it.contact || '',
-        text: it.text || '',
+        ts,
+        appVersion: rawAppVersion,
+        userId: it.userId ?? null,
+        device,
+        osVersion,
+        contact,
+        text,
       });
     }
   }
 
   const topCrashes = Array.from(crashGroups.values())
-    .sort((a, b) => b.count - a.count || String(b.latestTs).localeCompare(String(a.latestTs)))
+    .sort((a, b) => b.count - a.count || String(b.latestTs || '').localeCompare(String(a.latestTs || '')))
     .slice(0, maxCrashes)
     .map(g => ({
       fingerprint: g.fingerprint,
@@ -193,12 +243,12 @@ function summarizeBugReports(filePath, { sinceDays = 30, maxCrashes = 15, maxUse
     }));
 
   const recentUserReports = userReports
-    .sort((a, b) => String(b.ts).localeCompare(String(a.ts)))
+    .sort((a, b) => String(b.ts || '').localeCompare(String(a.ts || '')))
     .slice(0, maxUsers);
 
   return {
     total: items.length,
-    crashes: items.filter(i => i.kind === 'crash').length,
+    crashes: crashesCount,
     userReportsCount: userReports.length,
     byVersion: Object.fromEntries(byVersionMap),
     topCrashes,
@@ -216,15 +266,15 @@ function formatSummaryText(summary) {
     lines.push('', '--- Сообщения пользователей ---');
     for (const r of summary.recentUserReports) {
       const who = r.userId ? `ID:${r.userId}` : 'гость';
-      const meta = [r.ts.slice(0, 16), who, r.device, r.osVersion, r.appVersion].filter(Boolean).join(' | ');
-      lines.push(`• [${meta}] ${r.text.replace(/\s+/g, ' ').slice(0, 300)}`);
+      const meta = [String(r.ts || '').slice(0, 16), who, r.device, r.osVersion, r.appVersion].filter(Boolean).join(' | ');
+      lines.push(`• [${meta}] ${String(r.text || '').replace(/\s+/g, ' ').slice(0, 300)}`);
     }
   }
   if (summary.topCrashes.length) {
     lines.push('', '--- Топ крашей ---');
     for (const c of summary.topCrashes) {
-      lines.push(`• x${c.count} [${c.fingerprint}] верс: ${c.versions.join(', ') || '?'} | посл: ${c.latestTs.slice(0, 16)} | устр: ${c.devices.join(', ')}`);
-      for (const sl of c.sample.split('\n').slice(0, 4)) {
+      lines.push(`• x${c.count} [${c.fingerprint}] верс: ${c.versions.join(', ') || '?'} | посл: ${String(c.latestTs || '').slice(0, 16)} | устр: ${c.devices.join(', ')}`);
+      for (const sl of String(c.sample || '').split('\n').filter(Boolean).slice(0, 4)) {
         lines.push('    ' + sl.slice(0, 180));
       }
     }
@@ -251,6 +301,7 @@ module.exports = {
   MAX_FILE_BYTES,
   extractAppVersion,
   detectKind,
+  normalizeReportText,
   computeFingerprint,
   buildBugReportRecord,
   recordBugReport,
