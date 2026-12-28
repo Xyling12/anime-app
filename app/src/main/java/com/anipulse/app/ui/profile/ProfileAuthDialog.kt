@@ -57,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
@@ -505,7 +506,7 @@ internal fun AuthDialog(
                                     }
                                 }
                                 Button(
-                                    enabled = !busy,
+                                    enabled = !busy && (!isRegister || (acceptedTerms && privacyConsent)),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 46.dp)
@@ -772,7 +773,7 @@ internal fun AuthDialog(
                             }
                         }
                         Button(
-                            enabled = !busy,
+                            enabled = !busy && (!isRegister || (acceptedTerms && privacyConsent)),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 50.dp)
@@ -852,6 +853,7 @@ internal fun AuthDialog(
                             }
                             Text("или войти через", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                val socialReady = acceptedTerms && privacyConsent && !busy
                                 val onSocialTap: (String) -> Unit = { provider ->
                                     if (!busy) {
                                         if (acceptedTerms && privacyConsent) {
@@ -868,6 +870,7 @@ internal fun AuthDialog(
                                 SocialButton(
                                     Modifier
                                         .weight(1f)
+                                        .alpha(if (socialReady) 1f else 0.45f)
                                         .tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1.02f)
                                         .clickable(enabled = !busy) { onSocialTap("yandex") },
                                     "Яндекс", "Я", Color(0xFFFC3F1D),
@@ -875,6 +878,7 @@ internal fun AuthDialog(
                                 SocialButton(
                                     Modifier
                                         .weight(1f)
+                                        .alpha(if (socialReady) 1f else 0.45f)
                                         .tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1.02f)
                                         .clickable(enabled = !busy) { onSocialTap("vk") },
                                     "VK", "VK", Color(0xFF0077FF),
