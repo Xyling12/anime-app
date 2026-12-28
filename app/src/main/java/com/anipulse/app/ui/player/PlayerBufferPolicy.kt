@@ -2,7 +2,7 @@ package com.anipulse.app.ui.player
 
 import android.app.ActivityManager
 import android.content.Context
-import android.os.Build
+import android.os.Process
 
 /** Профиль буферизации ExoPlayer с жёстким лимитом памяти против OOM на 32-bit ТВ и бюджетниках. */
 data class PlayerBufferConfig(
@@ -50,14 +50,13 @@ object PlayerBufferPolicy {
         val am = context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val memoryClass = am?.memoryClass ?: 192
         val isLowRam = am?.isLowRamDevice ?: false
-        val is32Bit = Build.SUPPORTED_64_BIT_ABIS.isEmpty()
-        val totalRamBytes = if (am != null) {
+        // Процесс может быть 32-битным и на системе с поддержкой arm64.
+        val is32Bit = !Process.is64Bit()
+        val totalRamBytes = if (am != null && !is32Bit) runCatching {
             val memInfo = ActivityManager.MemoryInfo()
             am.getMemoryInfo(memInfo)
             memInfo.totalMem.takeIf { it > 0L } ?: Long.MAX_VALUE
-        } else {
-            Long.MAX_VALUE
-        }
+        }.getOrDefault(Long.MAX_VALUE) else Long.MAX_VALUE
         return compute(
             memoryClassMb = memoryClass,
             isLowRamDevice = isLowRam,

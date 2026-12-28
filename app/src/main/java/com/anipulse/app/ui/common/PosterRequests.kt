@@ -2,7 +2,7 @@ package com.anipulse.app.ui.common
 
 import android.app.ActivityManager
 import android.content.Context
-import android.os.Build
+import android.os.Process
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
@@ -23,7 +23,7 @@ private var cachedConstrainedDevice: Boolean? = null
 fun isConstrainedDevice(context: Context): Boolean {
     cachedConstrainedDevice?.let { return it }
     val computed = runCatching {
-        val is32Bit = Build.SUPPORTED_64_BIT_ABIS.isEmpty()
+        if (!Process.is64Bit()) return@runCatching true
         val am = context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val isLowRam = am?.isLowRamDevice == true
         val smallHeap = (am?.memoryClass ?: 256) <= 192
@@ -35,7 +35,7 @@ fun isConstrainedDevice(context: Context): Boolean {
             0L
         }
         val lowTotalMem = totalMem in 1L..TWO_GB_BYTES
-        is32Bit || isLowRam || smallHeap || lowTotalMem
+        isLowRam || smallHeap || lowTotalMem
     }.getOrDefault(false)
     cachedConstrainedDevice = computed
     return computed
