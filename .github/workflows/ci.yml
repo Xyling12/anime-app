@@ -70,6 +70,9 @@ jobs:
       - name: Run gateway unit & security tests
         run: node --test "server/tests/*.test.js"
 
+      - name: Проверка порядка этапов стабилизации
+        run: node --test scripts/stabilize.test.mjs
+
   android-unit-tests:
     name: Android Unit Tests (Kotlin / Hilt)
     runs-on: ubuntu-latest
@@ -84,7 +87,7 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
 
-      - name: Run DirectDebug unit tests
+      - name: Проверка обеих сборок Android
         run: |
           if [ ! -f gradle.properties ]; then
             printf '%s\n' \
@@ -94,4 +97,4 @@ jobs:
               'kotlin.code.style=official' > gradle.properties
           fi
           chmod +x ./gradlew
-          ./gradlew testDirectDebugUnitTest --no-daemon
+          ./gradlew testDirectDebugUnitTest testRustoreDebugUnitTest --no-daemon --no-parallel

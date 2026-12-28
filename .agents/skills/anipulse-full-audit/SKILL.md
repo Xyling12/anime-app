@@ -11,6 +11,8 @@ description: >-
 
 Canonical master plan: [`../../../docs/FULL_AUDIT_PLAN.md`](../../../docs/FULL_AUDIT_PLAN.md).
 
+Для продолжения работ после аудита используй [очередь стабилизации](../../../docs/STABILIZATION.md) и навык `anipulse-stabilization`. Для SEO проверяй доступность исторических лидеров отдельно от текущей карты. Для потерь трафика разделяй даты наблюдения, первого отказа и последнего обхода. Для аналитики указывай период, знаменатель и единицу учёта.
+
 ## 1. Non-Negotiable Audit & Refactoring Guardrails
 
 1. **Evidence-Only Findings**:

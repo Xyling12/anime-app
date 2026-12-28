@@ -1,0 +1,4 @@
+interface:
+  display_name: "AniPulse · Стабилизация"
+  short_description: "Запуск проверок и работа по плану стабилизации"
+  default_prompt: "Используй $anipulse-stabilization для продолжения ближайшей открытой задачи с проверкой результата."

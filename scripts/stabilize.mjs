@@ -1,0 +1,88 @@
+// Локальная проверка трёх соседних репозиториев. Без выкладки и смены версии.
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const script = fileURLToPath(import.meta.url);
+const app = resolve(dirname(script), "..");
+const parent = dirname(app);
+const web = join(parent, "anipulse-web");
+const reports = join(app, "qa-report", "stabilization");
+
+export function plan(mode) {
+  if (!["check", "verify"].includes(mode)) throw new Error("Команда: node scripts/stabilize.mjs [check|verify]");
+  const ps = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass"];
+  const preflight = [...ps, "-File", join(app, "scripts/preflight.ps1")];
+  const steps = [
+    ["baseline", app, [...preflight, "-RunAuditBaseline"]],
+    ["pipeline", app, [process.execPath, "--test", "scripts/stabilize.test.mjs"]],
+  ];
+  if (mode === "verify") steps.push(
+    ["unit", app, [...preflight, "-RunTests"]],
+    ["web-build", web, [...ps, "-Command", "pnpm.cmd run build; exit $LASTEXITCODE"]],
+    ["web-regression", web, [...ps, "-Command", "pnpm.cmd run test:regression; exit $LASTEXITCODE"]],
+  );
+  return steps;
+}
+
+function git(cwd, ...args) {
+  const result = spawnSync("git", args, { cwd, encoding: "utf8", windowsHide: true });
+  if (result.status !== 0) throw new Error("Ошибка Git: " + args[0]);
+  return result.stdout.trimEnd();
+}
+
+function revision(name) {
+  const cwd = join(parent, name);
+  const changes = git(cwd, "status", "--porcelain=v1", "--untracked-files=all", "-z");
+  return { name, head: git(cwd, "rev-parse", "HEAD"), dirty: changes.length > 0 };
+}
+
+export function execute(steps, run, save) {
+  const results = steps.map(([name]) => ({ name, state: "SKIP" }));
+  for (const [i, [name, cwd, [file, ...args]]] of steps.entries()) {
+    const row = results[i];
+    row.state = "RUNNING";
+    save(results);
+    const start = Date.now();
+    const code = run(name, cwd, file, args);
+    row.seconds = Math.round((Date.now() - start) / 1000);
+    row.code = code;
+    row.state = code === 0 ? "PASS" : "FAIL";
+    save(results);
+    if (code !== 0) return 1;
+  }
+  return 0;
+}
+
+function main() {
+  const mode = process.argv[2] ?? "check";
+  const steps = plan(mode);
+  if (process.argv.length > 3) throw new Error("Укажите один режим");
+  const started = new Date().toISOString();
+  const repos = ["anime-app", "anipulse-web", "AnimuPuls_TG"].map(revision);
+  mkdirSync(reports, { recursive: true });
+  const dir = mkdtempSync(join(reports, started.replace(/[:.]/g, "-") + "-" + mode + "-"));
+  const file = join(dir, "result.json");
+  const tmp = join(dir, "tmp");
+  mkdirSync(tmp);
+  const env = { ...process.env, TEMP: tmp, TMP: tmp, TMPDIR: tmp, NEXT_TELEMETRY_DISABLED: "1",
+    PYTHONPYCACHEPREFIX: join(tmp, "pycache"), PYTEST_ADDOPTS: "-p no:cacheprovider" };
+  const save = results => writeFileSync(file, JSON.stringify({ started, mode, repos, results }, null, 2) + "\n");
+  console.log("Отчёт:", file);
+  try {
+    return execute(steps, (name, cwd, cmd, args) => {
+      console.log("---", name);
+      const child = spawnSync(cmd, args, { cwd, env, stdio: "inherit", windowsHide: true });
+      if (child.error) console.error(name, child.error.code);
+      return child.status ?? 1;
+    }, save);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === script) {
+  try { process.exitCode = main(); }
+  catch (error) { console.error(error.message); process.exitCode = 1; }
+}

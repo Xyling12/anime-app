@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   Строго последовательно (с защитой виртуальной памяти Windows и остановкой демона Gradle):
-    1. Preflight + Security + Unit-тесты (Gateway 116, AnimuPuls_TG, Web lint/tsc, Android JUnit).
+    1. Preflight + Security + Unit-тесты (Gateway, AnimuPuls_TG, Web lint/tsc, Android JUnit).
     2. Живая read-only канарейка видеопотоков, расписания МСК и RU/NL зеркала (qa-canary.mjs).
     3. Сайт: production build (`pnpm run build`) + Playwright E2E и аудит вёрстки на 5 экранах × 3 темы
        в изолированной локальной песочнице (`qa-sandbox-gateway.mjs`).
@@ -28,7 +28,12 @@ param(
   [string]$RootDir = (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
 )
 
-$ErrorActionPreference = "Continue"
+$ErrorActionPreference = "Stop"
+if ($SkipUnit -and $SkipCanary -and $SkipWeb -and $SkipAndroid -and -not $TvSerial) {
+  Write-Host "Нет выбранных проверок. Предыдущий отчёт не изменён."
+  exit 2
+}
+$startedUtc = [DateTime]::UtcNow
 $AppRepo = Join-Path $RootDir "anime-app"
 $WebRepo = Join-Path $RootDir "anipulse-web"
 $ReportDir = Join-Path $AppRepo "qa-report"
@@ -52,7 +57,7 @@ function Add-Phase([string]$Name, [int]$ExitCode, [string]$Detail) {
 # === Шаг 1. Preflight + Security + Unit-тесты ===
 if (-not $SkipUnit) {
   Write-Host "`n=== Слой 1: Preflight, Security и Unit-тесты ===" -ForegroundColor Cyan
-  & powershell -ExecutionPolicy Bypass -File (Join-Path $AppRepo "scripts\preflight.ps1") -RunSecurity -RunTests
+  & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $AppRepo "scripts\preflight.ps1") -RootDir $RootDir -RunSecurity -RunTests
   Add-Phase "Слой 1: Preflight + Security + Unit" $LASTEXITCODE "Gateway + TG/VK + Web check + Android JUnit"
 }
 
@@ -61,7 +66,7 @@ if (-not $SkipCanary) {
   Write-Host "`n=== Слой 2: Живая read-only канарейка (RU + NL :8443 + видео) ===" -ForegroundColor Cyan
   $canaryJson = Join-Path $ReportDir "canary.json"
   Push-Location $AppRepo
-  & node scripts\qa-canary.mjs --json $canaryJson
+  & node scripts\qa-canary.mjs --read-only --json $canaryJson
   $code = $LASTEXITCODE
   Pop-Location
   Add-Phase "Слой 2: Живая канарейка потоков и зеркала" $code "Отчёт: canary.json"
@@ -71,25 +76,39 @@ if (-not $SkipCanary) {
 if (-not $SkipWeb) {
   Write-Host "`n=== Слой 3: Web Playwright (5 экранов × 3 темы + E2E) ===" -ForegroundColor Cyan
   Push-Location $WebRepo
-  & pnpm run build
+  & pnpm.cmd run build
   $buildCode = $LASTEXITCODE
   if ($buildCode -ne 0) {
     Pop-Location
     Add-Phase "Слой 3: Web Playwright" $buildCode "Ошибка pnpm run build"
   } else {
-    & pnpm run test:e2e
+    & pnpm.cmd run test:regression
+    $regressionCode = $LASTEXITCODE
+    Add-Phase "Слой 3: Регрессии веба" $regressionCode "Проверка кеша и восстановления каталога"
+    $playwrightStart = [DateTime]::UtcNow
+    & pnpm.cmd run test:e2e
     $e2eCode = $LASTEXITCODE
     Pop-Location
     # Копируем свежие результаты и скриншоты сайта в единый qa-report
     $webJson = Join-Path $WebRepo "qa-report\web-results.json"
-    if (Test-Path $webJson) {
+    if ((Test-Path $webJson) -and (Get-Item $webJson).LastWriteTimeUtc -ge $playwrightStart) {
       Copy-Item -Force $webJson (Join-Path $ReportDir "web-results.json")
+      $stats = (Get-Content $webJson -Raw -Encoding UTF8 | ConvertFrom-Json).stats
+      if (-not $stats -or $stats.expected -lt 1 -or $stats.unexpected -ne 0) { $e2eCode = 1 }
+    } else {
+      Write-Host "Отсутствует свежий JSON Playwright"
+      $e2eCode = 1
     }
     $webShots = Join-Path $WebRepo "qa-report\web-screenshots"
     if (Test-Path $webShots) {
       $dstShots = Join-Path $ReportDir "web-screenshots"
-      if (Test-Path $dstShots) { Remove-Item -Recurse -Force $dstShots }
-      Copy-Item -Recurse -Force $webShots $dstShots
+      Get-ChildItem -LiteralPath $webShots -Recurse -File -Filter "*.png" |
+        Where-Object { $_.LastWriteTimeUtc -ge $playwrightStart } |
+        ForEach-Object {
+          $dest = Join-Path $dstShots ($_.FullName.Substring($webShots.Length + 1))
+          New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dest) | Out-Null
+          Copy-Item -LiteralPath $_.FullName -Destination $dest -Force
+        }
     }
     Add-Phase "Слой 3: Web Playwright (5 экранов)" $e2eCode "Отчёт: anipulse-web/playwright-report"
   }
@@ -101,17 +120,22 @@ if (-not $SkipAndroid) {
   $apkPath = ""
   if ($BuildApk) {
     Push-Location $AppRepo
-    & .\gradlew.bat assembleDirectDebug --no-daemon --max-workers=1
-    $gCode = $LASTEXITCODE
-    & .\gradlew.bat --stop | Out-Null
-    Pop-Location
+    try {
+      & .\gradlew.bat assembleDirectDebug --no-daemon --max-workers=1
+      $gCode = $LASTEXITCODE
+    } finally {
+      & .\gradlew.bat --stop | Out-Null
+      Pop-Location
+    }
     if ($gCode -ne 0) {
       Add-Phase "Слой 4: Сборка DirectDebug APK" $gCode "Ошибка Gradle"
+      exit 1
     }
   }
   $foundApk = Get-ChildItem -Path (Join-Path $AppRepo "app\build\outputs\apk\direct\debug") -Filter "*.apk" -ErrorAction SilentlyContinue |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
   if ($foundApk) { $apkPath = $foundApk.FullName }
+  if ($BuildApk -and -not $foundApk) { throw "Собранный APK не найден" }
 
   $os = Get-CimInstance Win32_OperatingSystem
   $freeVirtMB = [math]::Round($os.FreeVirtualMemory / 1024)
@@ -135,53 +159,16 @@ if ($TvSerial) {
   Add-Phase "Слой 4Б: Android TV D-pad ($TvSerial)" $LASTEXITCODE "Безопасный D-pad проход + logcat"
 }
 
-# === Шаг 5. Сборка артефактов и генерация единого HTML-дашборда qa-report/index.html ===
-$webJsonSync = Join-Path $WebRepo "qa-report\web-results.json"
-if (Test-Path $webJsonSync) { Copy-Item -Force $webJsonSync (Join-Path $ReportDir "web-results.json") }
-$webShotsSync = Join-Path $WebRepo "qa-report\web-screenshots"
-if (Test-Path $webShotsSync) {
-  $dstShots = Join-Path $ReportDir "web-screenshots"
-  if (Test-Path $dstShots) { Remove-Item -Recurse -Force $dstShots }
-  Copy-Item -Recurse -Force $webShotsSync $dstShots
-}
-if ($Summary.Count -eq 0) {
-  $cJson = Join-Path $ReportDir "canary.json"
-  if (Test-Path $cJson) {
-    $c = Get-Content $cJson -Raw | ConvertFrom-Json
-    [void]$Summary.Add([pscustomobject]@{ Name = "Живая канарейка (RU + NL :8443)"; Status = $(if ($c.failed -eq 0) { "PASS" } else { "FAIL" }); Detail = "PASS $($c.passed)/$($c.total), WARN $($c.warned), FAIL $($c.failed)" })
-  }
-  $aJson = Join-Path $ReportDir "android-results.json"
-  if (Test-Path $aJson) {
-    $a = Get-Content $aJson -Raw | ConvertFrom-Json
-    [void]$Summary.Add([pscustomobject]@{ Name = "Android BlueStacks ($($a.mode))"; Status = $(if ($a.failed -eq 0) { "PASS" } else { "FAIL" }); Detail = "PASS $($a.passed), WARN $($a.warned), FAIL $($a.failed)" })
-  }
-  $wShots = @(Get-ChildItem -Path (Join-Path $ReportDir "web-screenshots") -Recurse -Filter "*.png" -ErrorAction SilentlyContinue).Count
-  $wJson = Join-Path $ReportDir "web-results.json"
-  if (Test-Path $wJson) {
-    try {
-      $w = Get-Content $wJson -Raw | ConvertFrom-Json
-      $st = $w.stats
-      $wStatus = if ($st -and ([int]$st.unexpected -eq 0)) { "PASS" } else { "FAIL" }
-      $wDetail = if ($st) {
-        "PASS $($st.expected), FAIL $($st.unexpected), flaky $($st.flaky), skip $($st.skipped); скриншотов витрины: $wShots шт. (подробный отчёт: anipulse-web/playwright-report/index.html)"
-      } else {
-        "Скриншотов витрины: $wShots шт., подробный отчёт: anipulse-web/playwright-report/index.html"
-      }
-      [void]$Summary.Add([pscustomobject]@{ Name = "Web Playwright (5 устройств × 3 темы)"; Status = $wStatus; Detail = $wDetail })
-    } catch {
-      if ($wShots -gt 0) {
-        [void]$Summary.Add([pscustomobject]@{ Name = "Web Playwright (5 устройств × 3 темы)"; Status = "PASS"; Detail = "Скриншотов витрины: $wShots шт., подробный отчёт: anipulse-web/playwright-report/index.html" })
-      }
-    }
-  } elseif ($wShots -gt 0) {
-    [void]$Summary.Add([pscustomobject]@{ Name = "Web Playwright (5 устройств × 3 темы)"; Status = "PASS"; Detail = "Скриншотов витрины: $wShots шт., подробный отчёт: anipulse-web/playwright-report/index.html" })
-  }
+# Включаем только артефакты текущего запуска. Скриншот сам по себе не подтверждает тест.
+$links = foreach ($artifact in @("canary.json", "web-results.json", "android-results.json")) {
+  $item = Get-Item -LiteralPath (Join-Path $ReportDir $artifact) -ErrorAction SilentlyContinue
+  if ($item -and $item.LastWriteTimeUtc -ge $startedUtc) { "<a href='$artifact'>$artifact</a>" }
 }
 
 $htmlLines = [System.Collections.Generic.List[string]]::new()
 $htmlLines.Add('<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>AniPulse Global QA Report</title>')
 $htmlLines.Add('<style>body{font-family:system-ui,-apple-system,sans-serif;background:#0b0c10;color:#e5e7eb;margin:0;padding:24px}h1,h2{color:#fff}a{color:#f472b6}table{width:100%;border-collapse:collapse;margin:16px 0}th,td{border:1px solid #262936;padding:10px 12px;text-align:left}th{background:#151822}.PASS{color:#34d399;font-weight:700}.FAIL{color:#f87171;font-weight:700}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px;margin-top:16px}.card{background:#141720;border:1px solid #262936;border-radius:12px;overflow:hidden}.card img{width:100%;height:auto;display:block;background:#000}.card div{padding:8px 10px;font-size:12px;color:#9ca3af}</style></head><body>')
-$htmlLines.Add("<h1>AniPulse Global QA Report</h1><p>Сгенерировано: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') &middot; Артефакты: <a href='canary.json'>canary.json</a> &middot; <a href='web-results.json'>web-results.json</a> &middot; <a href='android-results.json'>android-results.json</a></p>")
+$htmlLines.Add("<h1>AniPulse Global QA Report</h1><p>$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') &middot; $($links -join ' &middot; ')</p>")
 $htmlLines.Add('<table><thead><tr><th>Слой</th><th>Статус</th><th>Детали</th></tr></thead><tbody>')
 foreach ($row in $Summary) {
   $safeName = [System.Net.WebUtility]::HtmlEncode([string]$row.Name)
@@ -191,7 +178,8 @@ foreach ($row in $Summary) {
 }
 $htmlLines.Add('</tbody></table>')
 
-$allPngs = Get-ChildItem -Path $ReportDir -Recurse -Filter "*.png" -ErrorAction SilentlyContinue | Sort-Object FullName
+$allPngs = Get-ChildItem -Path $ReportDir -Recurse -Filter "*.png" -ErrorAction SilentlyContinue |
+  Where-Object { $_.LastWriteTimeUtc -ge $startedUtc } | Sort-Object FullName
 if ($allPngs) {
   $htmlLines.Add("<h2>Галерея скриншотов ($($allPngs.Count) шт.)</h2><div class='grid'>")
   foreach ($img in $allPngs) {

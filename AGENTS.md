@@ -38,6 +38,12 @@ See [`CLAUDE.md`](CLAUDE.md) and [`docs/ANDROID_SECURITY.md`](docs/ANDROID_SECUR
 - On Windows, run Gradle builds and Next.js (`next build`) **sequentially**, and run `.\gradlew.bat --stop` after Gradle tasks to conserve virtual commit memory.
 - When testing on physical Android TV devices where a signed release is installed, build `assembleDirectRelease` and upgrade with `adb install -r` to preserve user data and test R8/minified code (never run `wm size`, `wm density`, or `adb uninstall` on physical TV).
 
+## Стабилизация после аудита
+
+- Текущая очередь, условия приёмки и передача между сессиями находятся в [docs/STABILIZATION.md](docs/STABILIZATION.md). Для продолжения используй [anipulse-stabilization](.agents/skills/anipulse-stabilization/SKILL.md).
+- Из корня anime-app запускай `node scripts/stabilize.mjs check` для стартовой проверки и `node scripts/stabilize.mjs verify` для локального прогона перед объединением работ. Проверки отдельных сред и релиза перечислены в плане. При работе с боевыми данными для канарейки указывай `--read-only`.
+- У каждого исправления должны быть воспроизведение, проверка после изменения и явная граница между локальным результатом, публикацией и результатом у пользователей. Временные материалы, внутренние метрики и выгрузки остаются вне Git.
+
 ## Ecosystem roadmap & workspace skills
 
 - Unified roadmap & architecture overview: [`docs/ECOSYSTEM_AND_ROADMAP.md`](docs/ECOSYSTEM_AND_ROADMAP.md).

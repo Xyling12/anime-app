@@ -21,6 +21,8 @@ Review grouped crashes (`topCrashes`) and user messages (`recentUserReports`) �
 
 ## 1. Version Check & Five-Manifest Bump (BEFORE Any Build or Post!)
 
+Отдельно проверь актуальные версии и статусы заявок RuStore и Яндекс ТВ по кабинетам на дату проверки. Пять манифестов описывают код. Для каждого канала запиши доступную версию, ожидаемую версию и факт проверки обновления поверх старой установки. При отсутствии метки источника оставь «неизвестно». См. [план стабилизации](../../../docs/STABILIZATION.md).
+
 **CRITICAL RULE — NEVER SKIP:**
 Before building release APKs or preparing ANY release post (4PDA, Telegram, RuStore, Yandex TV), verify that `versionCode` and `versionName` have already been bumped above the last published release (check `CHANGELOG.md` and `server/app-version.json`). If they still match the previous release, STOP and ask the owner for explicit approval to bump `versionCode + 1` and `versionName` in `app/build.gradle.kts` FIRST.
 

@@ -8,7 +8,7 @@
     2. Состояние git (чистота, расхождение с origin), активный core.hooksPath=.githooks,
        отсутствие конкурирующего package-lock.json в anipulse-web и LF-окончания
        всех хуков, shell-скриптов и systemd-юнитов во всех 3 репозиториях.
-    3. Наличие всех 6 профильных скиллов экосистемы (.agents/skills/*/SKILL.md).
+    3. Наличие профильных скиллов экосистемы (.agents/skills/*/SKILL.md).
     4. Синхронизацию версий между app/build.gradle.kts, server/app-version.json,
        server/deploy/app-version.json, server/package.json и anipulse-web/src/lib/app-meta.ts.
     5. (По флагу -RunTests) Строго последовательный прогон автотестов и проверок:
@@ -80,6 +80,10 @@ foreach ($entry in @(
     continue
   }
   $statusLines = @(git -C $p status -sb)
+  if ($LASTEXITCODE -ne 0 -or $statusLines.Count -eq 0) {
+    Write-Fail "${n}: git status завершился с ошибкой"
+    continue
+  }
   $headLine = $statusLines[0]
   $dirtyCount = $statusLines.Count - 1
   if ($dirtyCount -eq 0) {
@@ -137,13 +141,14 @@ $skillPaths = @(
   (Join-Path $AppRepo ".agents\skills\anipulse-release-deploy\SKILL.md"),
   (Join-Path $AppRepo ".agents\skills\anipulse-security\SKILL.md"),
   (Join-Path $AppRepo ".agents\skills\anipulse-full-audit\SKILL.md"),
+  (Join-Path $AppRepo ".agents\skills\anipulse-stabilization\SKILL.md"),
   (Join-Path $TgRepo  ".agents\skills\anipulse-tg-ops\SKILL.md")
 )
 $missingSkills = @($skillPaths | Where-Object { -not (Test-Path $_) })
 if ($missingSkills.Count -gt 0) {
   Write-Fail "Отсутствуют скиллы: $($missingSkills -join ', ')"
 } else {
-  Write-Ok "Все 6 профильных скиллов экосистемы на месте"
+  Write-Ok "Профильные скиллы экосистемы на месте ($($skillPaths.Count))"
 }
 
 Write-Host "`n=== 4. Синхронизация версий релиза ===" -ForegroundColor Cyan
@@ -196,7 +201,9 @@ if ($RunSecurity) {
 
 if ($RunAuditBaseline) {
   $auditScript = Join-Path $PSScriptRoot "audit-baseline.ps1"
-  if (Test-Path $auditScript) {
+  if (-not (Test-Path $auditScript)) {
+    Write-Fail "Отсутствует обязательный audit-baseline.ps1"
+  } else {
     & powershell -ExecutionPolicy Bypass -File $auditScript -RootDir $RootDir
     if ($LASTEXITCODE -ne 0) {
       Write-Fail "Базовая проверка аудита (audit-baseline.ps1) обнаружила критичные расхождения"
@@ -217,18 +224,18 @@ if ($RunTests) {
     foreach ($qaJs in @(
       (Join-Path $AppRepo "scripts\qa-sandbox-gateway.mjs"),
       (Join-Path $AppRepo "scripts\qa-canary.mjs"),
+      (Join-Path $AppRepo "scripts\qa-video.mjs"),
+      (Join-Path $WebRepo "scripts\qa-playwright.mjs"),
       (Join-Path $WebRepo "scripts\qa-web-launcher.mjs")
     )) {
-      if (Test-Path $qaJs) {
-        & node --check $qaJs
-        if ($LASTEXITCODE -ne 0) { throw "Ошибка синтаксиса в QA-скрипте $qaJs" }
-      }
+      if (-not (Test-Path $qaJs)) { throw "Отсутствует QA-скрипт $qaJs" }
+      & node --check $qaJs
+      if ($LASTEXITCODE -ne 0) { throw "Ошибка синтаксиса в QA-скрипте $qaJs" }
     }
     $qaPy = Join-Path $AppRepo "scripts\android_qa_runner.py"
-    if (Test-Path $qaPy) {
-      & python -m py_compile $qaPy
-      if ($LASTEXITCODE -ne 0) { throw "Ошибка синтаксиса Python в $qaPy" }
-    }
+    if (-not (Test-Path $qaPy)) { throw "Отсутствует android_qa_runner.py" }
+    & python -m py_compile $qaPy
+    if ($LASTEXITCODE -ne 0) { throw "Ошибка синтаксиса Python в $qaPy" }
     & node --test "server/tests/*.test.js"
     if ($LASTEXITCODE -ne 0) { Write-Fail "Тесты API-шлюза завершились с ошибкой" }
     else { Write-Ok "API-шлюз и QA-скрипты: синтаксис и node:test пройдены" }
@@ -265,7 +272,7 @@ if ($RunTests) {
       Pop-Location
     }
   } else {
-    Write-Warn "AnimuPuls_TG: виртуальное окружение $tgPython не найдено, пропуск pytest"
+    Write-Fail "AnimuPuls_TG: нет виртуального окружения, обязательный pytest не выполнен"
   }
 
   # 4.3 Веб-клиент (pnpm run check: eslint --max-warnings=0 + tsc --noEmit)
@@ -290,8 +297,10 @@ if ($RunTests) {
       else { Write-Ok "anime-app: модульные тесты DirectDebug и RustoreDebug пройдены" }
     }
   } finally {
-    & .\gradlew.bat --stop | Out-Null
-    Pop-Location
+    try {
+      & .\gradlew.bat --stop | Out-Null
+      if ($LASTEXITCODE -ne 0) { Write-Fail "Не удалось остановить Gradle" }
+    } finally { Pop-Location }
   }
 }
 

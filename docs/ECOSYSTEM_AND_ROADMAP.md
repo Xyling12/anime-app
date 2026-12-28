@@ -1,5 +1,7 @@
 # Паспорт экосистемы и план работ AniPulse
 
+> **Текущая очередь после аудита** — [план стабилизации](STABILIZATION.md). Ниже сохранён исторический срез 25 декабря. Версии магазинов, статусы модерации и результаты прогонов сверять заново.
+
 Сводный документ, связывающий три репозитория и два боевых узла платформы **AniPulse** в единый инженерный конвейер и фиксирующий актуальное состояние проекта на **25 декабря 2026**: закрыты все `12/12` блоков мастер-плана [`docs/FULL_AUDIT_PLAN.md`](FULL_AUDIT_PLAN.md) (Волны A + B + C) и все P2-хвосты, релиз **`1.2.8 (44)`** проверен на физическом `MiTV-AYFR0` (Android 14, `armeabi-v7a`, `86,8 МБ PSS`, `0` крашей) и опубликован на OTA, вебе (`anipulse-web@3dc69ab`), Telegram (`@anipulsetv`, `#470`, `message_id=729`) и 4PDA (`showtopic=1130694`, `id=36853229`); ожидают дозаливки **Яндекс ТВ** (после 2FA) и **RuStore** (после завершения модерации `1.2.7 / 43`).
 
 ---
@@ -49,7 +51,7 @@ Set-Location e:\project\project\anipulse-web; pnpm run deploy:moscow
 e:\project\project\AnimuPuls_TG\.venv\Scripts\python.exe e:\project\project\AnimuPuls_TG\scripts\set_gemini_key.py --sync-nl
 
 # 6. Живая read-only канарейка потоков, расписания МСК и RU/NL зеркала (:8443)
-node e:\project\project\anime-app\scripts\qa-canary.mjs
+node e:\project\project\anime-app\scripts\qa-canary.mjs --read-only
 
 # 7. Единый глобальный QA (Preflight -> Канарейка -> Web Playwright 5 экранов -> BlueStacks -> HTML-отчёт)
 powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\global-qa.ps1
