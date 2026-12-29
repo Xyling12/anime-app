@@ -9,12 +9,12 @@
 | Сценарий | Целевой RPO | Целевой RTO | Обоснование и граница |
 |---|---|---|---|
 | Ежедневный локальный снимок (`anipulse-backup.timer`) | **≤ 24 ч** | — | Запуск каждый день в `03:40 UTC` (`RandomizedDelaySec=120`). Возраст свежей копии на момент плановой проверки не должен превышать 24 ч (с учётом джиттера ≤ 24 ч 05 мин перед следующим окном). |
-| Off-site копия на NL VPS (`anipulse-backup-sync.timer`) | **≤ 24 ч** | — | Отправка последнего `*.json.gz.enc` в `03:55 UTC` по SSH forced-command с проверкой размера и SHA-256 на приёмнике. |
+| Off-site копия на немецком VPS (`anipulse-backup-sync.timer`) | **≤ 24 ч** | — | Отправка последнего `*.json.gz.enc` в `03:55 UTC` по SSH forced-command с проверкой размера и SHA-256 на приёмнике. |
 | Автоматизированный шаг восстановления и проверки (учение) | **≤ 24 ч** | **≤ 5 мин (300 с)** | Дешифровка, валидация, распаковка, запуск `gateway.js` и HTTP-сверка агрегатов (`scripts/ops-backup-drill.mjs`). На архиве ~2,3 МиБ занимает ~1–2 с. |
 | Локальное восстановление данных на Moscow VPS (повреждение JSON / ошибка релиза) | **≤ 24 ч** | **≤ 15 мин** | Остановка `anipulse-gateway`, снимок текущего состояния, восстановление из `/opt/anipulse/backups/*.json.gz.enc`, старт сервиса, проверка `qa-canary.mjs --read-only`. |
-| Аварийное восстановление с нуля на новый VPS из off-site копии NL | **≤ 24 ч** | **≤ 60 мин** | Доставка зашифрованного архива из NL (`/opt/anipulse/backups-moscow/`), восстановление кода из Git, ввод офлайн-копии ключа `/etc/anipulse/backup.key` и секретов, старт шлюза и веб-контейнера. |
+| Аварийное восстановление с нуля на новый VPS из off-site копии в Германии | **≤ 24 ч** | **≤ 60 мин** | Доставка зашифрованного архива из Германии (`/opt/anipulse/backups-moscow/`), восстановление кода из Git, ввод офлайн-копии ключа `/etc/anipulse/backup.key` и секретов, старт шлюза и веб-контейнера. |
 
-> **Критическая зависимость off-site DR:** ключ шифрования `/etc/anipulse/backup.key` (`0440 root:anipulse`, 32 байта) намеренно **не копируется на NL VPS**. Владелец обязан хранить офлайн-копию этого ключа и операционных секретов в зашифрованном локальном хранилище вне Git — без него расшифровка архивов из NL невозможна.
+> **Критическая зависимость off-site DR:** ключ шифрования `/etc/anipulse/backup.key` (`0440 root:anipulse`, 32 байта) намеренно **не копируется на немецкий VPS**. Владелец обязан хранить офлайн-копию этого ключа и операционных секретов в зашифрованном локальном хранилище вне Git — без него расшифровка архивов из Германии невозможна.
 
 ---
 
@@ -22,7 +22,7 @@
 
 - **Генератор и формат:** `server/backup.js`, сжатый JSON-бандл с аутентифицированным шифрованием **AES-256-GCM** (`anipulse-backup-YYYY-MM-DD_HH-MM.json.gz.enc`, права `0600`).
 - **Локальное хранилище (Moscow VPS):** `/opt/anipulse/backups/`, ротация `MAX_BACKUPS = 14` последних архивов.
-- **Off-site хранилище (NL VPS):** `/opt/anipulse/backups-moscow/`, приёмник `anipulse-backup-recv.sh`, ограничение 64 МБ, ротация 14 последних архивов.
+- **Off-site хранилище (Германия):** `/opt/anipulse/backups-moscow/`, приёмник `anipulse-backup-recv.sh`, ограничение 64 МБ, ротация 14 последних архивов.
 - **Белый список включаемых файлов (`INCLUDED_DATA_FILES`, 17 позиций):**
   `users.json`, `sync.json`, `donations.json`, `ratings.json`, `comments.json`, `notifications.json`, `blocks.json`, `reports.json`, `analytics.json`, `announcements.json`, `feature-votes.json`, `bug-reports.jsonl`, `admin-audit.jsonl`, `chat.json`, `dms.json`, `friends.json`, `legal.json`.
 - **Намеренно исключены из архива (`EXCLUDED_FILES`):**
@@ -77,7 +77,9 @@ node "$WORK/ops-backup-drill.mjs" \
 
 ## 4. Чек-лист приёмки учения
 
-- [ ] `anipulse-backup.timer` и `anipulse-backup-sync.timer` активны (`active/waiting`), последние запуски завершились с `Result=success` и кодом `0`.
+- [ ] Таймеры `anipulse-backup.timer` и `anipulse-backup-sync.timer` активны. Проверены результаты именно `anipulse-backup.service` и `anipulse-backup-sync.service` за последнее плановое окно. Обе службы завершились с `Result=success` и `ExecMainStatus=0`.
+- [ ] После переезда отдельно проверены SSH-доверие со стороны отправителя, наличие и исполнимость `/usr/local/sbin/anipulse-backup-recv` на немецком узле и привязка получателя к штатной команде. Доступ администратора со своего компьютера сам по себе доставку не подтверждает.
+- [ ] На обоих узлах найдена одна и та же свежая зашифрованная копия. Сверены размер и контрольная сумма. Возраст проверен по времени создания снимка, а не только по дате переноса файла.
 - [ ] Архив прошёл `verifyBackup` (AES-256-GCM auth tag, gzip, валидный JSON/JSONL, 0 запрещённых файлов).
 - [ ] Возраст копии `backupAge.ageHours <= 24` (**RPO PASS**).
 - [ ] Длительность восстановления + старта шлюза + HTTP-сверки `totalRestoreDurationMs <= 300000` (**RTO PASS**).
