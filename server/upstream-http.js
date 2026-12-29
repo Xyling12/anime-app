@@ -34,6 +34,63 @@ const BLOCKED_ANIME_IDS = new Set([
   22319, 27899, 36511, 37799, 30458, 31297, // Tokyo Ghoul
 ]);
 
+// Подтверждённые по SEO-01 удалённые/непубликуемые ID (Rx 18+, Erotica, ограничения РФ).
+// Хранятся только публичные ID без метрик и внешних выгрузок.
+const REMOVED_POLICY_ANIME_IDS = new Set([
+  // Rx (18+ хентай)
+  48755, 49944, 55003, 59407, 61789, 61911, 61935, 61937, 62315, 62316,
+  62328, 62406, 62577, 62578, 62686, 62689, 62921, 63026, 63381, 63657,
+  63765, 64070, 64298, 64404, 64529,
+  // Erotica / 18+
+  40010, 40750, 63509, 64131,
+  // Ограничения апстрима по законодательству РФ
+  34382, 35241, 36649, 37786, 39533,
+]);
+
+const GONE_ANIME_IDS = new Set([...BLOCKED_ANIME_IDS, ...REMOVED_POLICY_ANIME_IDS]);
+const DISALLOWED_GENRE_IDS = new Set([12, 49]); // 12: Hentai, 49: Erotica
+const DISALLOWED_GENRE_NAMES = new Set(['hentai', 'erotica']);
+
+function isBlockedOrGoneAnimeId(id) {
+  const num = Number(id);
+  return Number.isInteger(num) && num > 0 && GONE_ANIME_IDS.has(num);
+}
+
+function hasDisallowedRatingOrGenre(item) {
+  if (!item || typeof item !== 'object') return false;
+  const rating = String(item.rating || '').trim().toLowerCase();
+  if (rating === 'rx' || /^rx\b/.test(rating)) return true;
+  for (const field of ['genres', 'explicit_genres']) {
+    if (!Array.isArray(item[field])) continue;
+    for (const genre of item[field]) {
+      if (!genre || typeof genre !== 'object') continue;
+      const gid = Number(genre.id != null ? genre.id : genre.mal_id);
+      if (Number.isInteger(gid) && DISALLOWED_GENRE_IDS.has(gid)) return true;
+      const name = String(genre.name || '').trim().toLowerCase();
+      if (name && DISALLOWED_GENRE_NAMES.has(name)) return true;
+    }
+  }
+  return false;
+}
+
+function isDisallowedAnimeItem(item) {
+  if (!item || typeof item !== 'object') return false;
+  if (isBlockedOrGoneAnimeId(item.id) || hasDisallowedRatingOrGenre(item)) return true;
+  if (item.anime && typeof item.anime === 'object') {
+    if (isBlockedOrGoneAnimeId(item.anime.id) || hasDisallowedRatingOrGenre(item.anime)) return true;
+  }
+  return false;
+}
+
+function classifyUpstreamHttpStatus(status) {
+  const code = Number(status);
+  if (code >= 200 && code < 300) return 'ok';
+  if (code === 410) return 'gone';
+  if (code === 404) return 'not_found';
+  if (code === 429 || (code >= 500 && code <= 599)) return 'transient';
+  return 'client_error';
+}
+
 const UA = 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36';
 const FETCH_DEADLINE_MS = 30_000;
 const DIRECT_BLOCK_BACKOFF_MS = 45 * 60 * 1000;
@@ -105,9 +162,7 @@ function filterBlockedAnimePayload(path, body) {
   if (!String(path).startsWith('/api/')) return null;
   let data;
   try { data = JSON.parse(body.toString()); } catch { return null; }
-  const isBlocked = (x) => !!x && (
-    BLOCKED_ANIME_IDS.has(Number(x.id)) || BLOCKED_ANIME_IDS.has(Number(x.anime && x.anime.id))
-  );
+  const isBlocked = (x) => isDisallowedAnimeItem(x);
   if (Array.isArray(data)) {
     const filtered = data.filter(x => !isBlocked(x));
     return filtered.length !== data.length ? { body: Buffer.from(JSON.stringify(filtered)), blockedSingle: false } : null;
@@ -419,9 +474,10 @@ function createUpstreamHttp({ kodikProxy = '', fetchDirectImpl = null, fetchProx
   }
 
   async function anilistCover(id) {
+    if (isBlockedOrGoneAnimeId(id)) return null;
     try {
       const body = JSON.stringify({
-        query: 'query($m:Int){Media(idMal:$m,type:ANIME){coverImage{large}}}',
+        query: 'query($m:Int){Media(idMal:$m,type:ANIME){isAdult coverImage{large}}}',
         variables: { m: Number(id) },
       });
       const response = await fetchFollow('https://graphql.anilist.co', {
@@ -431,29 +487,36 @@ function createUpstreamHttp({ kodikProxy = '', fetchDirectImpl = null, fetchProx
         maxBytes: 256 * 1024,
         deadlineAt: Date.now() + ANILIST_COVER_DEADLINE_MS,
       });
-      return JSON.parse(response.body.toString())?.data?.Media?.coverImage?.large || null;
+      const media = JSON.parse(response.body.toString())?.data?.Media;
+      if (!media || media.isAdult === true) return null;
+      return media.coverImage?.large || null;
     } catch (_) { return null; }
   }
 
   async function fetchShikimoriPosters(ids) {
     const found = new Map();
-    const safeIds = ids.filter((id) => /^\d{1,10}$/.test(id));
-    if (!safeIds.length || !(await shikiTurn())) return found;
+    const disallowed = new Set();
+    const safeIds = ids.filter((id) => /^\d{1,10}$/.test(String(id)) && !isBlockedOrGoneAnimeId(id));
+    if (!safeIds.length || !(await shikiTurn())) return { found, disallowed };
     const body = JSON.stringify({
-      query: `{ animes(ids: "${safeIds.join(',')}", limit: ${safeIds.length}) { id poster { mainUrl } } }`,
+      query: `{ animes(ids: "${safeIds.join(',')}", limit: ${safeIds.length}) { id rating poster { mainUrl } } }`,
     });
     const response = await fetchFollow(`${UPSTREAMS.shikimori}/api/graphql`, {
       method: 'POST', body, headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, maxBytes: 512 * 1024,
     });
     const shikiHost = new URL(UPSTREAMS.shikimori).hostname;
     for (const anime of JSON.parse(response.body.toString())?.data?.animes || []) {
+      if (isDisallowedAnimeItem(anime)) {
+        if (anime && anime.id != null) disallowed.add(String(anime.id));
+        continue;
+      }
       let url;
       try { url = new URL(anime?.poster?.mainUrl); } catch (_) { continue; }
       if (url.hostname === shikiHost && isShikimoriPosterPath(url.pathname)) {
         found.set(String(anime.id), '/alapi/shikimori' + url.pathname);
       }
     }
-    return found;
+    return { found, disallowed };
   }
 
   function flushShikimoriPosters() {
@@ -464,14 +527,20 @@ function createUpstreamHttp({ kodikProxy = '', fetchDirectImpl = null, fetchProx
     if (!batch.size) return;
     shikiPosterChain = shikiPosterChain
       .then(() => fetchShikimoriPosters([...batch.keys()]))
-      .catch(() => new Map())
-      .then((found) => {
+      .catch(() => ({ found: new Map(), disallowed: new Set() }))
+      .then(({ found, disallowed }) => {
         shikiPosterPending = Math.max(0, shikiPosterPending - batch.size);
-        for (const [id, waiters] of batch) for (const resolve of waiters) resolve(found.get(id) || null);
+        for (const [id, waiters] of batch) {
+          const outcome = disallowed.has(id)
+            ? { path: null, blocked: true }
+            : { path: found.get(id) || null, blocked: false };
+          for (const resolve of waiters) resolve(outcome);
+        }
       });
   }
 
   function shikimoriPoster(id) {
+    if (isBlockedOrGoneAnimeId(id)) return Promise.resolve({ path: null, blocked: true });
     const existing = shikiPosterWaiters.get(id);
     if (existing) return new Promise((resolve) => existing.push(resolve));
     if (shikiPosterPending >= MAX_SHIKI_POSTER_PENDING) return Promise.reject(new Error('poster queue is full'));
@@ -489,25 +558,32 @@ function createUpstreamHttp({ kodikProxy = '', fetchDirectImpl = null, fetchProx
   let fallbackQueued = 0;
 
   function resolveFallbackPoster(id) {
+    if (isBlockedOrGoneAnimeId(id)) return Promise.resolve(null);
     if (fallbackQueued >= MAX_POSTER_QUEUE) return Promise.reject(new Error('poster queue is full'));
     fallbackQueued++;
     const job = jikanChain.then(async () => {
       const h2 = posterCache.get(id);
       if (h2 && h2.exp > Date.now()) return h2.path;
       let posterPath = null;
+      let blockedByUpstream = false;
       const malHost = new URL(UPSTREAMS.malcdn).hostname;
       const alHost = new URL(UPSTREAMS.anilistcdn).hostname;
       try {
         const r = await fetchFollow(`${UPSTREAMS.jikan}/v4/anime/${id}`, { maxBytes: 512 * 1024 });
-        const img = JSON.parse(r.body.toString())?.data?.images?.jpg?.large_image_url || null;
-        if (img) {
-          const u = new URL(img);
-          if (u.protocol === 'https:' && u.hostname.toLowerCase() === malHost && publicProxyPolicy('malcdn', u.toString())) {
-            posterPath = '/alapi/malcdn' + u.pathname;
+        const jikanData = JSON.parse(r.body.toString())?.data;
+        if (hasDisallowedRatingOrGenre(jikanData)) {
+          blockedByUpstream = true;
+        } else {
+          const img = jikanData?.images?.jpg?.large_image_url || null;
+          if (img) {
+            const u = new URL(img);
+            if (u.protocol === 'https:' && u.hostname.toLowerCase() === malHost && publicProxyPolicy('malcdn', u.toString())) {
+              posterPath = '/alapi/malcdn' + u.pathname;
+            }
           }
         }
       } catch (_) {}
-      if (!posterPath) {
+      if (!posterPath && !blockedByUpstream) {
         try {
           const al = await anilistCover(id);
           if (al) {
@@ -518,9 +594,12 @@ function createUpstreamHttp({ kodikProxy = '', fetchDirectImpl = null, fetchProx
           }
         } catch (_) {}
       }
-      putPosterCache(id, { path: posterPath, exp: Date.now() + (posterPath ? POSTER_TTL_MS : 10 * 60 * 1000) });
+      putPosterCache(id, {
+        path: blockedByUpstream ? null : posterPath,
+        exp: Date.now() + ((posterPath || blockedByUpstream) ? POSTER_TTL_MS : 10 * 60 * 1000),
+      });
       await new Promise(r => setTimeout(r, 400));
-      return posterPath;
+      return blockedByUpstream ? null : posterPath;
     });
     jikanChain = job.catch(() => {});
     job.then(() => fallbackQueued--, () => fallbackQueued--);
@@ -528,17 +607,24 @@ function createUpstreamHttp({ kodikProxy = '', fetchDirectImpl = null, fetchProx
   }
 
   function resolvePoster(id) {
-    const hit = posterCache.get(id);
+    if (isBlockedOrGoneAnimeId(id)) return Promise.resolve(null);
+    const key = String(id);
+    const hit = posterCache.get(key);
     if (hit && hit.exp > Date.now()) return Promise.resolve(hit.path);
-    const pending = posterPending.get(id);
+    const pending = posterPending.get(key);
     if (pending) return pending;
-    const job = shikimoriPoster(id).then((path) => {
-      if (!path) return resolveFallbackPoster(id);
-      putPosterCache(id, { path, exp: Date.now() + POSTER_TTL_MS });
+    const job = shikimoriPoster(key).then((outcome) => {
+      if (outcome && outcome.blocked) {
+        putPosterCache(key, { path: null, exp: Date.now() + POSTER_TTL_MS });
+        return null;
+      }
+      const path = outcome && outcome.path;
+      if (!path) return resolveFallbackPoster(key);
+      putPosterCache(key, { path, exp: Date.now() + POSTER_TTL_MS });
       return path;
     });
-    posterPending.set(id, job);
-    job.then(() => posterPending.delete(id), () => posterPending.delete(id));
+    posterPending.set(key, job);
+    job.then(() => posterPending.delete(key), () => posterPending.delete(key));
     return job;
   }
 
@@ -550,10 +636,13 @@ function createUpstreamHttp({ kodikProxy = '', fetchDirectImpl = null, fetchProx
 }
 
 module.exports = {
-  UPSTREAMS, BLOCKED_ANIME_IDS, UA, DIRECT_BLOCK_BACKOFF_MS, DIRECT_PROBE_TIMEOUT_MS,
+  UPSTREAMS, BLOCKED_ANIME_IDS, REMOVED_POLICY_ANIME_IDS, GONE_ANIME_IDS,
+  DISALLOWED_GENRE_IDS, UA, DIRECT_BLOCK_BACKOFF_MS, DIRECT_PROBE_TIMEOUT_MS,
   ANILIST_COVER_DEADLINE_MS, TTL_MS, TITLE_TTL_MS, ANISKIP_TTL_MS,
   ANISKIP_NEG_TTL_MS, STALE_TTL_MS, TITLE_STALE_TTL_MS, IMG_TTL_MS, POSTER_TTL_MS,
   PROXY_FALLBACK_HOSTS, ALLOWED_PROXY_CONNECT_HOSTS,
+  isBlockedOrGoneAnimeId, hasDisallowedRatingOrGenre, isDisallowedAnimeItem,
+  classifyUpstreamHttpStatus,
   normalizeShikimoriScore, sanitizeShikimoriPayload, filterBlockedAnimePayload,
   jsonTtl, jsonStaleTtl, isDeterministicUpstreamError, createUpstreamHttp,
 };
