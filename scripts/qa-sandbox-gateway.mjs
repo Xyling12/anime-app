@@ -170,6 +170,88 @@ async function fetchReadOnlyCached(urlPath, catalogUpstream, cacheMap) {
   return job;
 }
 
+function offlineCatalogResponse(urlPath) {
+  const isMedia =
+    urlPath.startsWith('/alapi/poster/') ||
+    urlPath.startsWith('/alapi/avatar-img') ||
+    urlPath.includes('/uploads/poster/') ||
+    urlPath.includes('/system/') ||
+    urlPath.startsWith('/alapi/malcdn/') ||
+    urlPath.startsWith('/alapi/anilistcdn/');
+  if (isMedia) {
+    return {
+      status: 200,
+      headers: { 'content-type': 'image/png', 'cache-control': 'public, max-age=300' },
+      body: PLACEHOLDER_PNG,
+    };
+  }
+  const makeAnime = (id, russian, name) => ({
+    id,
+    name,
+    russian,
+    kind: 'tv',
+    score: '9.10',
+    status: 'released',
+    episodes: 28,
+    episodes_aired: 28,
+    aired_on: '2023-09-29',
+    released_on: '2024-03-22',
+    image: {
+      original: `/system/animes/original/${id}.jpg`,
+      preview: `/system/animes/preview/${id}.jpg`,
+      x96: `/system/animes/x96/${id}.jpg`,
+      x48: `/system/animes/x48/${id}.jpg`,
+    },
+    genres: [{ id: 10, name: 'Fantasy', russian: 'Фэнтези' }],
+    description: 'Синтетическая офлайн-фикстура локальной QA-песочницы.',
+  });
+  const mDetail = urlPath.match(/^\/alapi\/shikimori\/api\/animes\/(\d+)/);
+  if (mDetail) {
+    const id = Number(mDetail[1]);
+    const titleMap = {
+      52991: ['Провожающая в последний путь Фрирен', 'Sousou no Frieren'],
+      5114: ['Стальной алхимик: Братство', 'Fullmetal Alchemist: Brotherhood'],
+      32281: ['Твоё имя', 'Kimi no Na wa.'],
+      56524: ['Пожиратель звёзд 4', 'Tunshi Xingkong 4'],
+    };
+    const pair = titleMap[id] || [`Синтетический тайтл #${id}`, `Synth Title ${id}`];
+    return {
+      status: 200,
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+      body: Buffer.from(JSON.stringify(makeAnime(id, pair[0], pair[1]))),
+    };
+  }
+  if (urlPath.startsWith('/alapi/shikimori/api/animes')) {
+    return {
+      status: 200,
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+      body: Buffer.from(JSON.stringify([
+        makeAnime(52991, 'Провожающая в последний путь Фрирен', 'Sousou no Frieren'),
+        makeAnime(32281, 'Твоё имя', 'Kimi no Na wa.'),
+      ])),
+    };
+  }
+  if (urlPath.startsWith('/alapi/aniskip')) {
+    return {
+      status: 200,
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+      body: Buffer.from(JSON.stringify({ found: false, results: [] })),
+    };
+  }
+  if (urlPath.startsWith('/alapi/anilibria-find')) {
+    return {
+      status: 200,
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+      body: Buffer.from(JSON.stringify({ ok: true, releases: [] })),
+    };
+  }
+  return {
+    status: 200,
+    headers: { 'content-type': 'application/json; charset=utf-8' },
+    body: Buffer.from('[]'),
+  };
+}
+
 function isReadOnlyCatalogRoute(urlPath, method) {
   if (method !== 'GET' && method !== 'HEAD') return false;
   return READONLY_UPSTREAM_PREFIXES.some((prefix) => urlPath.startsWith(prefix));
@@ -574,18 +656,30 @@ async function main() {
   const gatewayPort = await getFreePort();
   const gatewayBase = `http://127.0.0.1:${gatewayPort}`;
 
-  const gatewayProc = spawn(process.execPath, [path.join(REPO_ROOT, 'server', 'gateway.js')], {
+  const gatewayEnv = {
+    ...process.env,
+    ANIPULSE_DATA_DIR: dataDir,
+    ANIPULSE_PORT: String(gatewayPort),
+    ANIPULSE_DEV_CORS: '1',
+    ANIPULSE_SYNC_WRITE_DELAY_MS: '0',
+    ANIPULSE_SKIP_MX_CHECK: '1',
+    ANIPULSE_PUBLIC_URL: cfg.publicUrl,
+    KODIK_TOKEN: cfg.offline ? '' : 'test',
+  };
+  if (cfg.offline) {
+    gatewayEnv.ANIPULSE_EDGE_SECRET = '';
+    gatewayEnv.ANIPULSE_TG_BRIDGE_SECRET = '';
+    gatewayEnv.ANIPULSE_EDGE_RELAY_ORIGIN = 'http://127.0.0.1:0';
+    gatewayEnv.ANIPULSE_TG_BOT_USERNAME = '';
+    gatewayEnv.YOOMONEY_SECRET = '';
+    gatewayEnv.KODIK_PROXY = '';
+  }
+
+  const gatewayArgs = cfg.offline ? ['--require', path.join(__dirname, 'q1-local.cjs')] : [];
+  gatewayArgs.push(path.join(REPO_ROOT, 'server', 'gateway.js'));
+  const gatewayProc = spawn(process.execPath, gatewayArgs, {
     cwd: REPO_ROOT,
-    env: {
-      ...process.env,
-      ANIPULSE_DATA_DIR: dataDir,
-      ANIPULSE_PORT: String(gatewayPort),
-      ANIPULSE_DEV_CORS: '1',
-      ANIPULSE_SYNC_WRITE_DELAY_MS: '0',
-      ANIPULSE_SKIP_MX_CHECK: '1',
-      ANIPULSE_PUBLIC_URL: cfg.publicUrl,
-      KODIK_TOKEN: 'test',
-    },
+    env: gatewayEnv,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
@@ -665,6 +759,17 @@ async function main() {
       const m3u8 = '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-ENDLIST\n';
       res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl', 'access-control-allow-origin': '*' });
       res.end(m3u8);
+      return;
+    }
+
+    if (cfg.offline && (req.method === 'GET' || req.method === 'HEAD') && (isReadOnlyCatalogRoute(urlPath, req.method || 'GET') || urlPath.startsWith('/alapi/avatar-img'))) {
+      const entry = offlineCatalogResponse(urlPath);
+      res.writeHead(entry.status, {
+        ...entry.headers,
+        'content-length': String(entry.body.length),
+        'x-qa-cache': 'OFFLINE-SYNTH',
+      });
+      res.end(req.method === 'HEAD' ? undefined : entry.body);
       return;
     }
 

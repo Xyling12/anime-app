@@ -9,6 +9,8 @@ description: >-
 
 # AniPulse Windows Build, Emulator & Android TV QA Runbook
 
+Сначала сверь [текущие ограничения](../../../docs/STABILIZATION.md). При паузе APK не запускай Android, Gradle, ADB, установку и общий прогон. Разрешённые проверки Web выполняй изолированно. Для [Q3–Q4](../../../docs/QUALITY_PLAN.md) запиши платформу, сборку, исходное состояние, действия, ожидаемый результат и число повторов. Эмулятор, WebKit и реальное устройство отмечай отдельно. Название NL в параметрах зеркала относится к узлу DE.
+
 ## 1. Windows Memory, PowerShell & SSH Lifecycle Rules
 
 1. **Sequential Builds Only**: Never run Kotlin/R8 Gradle tasks (`gradlew.bat`) in parallel with `next build` or while memory-starved — Windows commit limit exhaustion causes Win32 error `1455` (`ERROR_COMMITMENT_LIMIT`).
@@ -31,17 +33,17 @@ description: >-
    - **Web (`anipulse-web`)**: `pnpm run check && pnpm run build` -> run `pnpm run test:e2e` (5 viewports × 3 themes in local sandbox) or inspect Desktop (`1280x860`) AND Mobile (`390x844`) visually BEFORE `git push`.
    - **Gateway (`anime-app/server`)**: `node --test "server/tests/*.test.js"` + `preflight.ps1` + `security-check.ps1 -Strict` BEFORE `scp` to Moscow VPS.
    - **Android / TV (`anime-app`)**: Gradle unit tests (`direct` + `rustore`) + BlueStacks (`1920x1080` & `720x1520` via `android_qa_runner.py`) BEFORE commit / release.
-   - **TG/VK Bot (`AnimuPuls_TG`)**: `scripts\preflight.ps1 -StrictUx -StrictVk` (LF, `defusedxml`, `compileall`, offline `pytest`, `local_bot_check.py`, `local_vk_check.py`) BEFORE NL VPS rollout.
+   - **TG/VK Bot (`AnimuPuls_TG`)**: `scripts\preflight.ps1 -StrictUx -StrictVk` (LF, `defusedxml`, `compileall`, offline `pytest`, `local_bot_check.py`, `local_vk_check.py`) BEFORE DE VPS rollout.
 
 1. Start dev server as daemon in `e:\project\project\anipulse-web`: `pnpm run dev` (`http://localhost:3000`).
    - Browser calls route via same-origin `/alapi/:path*` (`browserGateway()`), and `public/sw.js` bypasses `localhost`.
-2. Delegate UI inspection to the `browser` subagent (`Model: "flash"`) across:
+2. Проверь интерфейс в перечисленных режимах. Для независимой сверки по поручению владельца приложи проверяемый сценарий.
    - Desktop Dark & Light (`1280x860` — verify `.cinema-sidebar` fits without clipping bottom `"Профиль / Войти"`, `.watch-player.has-comments` toolbar fits without clipping `"Настройки"` / `"?"`, `HomeHero` carousel arrows/dots/auto-advance work).
    - Mobile (`390x844` — verify `.cinema-mobile-nav` blur/opacity, touch swipe on `HomeHero`, and zero horizontal overflow).
    - Zero console errors, zero hydration mismatches, zero hardcoded `anipulsetv.ru/alapi` client requests.
 3. **Production & VPN Mirror Check**:
    - Direct RU (`https://anipulsetv.ru`): run `pnpm run check:site` -> must pass with `0 errors`; video streams point directly to RU CDNs (`cache-rfn*.libria.fun` / `*.solodcdn.com`).
-   - NL Mirror (`https://anipulsetv.duckdns.org:8443`): verify `/alapi/app-version` returns `200`, AniLiberty streams rewrite to `cache.libria.fun` (Cloudflare US), and Kodik streams rewrite to signed `https://anipulsetv.duckdns.org:8443/hls/<exp>/<sig>/...` (`200` on valid signature, `403` on tampered signature).
+   - DE Mirror (`https://anipulsetv.duckdns.org:8443`): verify `/alapi/app-version` returns `200`, AniLiberty streams rewrite to `cache.libria.fun` (Cloudflare US), and Kodik streams rewrite to signed `https://anipulsetv.duckdns.org:8443/hls/<exp>/<sig>/...` (`200` on valid signature, `403` on tampered signature).
 
 ## 3. BlueStacks Emulator QA (Tablet & Smartphone)
 

@@ -2,12 +2,14 @@
 name: anipulse-release-deploy
 description: >-
   Use this skill when bumping AniPulse versions, building signed Direct or
-  RuStore release APKs, deploying server modules, Caddyfile, NL edge mirror/HLS
+  RuStore release APKs, deploying server modules, Caddyfile, DE edge mirror/HLS
   relay, anipulse-web, or AnimuPuls_TG to production, checking deploy drift, or
   drafting No-Slop release updates for 4PDA, Telegram, RuStore, and Yandex TV.
 ---
 
 # AniPulse Release, Deployment & Communications Runbook
+
+Перед работой открой [актуальные ограничения](../../../docs/STABILIZATION.md) и [критерии Q8](../../../docs/QUALITY_PLAN.md). При паузе APK не меняй версии, не запускай Gradle, сборку, установку и публикацию приложения. Подготовка плана не разрешает выкладку. Для каждого канала фиксируй доступную версию, заявку, дату проверки и подтверждение после выпуска. Для узла DE сохрани исторические имена переменных и скриптов с NL.
 
 ## 0. Pre-Release Bug & Crash Triage (ALWAYS Run Before Version Bump!)
 
@@ -78,18 +80,18 @@ Never edit files directly on production servers — commit to Git first, roll ou
    - Modules in `/opt/anipulse/`: `gateway.js`, `proxy-security.js`, `analytics-store.js`, `anilibria-match.js`, `backup.js`, `bug-report-store.js`, `donate.js`, `watch-party.js`, `wave3.js`, `hls-sign.js`, `kodik-check.js`, `kodik-decode.js`, `kodik-dubs.js`, `kodik-redirect.js`, `upstream-throttle.js`, and `app-version.json` (plus `AniPulse-vX.Y.Z.apk` for `/alapi/apk`).
    - Stage `.js` files with `.js` suffix (`node --check` fails with `ERR_UNKNOWN_FILE_EXTENSION` on `.js.new`), backup `gateway.js`, `install -o anipulse -g anipulse -m 0644`, restart `anipulse-gateway`, and confirm `anipulse-gateway`, `anipulse-backup.timer` (`03:40 UTC`, `/opt/anipulse/backups`), and `caddy` are `active`.
    - When deploying Moscow `Caddyfile`, substitute `<SERVER_IP_DASHED>.sslip.io` with the live host's sslip domain before `caddy validate` and verify co-hosted sites remain up.
-2. **NL Edge Mirror & Signed HLS/Telegram Relay (`anipulsetv.duckdns.org:8443`)**:
-   - **CRITICAL SAFETY RULE**: Port `:443` on NL VPS belongs to `xray`. **NEVER stop/modify `xray` or change Caddy from `https_port 8443` to `443`.**
+2. **DE Edge Mirror & Signed HLS/Telegram Relay (`anipulsetv.duckdns.org:8443`)**:
+   - **CRITICAL SAFETY RULE**: Port `:443` on DE VPS belongs to `xray`. **NEVER stop/modify `xray` or change Caddy from `https_port 8443` to `443`.**
    - `anipulse-hls-relay.service` (`127.0.0.1:8095`, `MemoryMax=128M`) runs `/opt/anipulse-relay/{hls-relay.js,hls-sign.js,proxy-security.js}` for HMAC-signed `/hls/*` Kodik streaming and `X-Anipulse-Edge-Secret`-authenticated `/internal/tg-notify` owner alerts.
    - Caddy imports `/etc/caddy/anipulse-edge-secret.caddy` (`0600`) and runs without `--environ` so secrets never leak to `journalctl`.
 3. **Web (`anipulse-web`)**:
    - GitHub Actions auto-triggers are disabled on the private `anipulse-web` repo. Deploy locally from Windows via `powershell -ExecutionPolicy Bypass -File e:\project\project\anipulse-web\scripts\deploy_moscow.ps1` (or `pnpm run deploy:moscow`; preview with `-DryRun`): it runs `pnpm run check`, `node --test scripts/cache-prune.test.mjs`, and `pnpm audit --prod --audit-level high`, builds the Docker image gently on Moscow VPS under `/run/app-deploy.lock`, waits for `running healthy`, checks `HTTP 200` on `anipulsetv.ru` and `abonentcontrol.ru`, runs `pnpm run check:site`, and calls `scripts/ping-indexnow.mjs`.
    - Manual live check: `pnpm run check:site` in `e:\project\project\anipulse-web`.
-4. **Community & Shorts Bot (`AnimuPuls_TG` on NL VPS)**:
+4. **Community & Shorts Bot (`AnimuPuls_TG` on DE VPS)**:
    - `/opt/anipulse/AnimuPuls_TG` (`anipulse:anipulse`, venv `/opt/anipulse/AnimuPuls_TG/venv`, secrets `/etc/anipulse/secrets/` `0600`).
-   - Roll out via `powershell -ExecutionPolicy Bypass -File e:\project\project\AnimuPuls_TG\scripts\deploy_nl_vps.ps1` (runs local `preflight.ps1 -StrictUx -StrictVk`, excludes `data/` and `logs/` on `tar` extraction to prevent SQLite `readonly` ownership bugs, verifies server `compileall` + `--strict-ux` + `--strict-vk`, restarts `anipulse-bot.service` and `anipulse-vk-bot.service`, asserts `anipulse-bot`, `anipulse-vk-bot`, `xray`, `caddy`, `anipulse-hls-relay` are all `active`, checks journal for zero tracebacks, and verifies NL mirror `HTTP 200`).
+   - Roll out via `powershell -ExecutionPolicy Bypass -File e:\project\project\AnimuPuls_TG\scripts\deploy_nl_vps.ps1` (runs local `preflight.ps1 -StrictUx -StrictVk`, excludes `data/` and `logs/` on `tar` extraction to prevent SQLite `readonly` ownership bugs, verifies server `compileall` + `--strict-ux` + `--strict-vk`, restarts `anipulse-bot.service` and `anipulse-vk-bot.service`, asserts `anipulse-bot`, `anipulse-vk-bot`, `xray`, `caddy`, `anipulse-hls-relay` are all `active`, checks journal for zero tracebacks, and verifies DE mirror `HTTP 200`).
 5. **Mandatory Drift Verification**:
-   - Run `check-deploy-drift.sh` against both Moscow (`HOST=anipulsetv.ru`) and NL (`NL_HOST=<NL_HOST>`) — must report `Проверено: 29, расхождений: 0` (excluding co-hosted site blocks if checked separately).
+   - Перед выкладкой и после неё выполни `check-deploy-drift.sh` для основного узла и DE (`NL_HOST`). Сверь состав проверенных файлов с текущим списком поставки. Требуются ноль расхождений и отсутствие пропущенных обязательных проверок.
 
 ## 4. Release Distribution & Communications (Strict No-Slop)
 
@@ -101,7 +103,7 @@ Active release channels — always show draft/preview first and **NEVER publish/
    - Move the previous release APK into `Спойлер (Прошлые версии)`.
    - **Attachment hygiene**: ALWAYS delete unreferenced old screenshots from the attachment list before saving, otherwise 4PDA renders a stray «Прикреплённые изображения» block at the bottom of post `#1`.
 2. **Telegram Community (`@anipulsetv`, topic `⚡ Обновление`, `thread_id = 470`)**:
-   - **Primary (fast & reliable — Bot API)**: Use `AnimuPuls_TG/scripts/publish_release.py` on the NL VPS (`/opt/anipulse/AnimuPuls_TG/scripts/publish_release.py`, supports APK up to `50 MB`, HTML caption `<= 1024` chars). Run `--dry-run` first, then `--publish`: the script automatically calls `reopen_forum_topic`, uploads the signed APK with caption via `send_document`, and always calls `close_forum_topic` in `finally:` so topic `#470` stays closed afterwards.
+   - **Primary (fast & reliable — Bot API)**: Use `AnimuPuls_TG/scripts/publish_release.py` on the DE VPS (`/opt/anipulse/AnimuPuls_TG/scripts/publish_release.py`, supports APK up to `50 MB`, HTML caption `<= 1024` chars). Run `--dry-run` first, then `--publish`: the script automatically calls `reopen_forum_topic`, uploads the signed APK with caption via `send_document`, and always calls `close_forum_topic` in `finally:` so topic `#470` stays closed afterwards.
    - **Fallback (Telegram Web only if a mixed photo album is needed)**: Click `REOPEN TOPIC` before sending, clear `.input-message-input` with `Control+a` + `Backspace`, send caption `<= 1020` chars and APK separately, then click `Close Topic` (`⋮` menu). Remember `browser_sandbox/uploads/` is wiped on cross-domain navigation and turn exit.
 3. **RuStore (`scripts/rustore_publish.py`)**:
    - Check version statuses first (`--list`): RuStore blocks creating a new draft while a previous `versionId` is still in `MODERATION`. Once clear, upload `AniPulse-X.Y.Z-rustore-release.apk` (`ENABLE_OTA = false`) with `--whats-new-file` (and optionally `--short-description-file` / `--full-description-file` from `docs/RUSTORE_ASO.md`).

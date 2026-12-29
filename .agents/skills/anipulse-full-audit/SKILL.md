@@ -1,15 +1,17 @@
 ---
 name: anipulse-full-audit
 description: >-
-  Use this skill when performing a deep multi-block audit, bug hunt, architecture
+  Use for Q1 product inventory, multi-block quality audits, architecture
   review, monolith refactoring, API contract verification, asset/hygiene cleanup,
   or pre-audit pipeline setup across the entire AniPulse ecosystem (anipulse-web,
-  anime-app, AnimuPuls_TG, Moscow/NL VPS, DNS/SMTP, Docker, and CI/CD).
+  anime-app, AnimuPuls_TG, Moscow/DE VPS, DNS/SMTP, Docker, and CI/CD).
 ---
 
 # AniPulse 12-Block Deep Audit & Safe Refactoring Runbook
 
-Canonical master plan: [`../../../docs/FULL_AUDIT_PLAN.md`](../../../docs/FULL_AUDIT_PLAN.md).
+[12 блоков аудита](../../../docs/FULL_AUDIT_PLAN.md) задают области проверки. Порядок и условия приёмки смотри в [программе Q1–Q8](../../../docs/QUALITY_PLAN.md). Сначала проверь ограничения текущей очереди. При паузе APK не запускай полные проверки, сборки и Gradle, не изменяй приложение и версии.
+
+В Q1 сверяй [карту](../../../docs/PRODUCT_INVENTORY.md) с индексами трёх репозиториев через `node scripts/quality-inventory.mjs` из anime-app. Отдельно сверь изменения рабочего дерева, пути получателей и поведение при отказе. Проверь вручную вход и удаление с учётом копий. Запиши границы покрытия. Для дальнейших этапов связывай выводы с ID потока и проверяемым условием.
 
 Для продолжения работ после аудита используй [очередь стабилизации](../../../docs/STABILIZATION.md) и навык `anipulse-stabilization`. Для SEO проверяй доступность исторических лидеров отдельно от текущей карты. Для потерь трафика разделяй даты наблюдения, первого отказа и последнего обхода. Для аналитики указывай период, знаменатель и единицу учёта.
 
@@ -31,8 +33,8 @@ Canonical master plan: [`../../../docs/FULL_AUDIT_PLAN.md`](../../../docs/FULL_A
      Verify immediately with `scripts/audit-baseline.ps1` + `scripts/security-check.ps1 -Strict` + `node --test "server/tests/*.test.js"`.
    - **Android & Web Monoliths (`> 600` lines)**: Extract one cohesive concern per commit (e.g., player controls overlay, download quality picker, profile security dialog, CSS module) and preserve exact behavior before optimizing.
    - **Never break legacy clients**: Keep `/alapi/*` response keys backward-compatible with active published APKs (`1.2.1`, `1.2.6`, `1.2.7`) and preserve `/plus` route + legacy JSON aliases.
-5. **NL VPS `xray` Safety**:
-   - Never stop, restart, or alter `xray` (`:443`) or change NL Caddy off `https_port 8443`.
+5. **DE VPS `xray` Safety (legacy alias NL)**
+   - Never stop, restart, or alter `xray` (`:443`) or change DE Caddy off `https_port 8443`.
 
 ## 2. 12-Block Routing & Companion Skills
 

@@ -47,6 +47,10 @@ keytool -list -v -keystore <keystore> -alias <alias> | grep SHA256
 При смене ключа подписи значение обязано обновиться, иначе приложение перестанет
 запускаться у всех.
 
+## Программа стабилизации Q1–Q8
+
+Текущие ограничения, очередь задач и статус паузы APK ведутся в [`docs/STABILIZATION.md`](docs/STABILIZATION.md), порядок этапов — в [`docs/QUALITY_PLAN.md`](docs/QUALITY_PLAN.md), карта продукта и потоков данных — в [`docs/PRODUCT_INVENTORY.md`](docs/PRODUCT_INVENTORY.md). Пока действует пауза APK, Android изучается только в режиме чтения исходников: нельзя менять код приложения и версии, запускать Gradle, сборку, установку, публикацию или общий `verify`.
+
 ## Проверки перед релизом и инфраструктура
 
 Перед началом цикла исправлений или повышением `versionCode` обязательно проверить прод-сводку крашей и жалоб пользователей:
@@ -56,8 +60,8 @@ ssh root@anipulsetv.ru "node /opt/anipulse/bug-report-store.js --days 30"
 ```
 
 Боевая инфраструктура состоит из двух серверов (подробнее — [`docs/ECOSYSTEM_AND_ROADMAP.md`](docs/ECOSYSTEM_AND_ROADMAP.md) и [`server/deploy/DEPLOY.md`](server/deploy/DEPLOY.md)):
-1. **Основной VPS (`anipulsetv.ru`)**: контейнер сайта (`:8091`), шлюз `anipulse-gateway` (`:8090`, `MemoryMax=512M`), ежедневные бэкапы `anipulse-backup.timer` и Caddy (`:80`/`:443`).
-2. **NL Edge-зеркало и бот-VPS (`anipulsetv.duckdns.org:8443`)**: Caddy (`:80`/`:8443`), потоковый HLS/Telegram-ретранслятор `anipulse-hls-relay` (`:8095`) и `AnimuPuls_TG`. **Порт `:443` на NL VPS занят `xray` — никогда не останавливать `xray` и не переводить Caddy с `:8443` на `:443`.** Сверять прод с git через `server/deploy/check-deploy-drift.sh`.
+1. **Основной VPS в РФ (`anipulsetv.ru`)**: контейнер сайта (`:8091`), шлюз `anipulse-gateway` (`:8090`, `MemoryMax=512M`), ежедневные бэкапы `anipulse-backup.timer`, отправка копий `anipulse-backup-sync.timer` и Caddy (`:80`/`:443`).
+2. **Дополнительный VPS в Германии (DE, исторический алиас `NL`, `anipulsetv.duckdns.org:8443`)**: Caddy (`:80`/`:8443`), потоковый HLS/Telegram-ретранслятор `anipulse-hls-relay` (`:8095`), приёмник зашифрованных копий `anipulse-backup-recv.sh` и `AnimuPuls_TG`. **Порт `:443` на DE VPS занят `xray` — никогда не останавливать `xray` и не переводить Caddy с `:8443` на `:443`.** Сверять прод с git через `server/deploy/check-deploy-drift.sh`.
 
 У приложения два продуктовых варианта (`flavor`): `direct` (прямая установка с сайта с OTA-обновлением) и `rustore` (сборка для RuStore и Яндекс ТВ без OTA).
 
@@ -90,7 +94,7 @@ git config core.hooksPath .githooks
 
 ## Публикации после обновлений (4PDA, Telegram, RuStore, Яндекс ТВ)
 
-Перед сборкой релизных APK и подготовкой постов обязательно проверить, что `versionCode` и `versionName` подняты относительно прошлого релиза во всех 4 манифестах (`app/build.gradle.kts`, `server/app-version.json`, `server/deploy/app-version.json`, `anipulse-web/src/lib/app-meta.ts`). *(DTF исключён из-за бана площадки.)*
+Перед сборкой релизных APK и подготовкой постов обязательно проверить, что `versionCode` и `versionName` подняты относительно прошлого релиза во всех 5 манифестах (`app/build.gradle.kts`, `server/app-version.json`, `server/deploy/app-version.json`, `server/package.json`, `anipulse-web/src/lib/app-meta.ts`). *(DTF исключён из-за бана площадки.)*
 
 После каждого значимого релиза:
 

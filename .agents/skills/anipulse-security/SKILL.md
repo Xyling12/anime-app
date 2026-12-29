@@ -1,7 +1,7 @@
 ---
 name: anipulse-security
 description: >-
-  Use this skill whenever auditing, hardening, reviewing, or modifying security-sensitive
+  Use for data lifecycle inventory (Q1), defensive controls (Q2), and reviewing security-sensitive
   code, authentication/OAuth/session flows, cookies/CSRF/CSP headers, SSRF/proxy/HLS
   relays, YooMoney webhooks, systemd units, Caddyfiles, backups, CI workflows, dependencies,
   or protected Android encryption/integrity files across Web (anipulse-web), Android /
@@ -10,18 +10,22 @@ description: >-
 
 # AniPulse Ecosystem Security & Hardening Runbook
 
-Unified defensive security rules, architectural invariants, and verification gates across all 3 repositories (`e:\project\project\anipulse-web`, `e:\project\project\anime-app`, `e:\project\project\AnimuPuls_TG`) and both production VPS nodes (Moscow `anipulsetv.ru` and Netherlands `anipulsetv.duckdns.org:8443`).
+Unified defensive security rules, architectural invariants, and verification gates across all 3 repositories (`e:\project\project\anipulse-web`, `e:\project\project\anime-app`, `e:\project\project\AnimuPuls_TG`) and both production VPS nodes (Moscow `anipulsetv.ru` and Germany `anipulsetv.duckdns.org:8443`).
+
+Перед выбором команд проверь [ограничения](../../../docs/STABILIZATION.md). При паузе APK оставь Android в режиме чтения исходников и исключи общий прогон с Gradle. Для [Q1–Q2](../../../docs/QUALITY_PLAN.md) дополни [карту](../../../docs/PRODUCT_INVENTORY.md) по цепочке «цель → получатель → хранение → очистка → резерв». Различай срок, ротацию, окно отчёта и фактическую дату удаления.
+
+Сверяй штатные сценарии на синтетических данных. Укажи ожидаемое поведение после выхода, смены пользователя, удаления и восстановления, источник доказательства и остаток проверки. Политику внешней службы и состояние работающего узла по локальному коду не подтверждай.
 
 ## 1. Operational Security (OpSec) & Secret Hygiene
 
 1. **Zero Secret / IP Exposure**:
    - Never read, print, paste into chat, log, or commit any password, keystore credential, private key, OAuth secret, bot token, VK/YouTube/TikTok token, Gemini API key, YooMoney secret, `X-Anipulse-Edge-Secret`, `.dpapi` file, `.env` value, or raw infrastructure IPv4/IPv6 address.
-   - Local Windows secrets live outside git in `C:\Users\user\.secrets\` (`keystore.properties`, `*.dpapi`); Linux secrets live in `/opt/anipulse/` (Moscow, `0600`) and `/etc/anipulse/` + `/etc/caddy/anipulse-edge-secret.caddy` (NL, `0600`).
+   - Local Windows secrets live outside git in `C:\Users\user\.secrets\` (`keystore.properties`, `*.dpapi`); Linux secrets live in `/opt/anipulse/` (Moscow, `0600`) and `/etc/anipulse/` + `/etc/caddy/anipulse-edge-secret.caddy` (DE, legacy alias NL, `0600`).
 2. **Audit Report Confidentiality**:
    - Never commit detailed unpatched vulnerability reports or exploit scenarios into tracked git files.
    - Store local working audit blueprints in `SECURITY_AUDIT_YYYY-MM-DD.md` (gitignored in all 3 repos and blocked by `.githooks/pre-commit`) or in Antigravity conversation artifacts.
 3. **Android Security-Protected Files (STOP & ASK OWNER FIRST)**:
-   - Never modify any of these 9 files in `e:\project\project\anime-app` without explicit owner approval:
+   - Never modify the protected files listed in [AGENTS.md](../../../AGENTS.md) without explicit owner approval.
      - `app/src/main/java/com/anipulse/app/data/SettingsStore.kt`
      - `app/src/main/java/com/anipulse/app/data/db/AppDatabase.kt`
      - `app/src/main/java/com/anipulse/app/data/db/DatabaseKey.kt`
@@ -49,9 +53,9 @@ Unified defensive security rules, architectural invariants, and verification gat
 
 ### B. Edge Trust, SSRF, HLS Relay & Media Pipelines (`proxy-security.js`, `hls-sign.js`, `hls-relay.js`, `AnimuPuls_TG`)
 1. **Shared Edge Secret Isolation (`X-Anipulse-Edge-Secret`)**:
-   - On NL Caddy (`nl-edge.Caddyfile`), attach `anipulse-edge-secret.caddy` **only** on `/alapi/*` (never on catch-all routes).
+   - On DE Caddy (`nl-edge.Caddyfile`, legacy filename preserved), attach `anipulse-edge-secret.caddy` **only** on `/alapi/*` (never on catch-all routes).
    - On Moscow Caddy (`Caddyfile`), strip `-X-Anipulse-Edge-Secret` and `-X-Anipulse-Client-IP` before proxying to any non-gateway upstream (`127.0.0.1:8091` Next.js web, `127.0.0.1:8080`, etc.).
-   - Restrict `/internal/tg-notify` on NL VPS to Moscow VPS origin IP + timing-safe secret check + rate limit.
+   - Restrict `/internal/tg-notify` on DE VPS (legacy alias NL) to Moscow VPS origin IP + timing-safe secret check + rate limit.
 2. **SSRF & Upstream Fetchers**:
    - All Node.js outbound fetches must validate `assertSafeHttpsUrl` + `createSafeLookup` (including pre-validating target DNS before `CONNECT` via `KODIK_PROXY`) and enforce strict `maxBytes`, redirect hop caps, and host allowlists.
    - All Python (`AnimuPuls_TG`) outbound media/feed fetches (including Telegram media, RSS feeds, and VK Pillow card/DM poster downloads in `shorts/vk_cards.py` / `vk_bot/`) must route through `bot/net_security.py` (never weaken private/reserved IP checks), parse XML with `defusedxml.ElementTree` (never `xml.etree.ElementTree`), pass `io.BytesIO(...)` (never raw `str`) into `feedparser.parse()`, and pass `-tls_verify 1` + `-protocol_whitelist https,tls,tcp,crypto` to `ffmpeg` on remote HLS URLs.
@@ -59,12 +63,12 @@ Unified defensive security rules, architectural invariants, and verification gat
    - Every JSON-LD `<script type="application/ld+json">` in `anipulse-web` must serialize through `safeJsonLd()`.
    - Every binary/image/HLS proxy endpoint (`/alapi/shikimori/*`, `/alapi/avatar-img`, `/og/poster/[id]`, `/hls/*`) must validate raster/media MIME allowlists (never pass through `text/html` or `image/svg+xml`) and emit `X-Content-Type-Options: nosniff` + `Content-Security-Policy: default-src 'none'; sandbox`.
 
-### C. Systemd Sandboxing, File Permissions & NL `xray` Safety
-1. **NL VPS Port `:443` Invariant**: `xray` owns `:443` on NL VPS. **NEVER** stop, restart, or modify `xray`, and never move NL Caddy off `https_port 8443`.
+### C. Systemd Sandboxing, File Permissions & DE `xray` Safety
+1. **DE VPS (legacy alias NL)**. `xray` owns `:443` on DE VPS. **NEVER** stop, restart, or modify `xray`, and never move DE Caddy off `https_port 8443`.
 2. **Code Immutability vs Writable Data**:
    - Production `.js` modules, `node_modules`, `app-version.json`, and `*.apk` must not be writable by runtime service processes: keep them covered by `ReadOnlyPaths=` (and/or `root:root` `0644` ownership).
    - Data JSON files (`users.json`, `sync.json`, `donations.json`, `notifications.json`, etc.) and secret files must maintain `0600` permissions (`UMask=0077` + explicit `{ mode: 0o600 }`).
-   - On NL VPS, every `AnimuPuls_TG` unit that rotates OAuth tokens (`anipulse-shorts`, `anipulse-moment`, `anipulse-comments`, `anipulse-vk-post`) under `ProtectSystem=strict` must include `/etc/anipulse/secrets` in `ReadWritePaths=` and use atomic `0600` temp-file rename (`os.replace`) with file locking. Read-only bot daemons (`anipulse-vk-bot.service` reading `vk-community-token.json` `0600`) must keep `ProtectSystem=strict`, `UMask=0077`, `CapabilityBoundingSet=`, `MemoryMax=256M`, and never log tokens or upload URLs.
+   - On DE VPS (legacy alias NL), every `AnimuPuls_TG` unit that rotates OAuth tokens (`anipulse-shorts`, `anipulse-moment`, `anipulse-comments`, `anipulse-vk-post`) under `ProtectSystem=strict` must include `/etc/anipulse/secrets` in `ReadWritePaths=` and use atomic `0600` temp-file rename (`os.replace`) with file locking. Read-only bot daemons (`anipulse-vk-bot.service` reading `vk-community-token.json` `0600`) must keep `ProtectSystem=strict`, `UMask=0077`, `CapabilityBoundingSet=`, `MemoryMax=256M`, and never log tokens or upload URLs.
 3. **Encrypted Off-Site Backups**:
    - `backup.js` must exclude all secret files (`EXCLUDED_FILES`), encrypt snapshots with AES-256-GCM (`ANIPULSE_BACKUP_KEY_FILE`), and replicate encrypted `.json.gz.enc` archives off the primary Moscow disk.
 
