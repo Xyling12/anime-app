@@ -245,10 +245,10 @@ internal fun AuthDialog(
                 Surface(
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .widthIn(max = 820.dp)
-                        .heightIn(max = 520.dp)
+                        .widthIn(max = 860.dp)
+                        .heightIn(max = 540.dp)
                         .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 12.dp),
+                        .padding(horizontal = 24.dp, vertical = 10.dp),
                     shape = RoundedCornerShape(22.dp),
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -313,7 +313,7 @@ internal fun AuthDialog(
                                     fontWeight = FontWeight.Bold,
                                 )
                                 Text(
-                                    text = "Создать аккаунт или войти через Яндекс, VK или почту — отсканируйте QR телефоном (anipulsetv.ru/tv)",
+                                    text = "Вход и регистрация через Яндекс, VK или почту — отсканируйте QR телефоном (anipulsetv.ru/tv). Добавить логин и пароль к аккаунту Яндекса/VK можно на телефоне в Профиле → «Добавить почту и пароль».",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center,
@@ -377,7 +377,7 @@ internal fun AuthDialog(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text(
-                                    text = if (isRegister) "Регистрация по почте" else "Вход по почте и паролю",
+                                    text = if (isRegister) "Регистрация по почте (листайте ↓ до кнопки)" else "Вход по почте и паролю",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                 )
@@ -505,8 +505,10 @@ internal fun AuthDialog(
                                         Text("Подождите…", Modifier.padding(start = 10.dp), style = MaterialTheme.typography.bodySmall)
                                     }
                                 }
+                                // На Android TV оставляем кнопку фокусируемой, чтобы D-pad не упирался в недоступный элемент;
+                                // при невыбранных чекбоксах submitPrimary() покажет понятную ошибку.
                                 Button(
-                                    enabled = !busy && (!isRegister || (acceptedTerms && privacyConsent)),
+                                    enabled = !busy,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 46.dp)

@@ -60,6 +60,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+internal fun resolveWatchOrderInitialScrollIndex(itemIds: List<Long>, currentId: Long): Int? {
+    val currentIdx = itemIds.indexOfFirst { it == currentId }
+    if (currentIdx < 0) return null
+    return (currentIdx - 1).coerceIn(0, (itemIds.size - 1).coerceAtLeast(0))
+}
+
 @Composable
 internal fun TitleWatchOrderSection(
     currentId: Long,
@@ -70,13 +76,14 @@ internal fun TitleWatchOrderSection(
 ) {
     var mode by remember(currentId, watchOrder.defaultMode) { mutableStateOf(watchOrder.defaultMode) }
     val items = remember(watchOrder, mode) { watchOrder.itemsFor(mode).distinctBy { it.id } }
+    val itemIds = remember(items) { items.map { it.id } }
     val listState = rememberLazyListState()
     val preferFull = rememberPosterPreferFull(wide)
 
-    LaunchedEffect(currentId, mode, items) {
-        val currentIdx = items.indexOfFirst { it.id == currentId }
-        if (currentIdx >= 0) {
-            listState.scrollToItem((currentIdx - 1).coerceAtLeast(0))
+    LaunchedEffect(currentId, mode, itemIds) {
+        val targetIdx = resolveWatchOrderInitialScrollIndex(itemIds, currentId)
+        if (targetIdx != null) {
+            listState.scrollToItem(targetIdx)
         }
     }
 

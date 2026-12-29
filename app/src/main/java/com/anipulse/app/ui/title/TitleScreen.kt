@@ -59,6 +59,7 @@ import com.anipulse.app.ui.common.tvFocusHighlight
 @Composable
 fun TitleScreen(
     onBack: () -> Unit,
+    onBackToHome: (() -> Unit)? = null,
     onPlay: () -> Unit,
     onOpenTitle: (Long) -> Unit = {},
     onGenreClick: (Long) -> Unit = {},
@@ -275,6 +276,7 @@ fun TitleScreen(
                 resumeTarget = resumeTarget,
                 modifier = contentWidth,
                 onBack = onBack,
+                onBackToHome = onBackToHome,
                 onToggleNotify = viewModel::toggleEpisodeNotification,
                 onToggleFavorite = viewModel::toggleFavorite,
                 onPlayResume = { ep ->

@@ -4,6 +4,8 @@ const fs = require('fs');
 const path = require('path');
 
 const DAY_MS = 86400000;
+const MSK_OFFSET_MS = 3 * 3600000;
+const SESSION_GAP_MS = 5 * 60000;
 const DAY_RETENTION_DAYS = 120;
 const DAY_FOLD_AFTER_DAYS = 31;
 const WEB_BOUNCE_RETENTION_DAYS = 35;
@@ -24,11 +26,21 @@ function saveDelayMs() {
 }
 
 function emptyStore() {
-  return { installs: {}, archivedInstalls: 0, days: {}, totalDownloads: 0, lastWeeklyReport: null };
+  return { installs: {}, archivedInstalls: 0, days: {}, daysMsk: {}, totalDownloads: 0, lastWeeklyReport: null };
 }
 
 function dayKey(timestamp = Date.now()) {
   return new Date(timestamp).toISOString().slice(0, 10);
+}
+
+/** Календарная дата по Europe/Moscow (UTC+3 круглый год, без перехода на летнее время). */
+function dayKeyMsk(timestamp = Date.now()) {
+  return new Date(timestamp + MSK_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+function shiftDayKey(isoDay, deltaDays) {
+  const [y, m, d] = String(isoDay).split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + deltaDays)).toISOString().slice(0, 10);
 }
 
 function load(file) {
@@ -36,6 +48,7 @@ function load(file) {
     const value = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (value && value.installs && value.days) {
       if (typeof value.archivedInstalls !== 'number') value.archivedInstalls = 0;
+      if (!value.daysMsk || typeof value.daysMsk !== 'object') value.daysMsk = {};
       return value;
     }
     return emptyStore();
@@ -253,16 +266,44 @@ function cleanText(value, max) {
 }
 
 function ensureDay(store, key) {
-  if (!store.days[key]) store.days[key] = { active: {}, firstOpens: 0, downloads: 0, sessionMs: 0 };
+  if (!store.days[key]) {
+    store.days[key] = { active: {}, firstOpens: 0, downloads: 0, sessionMs: 0, completedSessions: 0, completedSessionMs: 0 };
+  }
   return store.days[key];
 }
 
-function prune(store, now, maxInstalls = MAX_INSTALLS) {
-  const cutoff = dayKey(now - DAY_RETENTION_DAYS * DAY_MS);
-  const foldCutoff = dayKey(now - DAY_FOLD_AFTER_DAYS * DAY_MS);
-  for (const [key, day] of Object.entries(store.days)) {
+function ensureMskDay(store, key) {
+  if (!store.daysMsk || typeof store.daysMsk !== 'object') store.daysMsk = {};
+  if (!store.daysMsk[key]) {
+    store.daysMsk[key] = { active: {}, firstOpens: 0, downloads: 0, sessionMs: 0, completedSessions: 0, completedSessionMs: 0 };
+  }
+  return store.daysMsk[key];
+}
+
+function finalizeInstallSession(store, install, fallbackTime) {
+  const ms = Number(install.currentSessionMs) || 0;
+  if (!install.sessionActive && ms <= 0) return;
+  if (ms > 0) {
+    const targetDayKey = install.sessionDayKey || dayKey(fallbackTime);
+    const targetMskKey = install.sessionMskDayKey || dayKeyMsk(fallbackTime);
+    const d = ensureDay(store, targetDayKey);
+    d.completedSessions = (Number(d.completedSessions) || 0) + 1;
+    d.completedSessionMs = (Number(d.completedSessionMs) || 0) + ms;
+    const dm = ensureMskDay(store, targetMskKey);
+    dm.completedSessions = (Number(dm.completedSessions) || 0) + 1;
+    dm.completedSessionMs = (Number(dm.completedSessionMs) || 0) + ms;
+  }
+  install.currentSessionMs = 0;
+  install.sessionActive = false;
+  install.sessionDayKey = null;
+  install.sessionMskDayKey = null;
+}
+
+function pruneDayMap(map, cutoff, foldCutoff) {
+  if (!map || typeof map !== 'object') return;
+  for (const [key, day] of Object.entries(map)) {
     if (key < cutoff) {
-      delete store.days[key];
+      delete map[key];
       continue;
     }
     // Сворачиваем поимённые active-словари старше 31 дня в скалярные счётчики,
@@ -282,6 +323,13 @@ function prune(store, now, maxInstalls = MAX_INSTALLS) {
       delete day.active;
     }
   }
+}
+
+function prune(store, now, maxInstalls = MAX_INSTALLS) {
+  const cutoff = dayKey(now - DAY_RETENTION_DAYS * DAY_MS);
+  const foldCutoff = dayKey(now - DAY_FOLD_AFTER_DAYS * DAY_MS);
+  pruneDayMap(store.days, cutoff, foldCutoff);
+  pruneDayMap(store.daysMsk, dayKeyMsk(now - DAY_RETENTION_DAYS * DAY_MS), dayKeyMsk(now - DAY_FOLD_AFTER_DAYS * DAY_MS));
   const installCutoff = now - INSTALL_RETENTION_DAYS * DAY_MS;
   const bounceCutoff = now - WEB_BOUNCE_RETENTION_DAYS * DAY_MS;
   let archived = Number(store.archivedInstalls) || 0;
@@ -343,8 +391,41 @@ function recordHeartbeat(file, body, userId = null, now = Date.now()) {
   const firstOpen = !existing;
   const install = existing || { firstSeen: now, totalMs: 0 };
   const previousSeen = Number(install.lastSeen) || 0;
-  const delta = previousSeen && now > previousSeen && now - previousSeen <= 5 * 60000 ? now - previousSeen : 0;
-  install.lastSeen = now;
+  const gapMs = previousSeen && now > previousSeen ? now - previousSeen : 0;
+  const utcKey = dayKey(now);
+  const mskKey = dayKeyMsk(now);
+  // Обратная совместимость со старыми записями на диске до появления поля sessionActive.
+  if (existing && install.sessionActive === undefined && install.online) {
+    install.sessionActive = true;
+  }
+  const wasActive = Boolean(existing && install.sessionActive);
+  let finalizedStaleSession = false;
+  // Закрываем предыдущую сессию при разрыве > SESSION_GAP_MS или новом явном start.
+  if (wasActive && (gapMs > SESSION_GAP_MS || (event === 'start' && (install.currentSessionMs || 0) > 0))) {
+    finalizeInstallSession(store, install, previousSeen || now);
+    finalizedStaleSession = true;
+  }
+  const sessionStillOpen = Boolean(install.sessionActive);
+  if (event === 'stop' && !sessionStillOpen) {
+    // Повторный или первый в истории stop без открытой сессии не должен продвигать lastSeen,
+    // создавать установку или отмечать активность в days/daysMsk (иначе stop после полуночи
+    // порождает ложный возврат D1).
+    let mutated = finalizedStaleSession;
+    if (existing) {
+      if (install.online !== false) { install.online = false; mutated = true; }
+      if (install.sessionActive !== false) { install.sessionActive = false; mutated = true; }
+      if (install.currentSessionMs !== 0) { install.currentSessionMs = 0; mutated = true; }
+      if (install.sessionDayKey !== null) { install.sessionDayKey = null; mutated = true; }
+      if (install.sessionMskDayKey !== null) { install.sessionMskDayKey = null; mutated = true; }
+    }
+    if (mutated) {
+      scheduleFlush(file, entry, false);
+    }
+    return { ok: true, firstOpen: false, ignored: true };
+  }
+  const isContinuous = sessionStillOpen && previousSeen > 0 && now > previousSeen && gapMs <= SESSION_GAP_MS;
+  const delta = (isContinuous && event !== 'start') ? gapMs : 0;
+  install.lastSeen = Math.max(previousSeen, now);
   install.platform = platform;
   install.version = version;
   // Атрибуция источника — first-touch: не перетираем известный канал словом direct при повторных визитах.
@@ -357,8 +438,19 @@ function recordHeartbeat(file, body, userId = null, now = Date.now()) {
   install.userId = userId || install.userId || null;
   install.totalMs = (Number(install.totalMs) || 0) + delta;
   install.online = event !== 'stop';
+  if (event === 'start' || !install.sessionActive) {
+    install.sessionActive = true;
+    install.sessionDayKey = utcKey;
+    install.sessionMskDayKey = mskKey;
+    install.currentSessionMs = delta;
+  } else {
+    install.currentSessionMs = (Number(install.currentSessionMs) || 0) + delta;
+  }
+  if (event === 'stop') {
+    finalizeInstallSession(store, install, now);
+  }
   store.installs[installId] = install;
-  const day = ensureDay(store, dayKey(now));
+  const day = ensureDay(store, utcKey);
   if (day.active && typeof day.active === 'object') {
     if (Object.prototype.hasOwnProperty.call(day.active, installId) || Object.keys(day.active).length < MAX_INSTALLS) {
       day.active[installId] = platform;
@@ -366,6 +458,14 @@ function recordHeartbeat(file, body, userId = null, now = Date.now()) {
   }
   day.sessionMs += delta;
   if (firstOpen) day.firstOpens += 1;
+  const mskDay = ensureMskDay(store, mskKey);
+  if (mskDay.active && typeof mskDay.active === 'object') {
+    if (Object.prototype.hasOwnProperty.call(mskDay.active, installId) || Object.keys(mskDay.active).length < MAX_INSTALLS) {
+      mskDay.active[installId] = platform;
+    }
+  }
+  mskDay.sessionMs += delta;
+  if (firstOpen) mskDay.firstOpens += 1;
   if (!entry.lastPruneAt || now - entry.lastPruneAt >= PRUNE_INTERVAL_MS || Object.keys(store.installs).length > MAX_INSTALLS) {
     prune(store, now);
     entry.lastPruneAt = now;
@@ -379,7 +479,10 @@ function recordDownload(file, now = Date.now()) {
   const entry = getEntry(file);
   const store = entry.store;
   store.totalDownloads = (Number(store.totalDownloads) || 0) + 1;
-  ensureDay(store, dayKey(now)).downloads += 1;
+  const utcDay = ensureDay(store, dayKey(now));
+  utcDay.downloads = (Number(utcDay.downloads) || 0) + 1;
+  const mskDay = ensureMskDay(store, dayKeyMsk(now));
+  mskDay.downloads = (Number(mskDay.downloads) || 0) + 1;
   if (!entry.lastPruneAt || now - entry.lastPruneAt >= PRUNE_INTERVAL_MS) {
     prune(store, now);
     entry.lastPruneAt = now;
@@ -400,7 +503,10 @@ function anonymizeUser(file, userId) {
   if (changed) scheduleFlush(file, entry, true);
 }
 
-function period(store, days, now) {
+function period(store, days, now, { timezone = 'utc' } = {}) {
+  const keyFn = timezone === 'msk' ? dayKeyMsk : dayKey;
+  const dayMap = timezone === 'msk' ? (store.daysMsk || {}) : (store.days || {});
+  const windowKeys = new Set();
   const active = new Set();
   let foldedActive = 0;
   let foldedAndroid = 0;
@@ -408,13 +514,19 @@ function period(store, days, now) {
   let firstOpens = 0;
   let downloads = 0;
   let sessionMs = 0;
+  let completedSessions = 0;
+  let completedSessionMs = 0;
   const byPlatform = { android: new Set(), web: new Set() };
   for (let offset = 0; offset < days; offset++) {
-    const day = store.days[dayKey(now - offset * DAY_MS)];
+    const k = keyFn(now - offset * DAY_MS);
+    windowKeys.add(k);
+    const day = dayMap[k];
     if (!day) continue;
     firstOpens += Number(day.firstOpens) || 0;
     downloads += Number(day.downloads) || 0;
     sessionMs += Number(day.sessionMs) || 0;
+    completedSessions += Number(day.completedSessions) || 0;
+    completedSessionMs += Number(day.completedSessionMs) || 0;
     if (day.active && typeof day.active === 'object') {
       for (const [id, platform] of Object.entries(day.active)) {
         active.add(id);
@@ -426,21 +538,150 @@ function period(store, days, now) {
       foldedWeb += Number(day.webCount) || 0;
     }
   }
+  // Учитываем незакрытые по event=stop сессии, у которых уже истёк таймаут разрыва SESSION_GAP_MS.
+  for (const install of Object.values(store.installs || {})) {
+    const pendingMs = Number(install && install.currentSessionMs) || 0;
+    const lastSeen = Number(install && install.lastSeen) || 0;
+    if (!install || !install.sessionActive || pendingMs <= 0 || now - lastSeen <= SESSION_GAP_MS) continue;
+    const targetKey = timezone === 'msk'
+      ? (install.sessionMskDayKey || dayKeyMsk(lastSeen))
+      : (install.sessionDayKey || dayKey(lastSeen));
+    if (!windowKeys.has(targetKey)) continue;
+    completedSessions += 1;
+    completedSessionMs += pendingMs;
+  }
   const activeTotal = active.size + foldedActive;
+  const sessionMinutes = Math.round(sessionMs / 60000);
+  const minutesPerActiveInstall = activeTotal ? Math.round(sessionMs / 60000 / activeTotal) : 0;
+  const completedSessionMinutes = Math.round(completedSessionMs / 60000);
+  const avgCompletedSessionMinutes = completedSessions
+    ? Math.round(completedSessionMs / 60000 / completedSessions)
+    : 0;
   return {
     active: activeTotal,
     android: byPlatform.android.size + foldedAndroid,
     web: byPlatform.web.size + foldedWeb,
     firstOpens,
     downloads,
-    sessionMinutes: Math.round(sessionMs / 60000),
-    averageSessionMinutes: activeTotal ? Math.round(sessionMs / 60000 / activeTotal) : 0,
+    sessionMinutes,
+    // Совместимое поле: исторически это минуты на активную установку за период.
+    averageSessionMinutes: minutesPerActiveInstall,
+    minutesPerActiveInstall,
+    completedSessions,
+    completedSessionMinutes,
+    avgCompletedSessionMinutes,
+  };
+}
+
+/**
+ * Расчёт D1/D7 строго по полностью наблюдавшимся когортам (без неполного текущего дня,
+ * без «недозревших» когорт и без искажения 0% возврата при отсутствии исторического
+ * покрытия `daysMsk` или свёрнутых по сроку дней).
+ */
+function retentionCohorts(store, { now = Date.now(), timezone = 'utc', windowDays = 28 } = {}) {
+  const isMsk = timezone === 'msk';
+  const keyFn = isMsk ? dayKeyMsk : dayKey;
+  const mskKeys = isMsk && store.daysMsk && typeof store.daysMsk === 'object'
+    ? Object.keys(store.daysMsk).filter((k) => /^\d{4}-\d{2}-\d{2}$/.test(k)).sort()
+    : [];
+  const hasMskMap = isMsk && mskKeys.length > 0;
+  const dayMap = hasMskMap ? store.daysMsk : (store.days || {});
+  const sourceDayMapKind = hasMskMap ? 'daysMsk' : (isMsk ? 'daysUtcFallback' : 'daysUtc');
+  const coverageStart = hasMskMap ? mskKeys[0] : null;
+  const todayKey = keyFn(now);
+  const lastCompleteDay = shiftDayKey(todayKey, -1);
+  const windowStart = shiftDayKey(lastCompleteDay, -(Math.max(1, windowDays) - 1));
+  const d1MaxCohortDay = shiftDayKey(lastCompleteDay, -1);
+  const d7MaxCohortDay = shiftDayKey(lastCompleteDay, -7);
+
+  const isTargetDayCovered = (targetDay) => {
+    // Исторический день до старта записи `daysMsk` не имеет данных — нельзя трактовать его как 0% возврата.
+    if (coverageStart && targetDay < coverageStart) return false;
+    const entry = dayMap[targetDay];
+    // Свёрнутые (>31 дн.) дни уже не хранят поимённый словарь `active`.
+    if (entry && (!entry.active || typeof entry.active !== 'object') && typeof entry.activeCount === 'number') {
+      return false;
+    }
+    return true;
+  };
+
+  const emptyBucket = () => ({ eligible: 0, retained: 0, ratePct: 0 });
+  const makeMetric = (maxCohortDay) => ({
+    cohortWindow: windowStart <= maxCohortDay ? `${windowStart}..${maxCohortDay}` : null,
+    all: emptyBucket(),
+    android: emptyBucket(),
+    web: emptyBucket(),
+    immatureExcluded: 0,
+    uncoveredExcluded: 0,
+  });
+  const d1 = makeMetric(d1MaxCohortDay);
+  const d7 = makeMetric(d7MaxCohortDay);
+
+  for (const [installId, install] of Object.entries(store.installs || {})) {
+    const firstSeen = Number(install && install.firstSeen);
+    if (!Number.isFinite(firstSeen)) continue;
+    const cohortDay = keyFn(firstSeen);
+    if (cohortDay < windowStart || cohortDay > todayKey) continue;
+    const plat = install.platform === 'web' ? 'web' : 'android';
+
+    if (cohortDay <= d1MaxCohortDay) {
+      const targetDay = shiftDayKey(cohortDay, 1);
+      if (!isTargetDayCovered(targetDay)) {
+        d1.uncoveredExcluded += 1;
+      } else {
+        const hit = Boolean(dayMap[targetDay] && dayMap[targetDay].active && Object.prototype.hasOwnProperty.call(dayMap[targetDay].active, installId));
+        d1.all.eligible += 1;
+        d1[plat].eligible += 1;
+        if (hit) {
+          d1.all.retained += 1;
+          d1[plat].retained += 1;
+        }
+      }
+    } else {
+      d1.immatureExcluded += 1;
+    }
+
+    if (cohortDay <= d7MaxCohortDay) {
+      const targetDay = shiftDayKey(cohortDay, 7);
+      if (!isTargetDayCovered(targetDay)) {
+        d7.uncoveredExcluded += 1;
+      } else {
+        const hit = Boolean(dayMap[targetDay] && dayMap[targetDay].active && Object.prototype.hasOwnProperty.call(dayMap[targetDay].active, installId));
+        d7.all.eligible += 1;
+        d7[plat].eligible += 1;
+        if (hit) {
+          d7.all.retained += 1;
+          d7[plat].retained += 1;
+        }
+      }
+    } else {
+      d7.immatureExcluded += 1;
+    }
+  }
+
+  for (const metric of [d1, d7]) {
+    for (const key of ['all', 'android', 'web']) {
+      const b = metric[key];
+      b.ratePct = b.eligible ? Number(((b.retained / b.eligible) * 100).toFixed(2)) : 0;
+    }
+    metric.insufficientCoverage = metric.all.eligible === 0 && metric.uncoveredExcluded > 0;
+  }
+
+  return {
+    timezone: isMsk ? 'Europe/Moscow' : 'UTC',
+    sourceDayMap: sourceDayMapKind,
+    coverageStart,
+    todayKey,
+    lastCompleteDay,
+    windowStart,
+    d1,
+    d7,
   };
 }
 
 function summary(file, now = Date.now()) {
   const store = getEntry(file).store;
-  const online = Object.values(store.installs).filter(item => item.online && now - Number(item.lastSeen) <= 5 * 60000);
+  const online = Object.values(store.installs).filter(item => item.online && now - Number(item.lastSeen) <= SESSION_GAP_MS);
   const versionsMap = new Map();
   const sourcesMap = new Map();
   const deviceTypesMap = new Map();
@@ -464,8 +705,13 @@ function summary(file, now = Date.now()) {
     onlineAndroid: online.filter(item => item.platform === 'android').length,
     onlineWeb: online.filter(item => item.platform === 'web').length,
     today: period(store, 1, now),
+    todayMsk: period(store, 1, now, { timezone: 'msk' }),
     last7Days: period(store, 7, now),
     last30Days: period(store, 30, now),
+    cohorts: {
+      utc: retentionCohorts(store, { now, timezone: 'utc', windowDays: 28 }),
+      msk: retentionCohorts(store, { now, timezone: 'msk', windowDays: 28 }),
+    },
     totalInstalls: (Number(store.archivedInstalls) || 0) + Object.keys(store.installs).length,
     totalDownloads: Number(store.totalDownloads) || 0,
     versions,
@@ -497,9 +743,11 @@ function claimWeeklyReport(file, now = Date.now()) {
 
 module.exports = {
   MAX_INSTALLS,
+  SESSION_GAP_MS,
   anonymizeUser,
   claimWeeklyReport,
   dayKey,
+  dayKeyMsk,
   flush,
   flushAll,
   flushAsync,
@@ -508,6 +756,8 @@ module.exports = {
   prune,
   recordDownload,
   recordHeartbeat,
+  retentionCohorts,
+  shiftDayKey,
   summary,
   weeklyMarker,
 };

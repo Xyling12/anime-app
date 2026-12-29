@@ -187,14 +187,23 @@ fun PlayerScreen(
     }
     var lastSavedPositionMs by remember(state.episode) { mutableLongStateOf(0L) }
 
-    DisposableEffect(componentActivity) {
+    DisposableEffect(componentActivity, lifecycleOwner) {
         if (componentActivity == null) return@DisposableEffect onDispose {}
         isInPipMode = componentActivity.isInPictureInPictureMode
         val listener = Consumer<PictureInPictureModeChangedInfo> { info ->
             isInPipMode = info.isInPictureInPictureMode
         }
+        val lifecycleSync = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START || event == Lifecycle.Event.ON_RESUME) {
+                isInPipMode = componentActivity.isInPictureInPictureMode
+            }
+        }
         componentActivity.addOnPictureInPictureModeChangedListener(listener)
-        onDispose { componentActivity.removeOnPictureInPictureModeChangedListener(listener) }
+        lifecycleOwner.lifecycle.addObserver(lifecycleSync)
+        onDispose {
+            componentActivity.removeOnPictureInPictureModeChangedListener(listener)
+            lifecycleOwner.lifecycle.removeObserver(lifecycleSync)
+        }
     }
 
     // Замораживаем smallestScreenWidthDp на время PiP: на складных телефонах и планшетах
@@ -323,6 +332,7 @@ private fun NativePlayer(
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val componentActivity = activity as? ComponentActivity
     val lifecycleOwner = LocalLifecycleOwner.current
     val audio = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
 
@@ -588,7 +598,7 @@ private fun NativePlayer(
             guestAuthPromptCount = watchedCount
         } else if (
             !isInPipMode &&
-            BuildConfig.ENABLE_OTA &&
+            com.anipulse.app.ui.common.isExternalSupportPaymentAllowed(BuildConfig.ENABLE_OTA) &&
             viewModel.hasNext() &&
             PlayerUiPrefs.shouldShowMilestoneDonate(
                 context = context,
@@ -622,6 +632,11 @@ private fun NativePlayer(
         }
     }
 
+    val pipSupported = remember(context, isTv) { isPipSupported(context, isTv) }
+    val maxPipActions = remember(activity) {
+        runCatching { activity?.maxNumPictureInPictureActions ?: 3 }.getOrDefault(3)
+    }
+
     LaunchedEffect(isInPipMode) {
         if (isInPipMode) {
             controlsVisible = false
@@ -634,8 +649,9 @@ private fun NativePlayer(
         }
     }
 
-    LaunchedEffect(activity, videoBounds, videoSize, isPlaying, isInPipMode) {
-        if (activity != null) {
+    val pipDialogBlocking = milestoneDonateDialogOpen || guestAuthPromptCount > 0 || milestonePromptCount > 0 || watchPartyDialog
+    LaunchedEffect(activity, pipSupported, videoBounds, videoSize, isPlaying, isInPipMode, overlayActive, pipDialogBlocking, maxPipActions) {
+        if (activity != null && pipSupported) {
             runCatching {
                 activity.setPictureInPictureParams(
                     buildPipParams(
@@ -643,17 +659,18 @@ private fun NativePlayer(
                         sourceRect = if (isInPipMode) null else videoBounds,
                         videoWidth = videoSize.first,
                         videoHeight = videoSize.second,
-                        autoEnter = isPlaying,
+                        autoEnter = isPlaying && !overlayActive && !pipDialogBlocking,
                         isPlaying = isPlaying,
                         includeActions = true,
+                        maxActions = maxPipActions,
                     ),
                 )
             }
         }
     }
-    DisposableEffect(activity) {
+    DisposableEffect(activity, pipSupported) {
         onDispose {
-            if (activity != null) {
+            if (activity != null && pipSupported) {
                 runCatching {
                     activity.setPictureInPictureParams(
                         buildPipParams(
@@ -664,11 +681,61 @@ private fun NativePlayer(
                             autoEnter = false,
                             isPlaying = false,
                             includeActions = false,
+                            maxActions = 0,
                         ),
                     )
                 }
             }
         }
+    }
+    val pipAutoEnterPlaying by rememberUpdatedState(isPlaying)
+    val pipAutoEnterInPip by rememberUpdatedState(isInPipMode)
+    val pipAutoEnterOverlay by rememberUpdatedState(overlayActive)
+    val pipAutoEnterDialogOpen by rememberUpdatedState(
+        milestoneDonateDialogOpen || guestAuthPromptCount > 0 || milestonePromptCount > 0 || watchPartyDialog,
+    )
+    val pipAutoEnterBounds by rememberUpdatedState(videoBounds)
+    val pipAutoEnterVideoSize by rememberUpdatedState(videoSize)
+    DisposableEffect(componentActivity, pipSupported, maxPipActions) {
+        if (componentActivity == null || !pipSupported || android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            return@DisposableEffect onDispose {}
+        }
+        val listener = Runnable {
+            if (
+                shouldAutoEnterPipOnUserLeave(
+                    sdkInt = android.os.Build.VERSION.SDK_INT,
+                    pipSupported = pipSupported,
+                    isPlaying = pipAutoEnterPlaying,
+                    isInPipMode = pipAutoEnterInPip,
+                    overlayActive = pipAutoEnterOverlay,
+                    dialogOpen = pipAutoEnterDialogOpen,
+                )
+            ) {
+                controlsVisible = false
+                dubMenu = false
+                qualityMenu = false
+                speedMenu = false
+                settingsMenu = false
+                commentsMenu = false
+                watchPartyDialog = false
+                tryEnterPipMode(
+                    activity = componentActivity,
+                    pipSupported = pipSupported,
+                    params = buildPipParams(
+                        context = context,
+                        sourceRect = pipAutoEnterBounds,
+                        videoWidth = pipAutoEnterVideoSize.first,
+                        videoHeight = pipAutoEnterVideoSize.second,
+                        autoEnter = true,
+                        isPlaying = pipAutoEnterPlaying,
+                        includeActions = true,
+                        maxActions = maxPipActions,
+                    ),
+                )
+            }
+        }
+        componentActivity.addOnUserLeaveHintListener(listener)
+        onDispose { componentActivity.removeOnUserLeaveHintListener(listener) }
     }
 
     LaunchedEffect(exo, state.playbackSpeed) {
@@ -1091,6 +1158,16 @@ private fun NativePlayer(
                 }
                 if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 if (controlsVisible) controlsInteractionTick++
+                val tvSeekDir = resolveTvSeekDirectionForKeyCode(
+                    keyCode = ev.nativeKeyEvent.keyCode,
+                    controlsVisible = controlsVisible,
+                    seekBarFocused = seekBarFocused,
+                    anyMenuOpen = anyMenuOpen,
+                )
+                if (tvSeekDir != 0) {
+                    seekBy(computeTvSeekDeltaMs(tvSeekDir, ev.nativeKeyEvent.repeatCount))
+                    return@onPreviewKeyEvent true
+                }
                 when (ev.key) {
                     Key.MediaPlayPause -> {
                         if (ev.nativeKeyEvent.repeatCount == 0) {
@@ -1109,14 +1186,6 @@ private fun NativePlayer(
                         exo.pause()
                         isPlaying = false
                         controlsVisible = true
-                        true
-                    }
-                    Key.MediaRewind -> {
-                        seekBy(computeTvSeekDeltaMs(-1, ev.nativeKeyEvent.repeatCount))
-                        true
-                    }
-                    Key.MediaFastForward -> {
-                        seekBy(computeTvSeekDeltaMs(1, ev.nativeKeyEvent.repeatCount))
                         true
                     }
                     Key.MediaNext -> {
@@ -1144,18 +1213,6 @@ private fun NativePlayer(
                             }
                             else -> false
                         }
-                    }
-                    Key.DirectionLeft -> {
-                        if ((!controlsVisible || seekBarFocused) && !anyMenuOpen) {
-                            seekBy(computeTvSeekDeltaMs(-1, ev.nativeKeyEvent.repeatCount))
-                            true
-                        } else false
-                    }
-                    Key.DirectionRight -> {
-                        if ((!controlsVisible || seekBarFocused) && !anyMenuOpen) {
-                            seekBy(computeTvSeekDeltaMs(1, ev.nativeKeyEvent.repeatCount))
-                            true
-                        } else false
                     }
                     Key.DirectionCenter, Key.Enter, Key.Spacebar -> {
                         if ((!controlsVisible || seekBarFocused) && !anyMenuOpen) {
@@ -1221,7 +1278,23 @@ private fun NativePlayer(
             },
     ) {
         val mainHandler = remember { Handler(Looper.getMainLooper()) }
-        if (anime4kEnabled && anime4kSupported) {
+        val handleAnime4kError: () -> Unit = {
+            mainHandler.post {
+                Anime4KSurfaceView.markUnsupported()
+                PlayerUiPrefs.setAnime4kInitPending(context, false)
+                anime4kSupported = false
+                if (anime4kEnabled) {
+                    anime4kEnabled = false
+                    PlayerUiPrefs.setAnime4kEnabled(context, false)
+                    Toast.makeText(
+                        context,
+                        "Anime4K недоступен на этом GPU — включён стандартный плеер",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+        }
+        if (shouldRenderAnime4kSurface(anime4kEnabled, anime4kSupported, isInPipMode)) {
             AndroidView(
                 factory = { ctx ->
                     PlayerUiPrefs.setAnime4kInitPending(ctx, true)
@@ -1250,25 +1323,12 @@ private fun NativePlayer(
                                 }
                             }
                         },
-                        onError = {
-                            mainHandler.post {
-                                PlayerUiPrefs.setAnime4kInitPending(context, false)
-                                anime4kSupported = false
-                                if (anime4kEnabled) {
-                                    anime4kEnabled = false
-                                    PlayerUiPrefs.setAnime4kEnabled(context, false)
-                                    Toast.makeText(
-                                        context,
-                                        "Anime4K недоступен на этом GPU — включён стандартный плеер",
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                }
-                            }
-                        },
+                        onError = handleAnime4kError,
                     ).also { a4kViewRef = it }
                 },
                 update = { view ->
                     a4kViewRef = view
+                    view.setOnErrorListener(handleAnime4kError)
                     view.updateVideoGeometry(
                         videoWidth = videoSize.first,
                         videoHeight = videoSize.second,
@@ -1513,7 +1573,7 @@ private fun NativePlayer(
                     ) {
                         Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "Комментарии к серии", tint = Color.White)
                     }
-                    if (!isTv) {
+                    if (pipSupported) {
                         IconButton(
                             onClick = {
                                 controlsVisible = false
@@ -1523,20 +1583,27 @@ private fun NativePlayer(
                                 settingsMenu = false
                                 commentsMenu = false
                                 watchPartyDialog = false
-                                runCatching {
-                                    activity?.enterPictureInPictureMode(
-                                        buildPipParams(
-                                            context = context,
-                                            sourceRect = videoBounds,
-                                            videoWidth = videoSize.first,
-                                            videoHeight = videoSize.second,
-                                            autoEnter = isPlaying,
-                                            isPlaying = isPlaying,
-                                            includeActions = true,
-                                        ),
-                                    )
-                                }.onFailure {
-                                    Toast.makeText(context, "Мини-плеер недоступен на этом устройстве", Toast.LENGTH_SHORT).show()
+                                val result = tryEnterPipMode(
+                                    activity = activity,
+                                    pipSupported = pipSupported,
+                                    params = buildPipParams(
+                                        context = context,
+                                        sourceRect = videoBounds,
+                                        videoWidth = videoSize.first,
+                                        videoHeight = videoSize.second,
+                                        autoEnter = isPlaying,
+                                        isPlaying = isPlaying,
+                                        includeActions = true,
+                                        maxActions = maxPipActions,
+                                    ),
+                                )
+                                if (result != PipEntryResult.ENTERED) {
+                                    controlsVisible = true
+                                    Toast.makeText(
+                                        context,
+                                        "Мини-плеер недоступен или отключён в настройках системы",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
                                 }
                             },
                         ) {
@@ -2078,7 +2145,7 @@ private fun NativePlayer(
                 },
             )
         }
-        if (BuildConfig.ENABLE_OTA && milestonePromptCount > 0) {
+        if (com.anipulse.app.ui.common.isExternalSupportPaymentAllowed(BuildConfig.ENABLE_OTA) && milestonePromptCount > 0) {
             DonateMilestoneDialog(
                 watchedCount = milestonePromptCount,
                 nextEpisode = if (viewModel.hasNext()) state.episode + 1 else null,
@@ -2102,7 +2169,7 @@ private fun NativePlayer(
                 },
             )
         }
-        if (BuildConfig.ENABLE_OTA && milestoneDonateDialogOpen) {
+        if (com.anipulse.app.ui.common.isExternalSupportPaymentAllowed(BuildConfig.ENABLE_OTA) && milestoneDonateDialogOpen) {
             DonateSupportDialog(
                 userId = state.userId,
                 nick = state.nick,

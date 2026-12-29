@@ -86,15 +86,64 @@ compare_host() {
   fi
 }
 
+check_local_deploy_completeness() {
+  echo ""
+  echo "── Локальная комплектность выкладки (server/*.js <-> DEPLOY.md <-> check-deploy-drift.sh)"
+  local deploy_doc="$REPO_DIR/server/deploy/DEPLOY.md"
+  local modules_line
+  modules_line=$(tr -d '\015' < "$deploy_doc" | grep -m1 '^MODULES=".*"$' | sed -E 's/^MODULES="(.*)"$/\1/')
+  checked=$((checked + 1))
+  if [ -z "$modules_line" ]; then
+    red "  [ОШИБКА]      DEPLOY.md — не найдена строка MODULES=\"...\""
+    drift=$((drift + 1))
+    return
+  fi
+  local missing_doc="" missing_self="" f name
+  for f in "$REPO_DIR"/server/*.js; do
+    [ -f "$f" ] || continue
+    name="$(basename "$f")"
+    [ "$name" = "hls-relay.js" ] && continue
+    case " $modules_line " in
+      *" $name "*) ;;
+      *) missing_doc="$missing_doc $name" ;;
+    esac
+    if ! grep -Fq "server/$name" "$REPO_DIR/server/deploy/check-deploy-drift.sh"; then
+      missing_self="$missing_self $name"
+    fi
+  done
+  if [ -z "$missing_doc" ] && [ -z "$missing_self" ]; then
+    grn "  [ок]          Все модули server/*.js синхронизированы в DEPLOY.md и check-deploy-drift.sh"
+  else
+    [ -n "$missing_doc" ] && red "  [РАСХОЖДЕНИЕ] В DEPLOY.md MODULES пропущены:$missing_doc"
+    [ -n "$missing_self" ] && red "  [РАСХОЖДЕНИЕ] В check-deploy-drift.sh пропущены:$missing_self"
+    drift=$((drift + 1))
+  fi
+}
+
 echo "=============================================="
 echo " Сверка прода с репозиторием"
 echo " Время: $(date -Is)"
 echo "=============================================="
 
+if [ "${1:-}" = "--local-only" ]; then
+  check_local_deploy_completeness
+  echo ""
+  echo "=============================================="
+  echo " Проверено: $checked, расхождений: $drift"
+  echo "=============================================="
+  if [ "$drift" -gt 0 ]; then
+    exit 1
+  fi
+  grn " Расхождений нет."
+  exit 0
+fi
+
 if ! ssh_run_on "$HOST" 'echo ok' | grep -q ok; then
   red "Нет доступа к основному серверу ($HOST) по ключу $SSH_KEY — проверить не удалось."
   exit 2
 fi
+
+check_local_deploy_completeness
 
 echo ""
 echo "── Основной VPS (API-шлюз, бэкапы, Caddy)"
@@ -106,6 +155,7 @@ compare_host "$HOST" /opt/anipulse/anilibria-match.js   server/anilibria-match.j
 compare_host "$HOST" /opt/anipulse/backup.js            server/backup.js                                  "Резервное копирование (backup.js)"
 compare_host "$HOST" /opt/anipulse/bug-report-store.js  server/bug-report-store.js                        "Хранилище баг-репортов (bug-report-store.js)"
 compare_host "$HOST" /opt/anipulse/donate.js            server/donate.js                                  "Контур меценатов ЮMoney (donate.js)"
+compare_host "$HOST" /opt/anipulse/donate-funnel.js     server/donate-funnel.js                           "Воронка поддержки (donate-funnel.js)"
 compare_host "$HOST" /opt/anipulse/watch-party.js       server/watch-party.js                             "Комнаты «Смотреть вместе» (watch-party.js)"
 compare_host "$HOST" /opt/anipulse/wave3.js             server/wave3.js                                   "Семейные профили, аналитика, списки, голоса (wave3.js)"
 compare_host "$HOST" /opt/anipulse/hls-sign.js          server/hls-sign.js                                "HMAC-подпись HLS и edge-перезапись (hls-sign.js)"

@@ -5,6 +5,7 @@ const pathModule = require('path');
 const { URL } = require('url');
 const analyticsStore = require('./analytics-store');
 const playbackTelemetry = require('./playback-telemetry');
+const donateFunnel = require('./donate-funnel');
 const bugReportStore = require('./bug-report-store');
 const {
   buildAnilibriaSearchQueries,
@@ -14,11 +15,13 @@ const {
 } = require('./anilibria-match');
 const {
   EXPIRY_REMINDER_MS,
+  MIN_SUPPORTER_RUB,
   PLUS_PLANS,
   normalizePlusPlan,
   normalizeSupporterFrame,
   normalizeAccentTheme,
   normalizeBannerPreset,
+  resolveDelayedPaidAt,
   supporterDaysForAmount,
   verifyYooMoneyNotification,
   applyPlusGrant,
@@ -36,6 +39,7 @@ const {
 } = require('./hls-sign');
 const {
   ByteLruCache,
+  SWR_REFRESH_BACKOFF_MS,
   assertSafeHttpsUrl,
   detectRasterContentType,
   isSafeProxyContentType,
@@ -161,21 +165,23 @@ let activeImageUpstream = 0;
 let activeAniskipUpstream = 0;
 
 // Периодическая чистка кэшей, счётчиков, комнат Watch Party и сброс lastSeen.
-setInterval(() => {
-  const now = Date.now();
-  cache.prune(now);
-  jsonCache.prune(now);
-  kodikShortCache.prune(now);
-  anilibriaFindCache.prune(now);
-  prunePosterCache(now);
-  for (const map of [authIpHits, oauthIpHits, proxyIpHits, analyticsIpHits, loginFailHits, forgotEmailHits, resetFailHits, userActionHits]) {
-    evictRateLimit(map, now);
-  }
-  sweepUserDailyKeys(now);
-  watchPartyHub.sweepExpired(now);
-  sweepSmtpHardBounces(now);
-  void flushLastSeenToUsers();
-}, 5 * 60 * 1000).unref();
+if (require.main === module) {
+  setInterval(() => {
+    const now = Date.now();
+    cache.prune(now);
+    jsonCache.prune(now);
+    kodikShortCache.prune(now);
+    anilibriaFindCache.prune(now);
+    prunePosterCache(now);
+    for (const map of [authIpHits, oauthIpHits, proxyIpHits, analyticsIpHits, loginFailHits, forgotEmailHits, resetFailHits, userActionHits]) {
+      evictRateLimit(map, now);
+    }
+    sweepUserDailyKeys(now);
+    watchPartyHub.sweepExpired(now);
+    sweepSmtpHardBounces(now);
+    void flushLastSeenToUsers();
+  }, 5 * 60 * 1000).unref();
+}
 
 const kodikShortCache = new ByteLruCache({ maxBytes: 8 * 1024 * 1024, maxEntries: 500 });
 const kodikInflight = new Map();
@@ -716,8 +722,15 @@ async function handleAnilibriaFind(req, res) {
 const crypto = require('crypto');
 const USERS_FILE = dataPath('users.json');
 const SECRET_FILE = dataPath('auth-secret');
-if (!fs.existsSync(SECRET_FILE)) fs.writeFileSync(SECRET_FILE, crypto.randomBytes(32).toString('hex'), { mode: 0o600 });
-const AUTH_SECRET = fs.readFileSync(SECRET_FILE, 'utf8').trim();
+let AUTH_SECRET = '';
+if (require.main === module) {
+  if (!fs.existsSync(SECRET_FILE)) fs.writeFileSync(SECRET_FILE, crypto.randomBytes(32).toString('hex'), { mode: 0o600 });
+  AUTH_SECRET = fs.readFileSync(SECRET_FILE, 'utf8').trim();
+} else {
+  AUTH_SECRET = fs.existsSync(SECRET_FILE)
+    ? fs.readFileSync(SECRET_FILE, 'utf8').trim()
+    : crypto.randomBytes(32).toString('hex');
+}
 const REVOKED_TOKENS_FILE = dataPath('revoked-tokens.json');
 const MAX_REVOKED_TOKENS = 50_000;
 
@@ -1314,10 +1327,14 @@ async function handleAnalyticsPlayback(req, res) {
 }
 
 function analyticsEmailText(value) {
-  const line = (title, period) =>
-    `${title}: ${period.active} активных (${period.android} приложение, ${period.web} сайт), ` +
-    `${period.firstOpens} первых запусков, ${period.downloads} скачиваний, ` +
-    `${period.averageSessionMinutes} мин. на пользователя`;
+  const line = (title, period) => {
+    const perInstall = period.minutesPerActiveInstall ?? period.averageSessionMinutes;
+    const perSession = period.avgCompletedSessionMinutes ?? 0;
+    const sessions = period.completedSessions ?? 0;
+    return `${title}: ${period.active} активных (${period.android} приложение, ${period.web} сайт), ` +
+      `${period.firstOpens} первых запусков, ${period.downloads} скачиваний, ` +
+      `${perInstall} мин/установку (ср. сессия ${perSession} мин, заверш. ${sessions})`;
+  };
   return [
     'Еженедельная статистика AniPulse', '',
     `Онлайн сейчас: ${value.online} (приложение ${value.onlineAndroid}, сайт ${value.onlineWeb})`,
@@ -1351,8 +1368,10 @@ async function maybeSendWeeklyAnalytics() {
   }
 }
 
-setTimeout(() => { void maybeSendWeeklyAnalytics(); }, 30_000).unref();
-setInterval(() => { void maybeSendWeeklyAnalytics(); }, 60 * 60 * 1000).unref();
+if (require.main === module) {
+  setTimeout(() => { void maybeSendWeeklyAnalytics(); }, 30_000).unref();
+  setInterval(() => { void maybeSendWeeklyAnalytics(); }, 60 * 60 * 1000).unref();
+}
 
 async function handleBugReport(req, res) {
   if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
@@ -1682,17 +1701,21 @@ async function handleAuth(req, res, path) {
   if (path === 'delete-account' && req.method === 'POST') {
     const user = authUserEarly(req);
     if (!user) return jsonRes(res, 401, { error: 'Не авторизован' });
+    const b = await readBody(req);
+    if (!b || b.confirm !== 'DELETE') return jsonRes(res, 400, { error: 'Подтвердите удаление' });
+    const snapTv = user.tv || 0;
+    const snapEmail = user.email;
+    const requiresPassword = Boolean(snapEmail && !String(snapEmail).endsWith('@social.anipulse'));
+    if (requiresPassword && !String(b.password || '').trim()) {
+      return jsonRes(res, 403, { error: 'Введите пароль аккаунта' });
+    }
     if (
       tooMany(userActionHits, 'pw:' + user.id, 5, 15 * 60 * 1000) ||
       tooMany(authIpHits, 'pw-ip:' + clientIp(req), 10, 15 * 60 * 1000)
     ) {
       return jsonRes(res, 429, { error: 'Слишком много попыток, подождите 15 минут' });
     }
-    const b = await readBody(req);
-    if (!b || b.confirm !== 'DELETE') return jsonRes(res, 400, { error: 'Подтвердите удаление' });
-    const snapTv = user.tv || 0;
-    const snapEmail = user.email;
-    if (snapEmail && !String(snapEmail).endsWith('@social.anipulse')) {
+    if (requiresPassword) {
       let passOk = false;
       try {
         passOk = Boolean(b.password && await checkPassword(String(b.password), user.pass));
@@ -1984,6 +2007,7 @@ const BLOCKS_FILE = dataPath('blocks.json');
 const REPORTS_FILE = dataPath('reports.json');
 const SYNC_FILE = dataPath('sync.json');
 const DONATIONS_FILE = dataPath('donations.json');
+const DONATE_FUNNEL_FILE = dataPath('donate-funnel.json');
 const ANNOUNCEMENTS_FILE = dataPath('announcements.json');
 
 const ANNOUNCEMENT_AUDIENCES = new Set(['all', 'keepers', 'keepers_no_tg', 'non_keepers']);
@@ -2164,15 +2188,18 @@ function runGlobalSyncCompaction(nowMs = Date.now()) {
   }
 }
 
-setInterval(() => {
-  runGlobalSyncCompaction();
-}, 24 * 60 * 60 * 1000).unref();
+if (require.main === module) {
+  setInterval(() => {
+    runGlobalSyncCompaction();
+  }, 24 * 60 * 60 * 1000).unref();
+}
 
 function flushAllGatewayStores() {
   try { flushSyncStoreSync(); } catch (e) { console.error('shutdown sync flush failed:', e.message); }
   try { flushLastSeenToUsersSync(); } catch (e) { console.error('shutdown lastSeen flush failed:', e.message); }
   try { if (typeof analyticsStore !== 'undefined' && analyticsStore.flushAll) analyticsStore.flushAll(); } catch (_) {}
   try { if (typeof playbackTelemetry !== 'undefined' && playbackTelemetry.flushAll) playbackTelemetry.flushAll(); } catch (_) {}
+  try { if (typeof donateFunnel !== 'undefined' && donateFunnel.flushAll) donateFunnel.flushAll(); } catch (_) {}
 }
 process.once('beforeExit', flushAllGatewayStores);
 process.once('SIGTERM', () => { flushAllGatewayStores(); process.exit(0); });
@@ -2256,10 +2283,12 @@ function loadReports() {
   }
   return all;
 }
-try { loadReports(); } catch (e) { console.error('report retention cleanup failed:', e.message); }
-setInterval(() => {
+if (require.main === module) {
   try { loadReports(); } catch (e) { console.error('report retention cleanup failed:', e.message); }
-}, 24 * 60 * 60 * 1000).unref();
+  setInterval(() => {
+    try { loadReports(); } catch (e) { console.error('report retention cleanup failed:', e.message); }
+  }, 24 * 60 * 60 * 1000).unref();
+}
 function authUser(req) {
   const { token } = extractAuthToken(req);
   const userId = verifyToken(token);
@@ -3110,6 +3139,41 @@ async function handleProfileSupporter(req, res) {
   return jsonRes(res, result.status, result.body);
 }
 
+function buildDonatePayRecipientHtml({ targetUser, knownPlan, amountRub }) {
+  if (!targetUser || !targetUser.nick) return '';
+  const safeNick = escapeHtml(targetUser.nick);
+  const safeAmount = Math.max(0, Math.round(Number(amountRub) || 0));
+  const qualifiesForKeeper = Boolean(knownPlan && safeAmount >= knownPlan.minRub)
+    || (safeAmount >= MIN_SUPPORTER_RUB && supporterDaysForAmount(safeAmount) > 0);
+  if (knownPlan && qualifiesForKeeper) {
+    return `<p style="font-size:13px;color:#d6d2e4;margin:0 0 14px">Статус <strong>«Хранитель» (${escapeHtml(knownPlan.label)})</strong> будет активирован на аккаунте <strong>${safeNick}</strong>.</p>`;
+  }
+  if (qualifiesForKeeper) {
+    return `<p style="font-size:13px;color:#d6d2e4;margin:0 0 14px">Статус <strong>«Хранитель»</strong> будет зачислен аккаунту <strong>${safeNick}</strong>.</p>`;
+  }
+  return `<p style="font-size:13px;color:#d6d2e4;margin:0 0 14px">Добровольная поддержка серверов от аккаунта <strong>${safeNick}</strong> (без начисления статуса — он выдаётся от ${MIN_SUPPORTER_RUB}&nbsp;₽).</p>`;
+}
+
+async function handleDonateEvent(req, res) {
+  if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
+  if (tooMany(proxyIpHits, 'donate-ev:' + clientIp(req), 30, 60_000)) {
+    return jsonRes(res, 429, { error: 'rate limit' });
+  }
+  const ua = String(req.headers['user-agent'] || '');
+  if (/bot|crawler|spider|headless|lighthouse|bingpreview|yandexbot|googlebot/i.test(ua)) {
+    return jsonRes(res, 200, { ok: true, ignored: 'bot' });
+  }
+  const body = await readBody(req, 4096);
+  if (!body || typeof body !== 'object') return jsonRes(res, 400, { error: 'bad body' });
+  const authed = authUser(req);
+  const enriched = (!body.viewerId && !body.sessionId && authed && Number.isSafeInteger(authed.id) && authed.id > 0)
+    ? { ...body, viewerId: `u:${authed.id}` }
+    : body;
+  const result = donateFunnel.recordEvent(DONATE_FUNNEL_FILE, enriched);
+  if (!result.ok) return jsonRes(res, 400, { error: result.reason || 'invalid' });
+  return jsonRes(res, 200, { ok: true });
+}
+
 async function handleDonateConfig(req, res) {
   if (req.method !== 'GET') return jsonRes(res, 405, { error: 'method' });
   if (tooMany(proxyIpHits, 'donate-cfg:' + clientIp(req), 120, 60_000)) {
@@ -3141,6 +3205,11 @@ async function handleDonatePay(req, res) {
   const rawSum = Number(parsed.searchParams.get('sum') || '250');
   const rawType = parsed.searchParams.get('type') || 'AC';
   const rawPlan = String(parsed.searchParams.get('plan') || '').trim().toLowerCase();
+  const rawChannel = String(parsed.searchParams.get('channel') || parsed.searchParams.get('src') || '').trim().toLowerCase();
+  const rawPlacement = String(parsed.searchParams.get('placement') || parsed.searchParams.get('pl') || '').trim().toLowerCase();
+  const rawIntent = String(parsed.searchParams.get('intentId') || parsed.searchParams.get('intent') || '').trim();
+  const rawViewer = String(parsed.searchParams.get('viewerId') || parsed.searchParams.get('vid') || '').trim();
+  const rawSelectionSource = String(parsed.searchParams.get('selectionSource') || parsed.searchParams.get('sel') || '').trim().toLowerCase();
   const knownPlan = normalizePlusPlan(rawPlan);
   const isPatronMode = rawPlan === 'don';
   const rawUid = Number(parsed.searchParams.get('uid') || '0');
@@ -3164,15 +3233,30 @@ async function handleDonatePay(req, res) {
     successUrl: `${successOrigin}/support${successSuffix}`,
   });
 
+  const effectiveAmountRub = Number(params.get('sum') || 0);
+  const sumLabel = escapeHtml(params.get('sum') || '250');
+  const checkout = donateFunnel.recordCheckout(DONATE_FUNNEL_FILE, {
+    intentId: rawIntent || null,
+    channel: rawChannel || 'unknown',
+    placement: rawPlacement || 'support_page',
+    userId: effectiveUid,
+    amountRub: effectiveAmountRub,
+    viewerId: rawViewer || (effectiveUid > 0 ? `u:${effectiveUid}` : null),
+    selectionSource: rawSelectionSource || null,
+  });
+  // Для гостевых переводов (в т.ч. гостевой QR с ТВ без uid) передаём обезличенный intentId
+  // в метке ЮMoney (`gi_<intentId>`), чтобы вебхук точно сопоставил канал без раскрытия ПДн.
+  if (effectiveUid === 0 && !params.get('label') && checkout && checkout.intentId) {
+    params.set('label', `gi_${checkout.intentId}`);
+  }
   const hiddenInputs = Array.from(params.entries())
     .map(([k, v]) => `<input type="hidden" name="${escapeHtml(k)}" value="${escapeHtml(v)}">`)
     .join('\n    ');
-  const sumLabel = escapeHtml(params.get('sum') || '250');
-  const recipientLine = targetUser && targetUser.nick
-    ? knownPlan
-      ? `<p style="font-size:13px;color:#d6d2e4;margin:0 0 14px">Статус <strong>«Хранитель» (${escapeHtml(knownPlan.label)})</strong> будет активирован на аккаунте <strong>${escapeHtml(targetUser.nick)}</strong>.</p>`
-      : `<p style="font-size:13px;color:#d6d2e4;margin:0 0 14px">Статус <strong>«Хранитель»</strong> будет зачислен аккаунту <strong>${escapeHtml(targetUser.nick)}</strong>.</p>`
-    : '';
+  const recipientLine = buildDonatePayRecipientHtml({
+    targetUser,
+    knownPlan,
+    amountRub: effectiveAmountRub,
+  });
 
   const html = `<!doctype html>
 <html lang="ru">
@@ -3355,12 +3439,17 @@ async function creditVerifiedDonation({
   amountRub,
   netAmountRub,
   rawLabel,
+  paidAt = null,
 }) {
   const now = Date.now();
+  const effectivePaidAt = resolveDelayedPaidAt(paidAt, now);
   let duplicate = false;
+  let payerUserId = null;
+  let payerNick = '';
   let grantedUserId = null;
   let grantedNick = '';
   let grantedDays = 0;
+  let isRepeat = false;
   let paymentResult = null;
   let updatedUserSnapshot = null;
   let record = null;
@@ -3385,6 +3474,14 @@ async function creditVerifiedDonation({
       db = loadUsers();
       const u = db.users.find(x => x.id === userId);
       if (u && !isBanned(u)) {
+        payerUserId = u.id;
+        payerNick = u.nick || '';
+        isRepeat = Boolean(
+          (Number(u.supporterTotalRub) || 0) > 0
+          || (Number(u.patronTotalRub) || 0) > 0
+          || (Number(u.plusMonthsStreak) || 0) > 0
+          || donationsDb.history.some(h => h && Number(h.userId) === u.id),
+        );
         paymentResult = applyVerifiedPayment(u, {
           kind,
           planId,
@@ -3406,15 +3503,26 @@ async function creditVerifiedDonation({
     record = {
       operationId: operationId || `anon_${now}`,
       at: now,
+      paidAt: effectivePaidAt,
       amount: amountRub,
-      userId: grantedUserId,
+      userId: payerUserId,
+      grantedUserId,
+      statusGranted: Boolean(grantedUserId && grantedDays > 0),
       days: grantedUserId ? grantedDays : 0,
       kind: (paymentResult && paymentResult.kind) || 'keeper',
       planId: planId || null,
       provider,
       source: provider,
     };
-    donationsDb.operations[record.operationId] = { at: now, userId: grantedUserId, amount: amountRub, kind: record.kind, provider };
+    donationsDb.operations[record.operationId] = {
+      at: now,
+      paidAt: effectivePaidAt,
+      userId: payerUserId,
+      grantedUserId,
+      amount: amountRub,
+      kind: record.kind,
+      provider,
+    };
     donationsDb.history.push(record);
     if (donationsDb.history.length > 2000) donationsDb.history = donationsDb.history.slice(-2000);
     saveJson(DONATIONS_FILE, donationsDb);
@@ -3438,18 +3546,32 @@ async function creditVerifiedDonation({
     return { duplicate: true, grantedUserId: null, days: 0, kind: 'keeper', record: null };
   }
 
+  const guestIntentMatch = String(rawLabel || '').trim().match(/^gi_([a-zA-Z0-9_-]{4,40})$/);
+  const guestIntentId = guestIntentMatch ? guestIntentMatch[1] : null;
+  donateFunnel.recordConfirmation(DONATE_FUNNEL_FILE, {
+    operationId: record.operationId,
+    intentId: guestIntentId,
+    userId: payerUserId,
+    amountRub,
+    statusGranted: Boolean(grantedUserId && grantedDays > 0),
+    isRepeat,
+    nowMs: now,
+  });
+
   if (updatedUserSnapshot) {
     syncUserTelegramTag(updatedUserSnapshot);
     const dmText = `Спасибо за поддержку серверов! Статус «Хранитель» активен (+${grantedDays} дн.). Тег в @anipulsetv обновлён.`;
     notifyUserTelegramDm(updatedUserSnapshot, dmText);
   }
-  console.log(`[${provider}-webhook] processed:`, { op: record.operationId, amount: amountRub, label: rawLabel || '', kind: record.kind, grantedUserId, days: record.days });
+  console.log(`[${provider}-webhook] processed:`, { op: record.operationId, amount: amountRub, label: rawLabel || '', kind: record.kind, payerUserId, grantedUserId, days: record.days });
 
   const netPart = netAmountRub && netAmountRub !== amountRub ? ` (на счёт ${netAmountRub} ₽)` : '';
   const kindTitle = `Поддержка «Хранитель» (${providerLabel})`;
   const accountLine = grantedUserId
     ? `Аккаунт: ${grantedNick || `id ${grantedUserId}`} (ap_${grantedUserId})\nХранитель: +${record.days} дн.`
-    : `Аккаунт: без привязки (гость${rawLabel ? `, метка: ${rawLabel}` : ''})`;
+    : payerUserId
+      ? `Аккаунт: ${payerNick || `id ${payerUserId}`} (ap_${payerUserId})\nБез статуса «Хранитель» (сумма ниже 50 ₽)`
+      : `Аккаунт: без привязки (гость${rawLabel ? `, метка: ${rawLabel}` : ''})`;
   const alertText = [
     `${kindTitle}: +${amountRub} ₽${netPart}`,
     accountLine,
@@ -3525,6 +3647,7 @@ async function handleYooMoneyWebhook(req, res) {
     amountRub: creditedAmount,
     netAmountRub: verified.amount,
     rawLabel: params.label || '',
+    paidAt: verified.datetimeMs,
   });
   if (result.duplicate) {
     return jsonRes(res, 200, { ok: true, duplicate: true });
@@ -3640,6 +3763,7 @@ async function handleAdmin(req, res) {
     const result = analyticsStore.summary(ANALYTICS_FILE);
     result.registeredUsers = loadUsersReadOnly().users.length;
     result.playback = playbackTelemetry.summary(PLAYBACK_TELEMETRY_FILE);
+    result.donateFunnel = donateFunnel.summary(DONATE_FUNNEL_FILE);
     return jsonRes(res, 200, result);
   }
   if (req.method === 'GET' && req.url.startsWith('/alapi/admin/announcement')) {
@@ -4116,7 +4240,7 @@ async function handleAvatar(req, res) {
 
 // ===== Кастомные аватарки: загрузка своего изображения =====
 const AVATARS_DIR = dataPath('avatars');
-if (!fs.existsSync(AVATARS_DIR)) fs.mkdirSync(AVATARS_DIR, { mode: 0o700 });
+if (require.main === module && !fs.existsSync(AVATARS_DIR)) fs.mkdirSync(AVATARS_DIR, { mode: 0o700 });
 const AVATAR_MAX_B64 = 400 * 1024; // ~300КБ картинки; клиент жмёт до 256x256 JPEG (~20-40КБ)
 
 function jpegDimensions(buf) {
@@ -5693,6 +5817,7 @@ async function route(req, res) {
   if (req.url.startsWith('/alapi/auth/tg-unlink')) return handleTgUnlink(req, res);
   if (req.url.startsWith('/alapi/auth/tg-test')) return handleTgTestPush(req, res);
   if (req.url.startsWith('/alapi/donate/yoomoney-webhook')) return handleYooMoneyWebhook(req, res);
+  if (req.url.startsWith('/alapi/donate/event')) return handleDonateEvent(req, res);
   if (req.url.startsWith('/alapi/donate/pay')) return handleDonatePay(req, res);
   if (req.url.startsWith('/alapi/donate/config')) return handleDonateConfig(req, res);
   if (req.url.startsWith('/alapi/bugreport')) return handleBugReport(req, res);
@@ -5801,7 +5926,9 @@ async function route(req, res) {
       res.writeHead(429, { 'Content-Type': 'application/json; charset=utf-8', 'Retry-After': '60' });
       return res.end(JSON.stringify({ error: 'too many proxy requests' }));
     }
-    res.writeHead(hit.status, safeProxyHeaders(hit.ctype, { cacheHit: true }));
+    const hitHeaders = safeProxyHeaders(hit.ctype, { cacheHit: true });
+    if (hit.status !== 200) hitHeaders['Cache-Control'] = 'no-store';
+    res.writeHead(hit.status, hitHeaders);
     return res.end(maybeEdgeRewrite(hit.body));
   }
   const proxyLimit = isDirectLoopback ? 1200 : 300;
@@ -5812,7 +5939,7 @@ async function route(req, res) {
 
   // Сходить к источнику и положить удачный ответ в кэш. Один запрос на адрес,
   // сколько бы клиентов его ни ждали. Результат: { ok, body, ctype, noStore }
-  // или { ok: false, status, error, retryAfter }.
+  // или { ok: false, status, error, retryAfter, definitive }.
   const isImage = policy.kind === 'image';
   const load = () => {
     let pending = proxyInflight.get(target);
@@ -5866,7 +5993,19 @@ async function route(req, res) {
           exp: negExp,
           staleUntil: negExp,
         });
-        return { ok: false, status: 404, error: 'not found' };
+        return { ok: false, status: 404, error: 'not found', definitive: true };
+      }
+      if (r.status === 404 || r.status === 410) {
+        // Подтверждённое удаление/отсутствие ресурса немедленно сбрасывает устаревшую 200-копию
+        // и связанные записи карточки, чтобы stale 200 никогда не маскировал 404/410.
+        store.delete(target);
+        evictAnimeDetailCacheEntries(store, alias, normalizedUrl.pathname);
+        return {
+          ok: false,
+          status: r.status,
+          error: r.status === 410 ? 'gone' : 'not found',
+          definitive: true,
+        };
       }
       if (r.status < 200 || r.status >= 300) {
         return { ok: false, status: r.status >= 400 && r.status <= 599 ? r.status : 502, error: 'upstream request failed' };
@@ -5894,7 +6033,9 @@ async function route(req, res) {
         const filtered = filterBlockedAnimePayload(normalizedUrl.pathname, body);
         if (filtered) {
           if (filtered.blockedSingle) {
-            return { ok: false, status: 404, error: 'not found' };
+            store.delete(target);
+            evictAnimeDetailCacheEntries(store, alias, normalizedUrl.pathname);
+            return { ok: false, status: 404, error: 'not found', definitive: true };
           }
           body = filtered.body;
         }
@@ -5917,46 +6058,182 @@ async function route(req, res) {
     return pending;
   };
 
-  // Устаревшая копия есть — отдаём её сразу, а свежую подтягиваем в фоне:
-  // человек не ждёт ни очереди к Shikimori, ни его отказа, а кэш обновится
-  // к следующему заходу. Устаревшее описание лучше упавшей карточки.
-  const stale = store.getStale(target);
-  if (stale && stale.status === 200) {
-    res.writeHead(200, { ...safeProxyHeaders(stale.ctype), 'X-Cache': 'STALE' });
-    res.end(maybeEdgeRewrite(stale.body));
-    if (!proxyInflight.has(target) && Date.now() >= (stale.nextRefreshAt || 0)) {
-      triggerStaleRefresh(stale, load, {
-        onError: (e) => console.error('proxy refresh error:', alias, e.message),
-      });
-    }
-    return;
-  }
-
   try {
-    const result = await load();
-    if (!result.ok) {
-      const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
-      if (result.retryAfter) headers['Retry-After'] = result.retryAfter;
-      res.writeHead(result.status, headers);
-      return res.end(JSON.stringify({ error: result.error }));
-    }
-    if (result.noStore) {
-      res.writeHead(200, { 'Content-Type': result.ctype, 'Cache-Control': 'no-store' });
-      return res.end(maybeEdgeRewrite(result.body));
-    }
-    res.writeHead(200, safeProxyHeaders(result.ctype));
-    return res.end(maybeEdgeRewrite(result.body));
+    const resolved = await resolveProxyWithCache({
+      alias,
+      target,
+      pathname: normalizedUrl.pathname,
+      store,
+      inflightMap: proxyInflight,
+      load,
+      onRefreshError: (e) => console.error('proxy refresh error:', alias, e.message),
+    });
+    res.writeHead(resolved.status, resolved.headers);
+    return res.end(maybeEdgeRewrite(resolved.body));
   } catch (e) {
     console.error('proxy error:', alias, e.message);
     res.writeHead(502);
     res.end('gateway error');
   }
 }
-// Страховка на случай промисов вне запросов (таймеры, почта): лог вместо падения процесса.
-process.on('unhandledRejection', (e) => console.error('unhandledRejection:', e));
-const LISTEN_PORT = Number(process.env.ANIPULSE_PORT || 8090);
-server.listen(LISTEN_PORT, '127.0.0.1', () => console.log(`AniPulse gateway on 127.0.0.1:${LISTEN_PORT}`));
-server.headersTimeout = 15_000;
-server.requestTimeout = 30_000;
-server.keepAliveTimeout = 5_000;
-server.maxRequestsPerSocket = 100;
+
+function isShikimoriAnimeDetailPath(alias, pathname) {
+  return alias === 'shikimori' && /^\/api\/animes\/\d+$/.test(String(pathname || ''));
+}
+
+function evictAnimeDetailCacheEntries(store, alias, pathname) {
+  if (!store || typeof store.delete !== 'function' || alias !== 'shikimori') return;
+  const m = String(pathname || '').match(/^\/api\/animes\/(\d+)$/);
+  if (!m) return;
+  const base = `${UPSTREAMS.shikimori}/api/animes/${m[1]}`;
+  store.delete(base);
+  store.delete(`${base}/related`);
+  store.delete(`${base}/similar`);
+  store.delete(`${base}/franchise`);
+}
+
+function swrRefreshBackoffMs() {
+  const raw = process.env.ANIPULSE_SWR_BACKOFF_MS;
+  if (raw !== undefined) {
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 0) return n;
+  }
+  return SWR_REFRESH_BACKOFF_MS;
+}
+
+/**
+ * Единая машина состояний кэша и SWR шлюза для переходов 200->404, 404->200,
+ * 200->410 и 200->503->200:
+ * - просроченные карточки `/api/animes/<id>` синхронно ревалидируют источник
+ *   (singleflight), сбрасывают stale 200 на подтверждённом 404/410 и возвращают
+ *   stale 200 (`X-Cache: STALE`, `X-Anipulse-Stale: 1`, `Cache-Control: no-store`)
+ *   только при временных ошибках (429/5xx/сеть) или в окне backoff;
+ * - списки и изображения отдают stale сразу и обновляются в фоне через
+ *   `triggerStaleRefresh(stale, load, ...)`, при этом 404/410 также сбрасывает кэш.
+ */
+async function resolveProxyWithCache({
+  alias,
+  target,
+  pathname,
+  store,
+  inflightMap,
+  load,
+  now = () => Date.now(),
+  backoffMs = swrRefreshBackoffMs(),
+  onRefreshError = null,
+}) {
+  const hit = store.get(target, now());
+  if (hit) {
+    const headers = safeProxyHeaders(hit.ctype, { cacheHit: true });
+    if (hit.status !== 200) headers['Cache-Control'] = 'no-store';
+    return { status: hit.status, headers, body: hit.body };
+  }
+
+  const stale = store.getStale(target, now());
+  if (stale && stale.status !== 200) {
+    // Устаревшая отрицательная запись не должна мешать восстановлению ресурса.
+    store.delete(target);
+  }
+  if (stale && stale.status === 200) {
+    if (isShikimoriAnimeDetailPath(alias, pathname)) {
+      if (now() < (stale.nextRefreshAt || 0)) {
+        return {
+          status: 200,
+          headers: {
+            ...safeProxyHeaders(stale.ctype),
+            'X-Cache': 'STALE',
+            'X-Anipulse-Stale': '1',
+            'Cache-Control': 'no-store',
+          },
+          body: stale.body,
+        };
+      }
+      try {
+        const result = await load();
+        if (result && result.ok) {
+          const headers = result.noStore
+            ? { 'Content-Type': result.ctype, 'Cache-Control': 'no-store', 'X-Cache': 'MISS' }
+            : { ...safeProxyHeaders(result.ctype), 'X-Cache': 'MISS' };
+          return { status: 200, headers, body: result.body };
+        }
+        if (result && result.definitive) {
+          store.delete(target);
+          evictAnimeDetailCacheEntries(store, alias, pathname);
+          const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Cache': 'MISS' };
+          if (result.retryAfter) headers['Retry-After'] = result.retryAfter;
+          return {
+            status: result.status,
+            headers,
+            body: Buffer.from(JSON.stringify({ error: result.error })),
+          };
+        }
+        stale.nextRefreshAt = now() + backoffMs;
+      } catch (err) {
+        stale.nextRefreshAt = now() + backoffMs;
+        if (typeof onRefreshError === 'function') onRefreshError(err);
+      }
+      return {
+        status: 200,
+        headers: {
+          ...safeProxyHeaders(stale.ctype),
+          'X-Cache': 'STALE',
+          'X-Anipulse-Stale': '1',
+          'Cache-Control': 'no-store',
+        },
+        body: stale.body,
+      };
+    }
+
+    if (!inflightMap.has(target) && now() >= (stale.nextRefreshAt || 0)) {
+      triggerStaleRefresh(stale, load, {
+        now,
+        backoffMs,
+        onError: onRefreshError,
+      });
+    }
+    return {
+      status: 200,
+      headers: {
+        ...safeProxyHeaders(stale.ctype),
+        'X-Cache': 'STALE',
+        'X-Anipulse-Stale': '1',
+        'Cache-Control': 'no-store',
+      },
+      body: stale.body,
+    };
+  }
+
+  const result = await load();
+  if (!result || !result.ok) {
+    const status = (result && result.status) || 502;
+    const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Cache': 'MISS' };
+    if (result && result.retryAfter) headers['Retry-After'] = result.retryAfter;
+    return {
+      status,
+      headers,
+      body: Buffer.from(JSON.stringify({ error: (result && result.error) || 'upstream request failed' })),
+    };
+  }
+  const headers = result.noStore
+    ? { 'Content-Type': result.ctype, 'Cache-Control': 'no-store', 'X-Cache': 'MISS' }
+    : { ...safeProxyHeaders(result.ctype), 'X-Cache': 'MISS' };
+  return { status: 200, headers, body: result.body };
+}
+
+if (require.main === module) {
+  // Страховка на случай промисов вне запросов (таймеры, почта): лог вместо падения процесса.
+  process.on('unhandledRejection', (e) => console.error('unhandledRejection:', e));
+  const LISTEN_PORT = Number(process.env.ANIPULSE_PORT || 8090);
+  server.listen(LISTEN_PORT, '127.0.0.1', () => console.log(`AniPulse gateway on 127.0.0.1:${LISTEN_PORT}`));
+  server.headersTimeout = 15_000;
+  server.requestTimeout = 30_000;
+  server.keepAliveTimeout = 5_000;
+  server.maxRequestsPerSocket = 100;
+}
+
+module.exports = {
+  buildDonatePayRecipientHtml,
+  evictAnimeDetailCacheEntries,
+  isShikimoriAnimeDetailPath,
+  resolveProxyWithCache,
+};

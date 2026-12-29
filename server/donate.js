@@ -18,7 +18,9 @@ const ACCENT_THEMES = ['default', 'oled', 'kitsune', 'neon', 'sakura', 'crimson'
 const BANNER_PRESETS = ['none', 'tokyo', 'shrine', 'cyber', 'sakura', 'cosmos', 'moon', 'custom'];
 const DEFAULT_FRAME = 'kitsune';
 
+const MIN_DONATE_RUB = 10;
 const MIN_SUPPORTER_RUB = 50;
+const MAX_DELAYED_CONFIRM_MS = 7 * DAY_MS;
 const PATRON_PERMANENT_RUB = 500;
 const PATRON_BONUS_PLUS_RUB = 500;
 const PATRON_BONUS_PLUS_DAYS = 30;
@@ -128,7 +130,29 @@ function moscowMonthBounds(nowMs = Date.now()) {
   const month = mskDate.getUTCMonth();
   const startMs = Date.UTC(year, month, 1, 0, 0, 0) - mskOffsetMs;
   const endMs = Date.UTC(year, month + 1, 1, 0, 0, 0) - mskOffsetMs;
-  return { startMs, endMs, label: RU_MONTHS_NOMINATIVE[month] || '' };
+  const monthKey = `${year}-${String(month + 1).padStart(2, '0')}`;
+  return { startMs, endMs, label: RU_MONTHS_NOMINATIVE[month] || '', monthKey };
+}
+
+/**
+ * Определяет фактическое время платежа для отнесения к календарному месяцу МСК:
+ * если вебхук пришёл с задержкой (до 7 суток), приоритет у проверенного `paidAt`.
+ */
+function resolveDelayedPaidAt(rawPaidAtMs, nowMs = Date.now()) {
+  const ts = Number(rawPaidAtMs);
+  if (!Number.isFinite(ts) || ts <= 0) return nowMs;
+  if (ts > nowMs + 10 * 60 * 1000) return nowMs;
+  if (nowMs - ts > MAX_DELAYED_CONFIRM_MS) return nowMs;
+  return ts;
+}
+
+/** Время операции для месячной сводки: сначала фактический `paidAt`, затем `at`. */
+function resolveOperationTimestampMs(item) {
+  if (!item || typeof item !== 'object') return 0;
+  const paidAt = Number(item.paidAt);
+  if (Number.isFinite(paidAt) && paidAt > 0) return paidAt;
+  const at = Number(item.at);
+  return Number.isFinite(at) && at > 0 ? at : 0;
 }
 
 /**
@@ -277,12 +301,15 @@ function verifyYooMoneyNotification(params, secret, options = {}) {
     withdrawAmount = Math.min(withdrawAmount, maxAllowedWithdraw);
   }
   const meta = parseDonateLabelMeta(params.label);
+  const parsedDt = params.datetime ? Date.parse(String(params.datetime)) : NaN;
+  const datetimeMs = Number.isFinite(parsedDt) && parsedDt > 0 ? parsedDt : null;
   return {
     ok: true,
     isTest,
     operationId,
     amount,
     withdrawAmount,
+    datetimeMs,
     userId: meta.userId,
     kind: meta.kind,
     planId: meta.planId,
@@ -523,6 +550,7 @@ function resolveStretchGoals(collectedRub, baseGoalRub = DEFAULT_MONTHLY_GOAL_RU
     monthlyStage: current.stage,
     monthlyStageTitle: current.title,
     monthlyPercent: Math.min(100, Math.round((collectedRub / current.rub) * 100)),
+    allReached: collectedRub >= stages[stages.length - 1].rub,
     monthlyStages: stages.map(s => ({
       ...s,
       reached: collectedRub >= s.rub,
@@ -532,8 +560,9 @@ function resolveStretchGoals(collectedRub, baseGoalRub = DEFAULT_MONTHLY_GOAL_RU
 
 /**
  * Собирает публичную сводку для `/alapi/donate/config`:
- * ступенчатый прогресс серверов/развития за текущий месяц (без раскрытия личных сумм),
- * варианты сроков статуса «Хранитель», число поддержавших за 30 дней и доска «Хранителей AniPulse».
+ * ступенчатый прогресс серверов/развития за текущий месяц МСК (без раскрытия личных сумм),
+ * раздельные счётчики (операции месяца, уникальные аккаунты месяца, гостевые операции,
+ * действующие Хранители), варианты сроков и доска «Хранителей AniPulse».
  */
 function buildDonateSummary(
   users,
@@ -541,19 +570,29 @@ function buildDonateSummary(
   { nowMs = Date.now(), avatarOf, isBanned, monthlyGoalRub = DEFAULT_MONTHLY_GOAL_RUB } = {},
 ) {
   const monthCutoff = nowMs - 30 * DAY_MS;
-  const { startMs: calMonthStart, endMs: calMonthEnd, label: monthlyLabel } = moscowMonthBounds(nowMs);
+  const { startMs: calMonthStart, endMs: calMonthEnd, label: monthlyLabel, monthKey } = moscowMonthBounds(nowMs);
   const history = Array.isArray(donationsDb?.history) ? donationsDb.history : [];
   const monthlyUnique = new Set();
+  const monthAccounts = new Set();
+  let operationsThisMonth = 0;
+  let guestOperationsThisMonth = 0;
   let monthlyCollectedRaw = 0;
 
   for (const item of history) {
     if (!item) continue;
-    const at = Number(item.at) || 0;
-    if (at >= monthCutoff) {
+    const opTs = resolveOperationTimestampMs(item);
+    if (opTs >= monthCutoff) {
       const key = item.userId ? `u:${item.userId}` : `op:${item.operationId}`;
       monthlyUnique.add(key);
     }
-    if (at >= calMonthStart && at < calMonthEnd) {
+    if (opTs >= calMonthStart && opTs < calMonthEnd) {
+      operationsThisMonth += 1;
+      const uid = Number(item.userId);
+      if (Number.isSafeInteger(uid) && uid > 0) {
+        monthAccounts.add(uid);
+      } else {
+        guestOperationsThisMonth += 1;
+      }
       const rub = Number(item.withdrawAmount || item.amount || 0);
       if (Number.isFinite(rub) && rub > 0) {
         monthlyCollectedRaw += rub;
@@ -562,12 +601,14 @@ function buildDonateSummary(
   }
 
   const supporters = [];
+  let activeKeepersCount = 0;
   for (const u of (Array.isArray(users) ? users : [])) {
     if (!u || !u.id) continue;
     if (isBanned && isBanned(u)) continue;
     const info = supporterPublicInfo(u, nowMs);
     // Бесплатный 3-дневный авто-триал даёт оформление, но не выводит на доску Хранителей Главной.
     if (!info.patronActive) continue;
+    activeKeepersCount += 1;
     monthlyUnique.add(`u:${u.id}`);
     if (info.hideName) continue;
     const av = avatarOf ? avatarOf(u) : (Number(u.avatar) || 0);
@@ -597,6 +638,15 @@ function buildDonateSummary(
   return {
     monthlySupporters,
     showMonthlyCount: monthlySupporters >= MONTHLY_COUNT_THRESHOLD,
+    monthKey,
+    minDonateRub: MIN_DONATE_RUB,
+    keeperThresholdRub: MIN_SUPPORTER_RUB,
+    operationsThisMonth,
+    accountsThisMonth: monthAccounts.size,
+    guestOperationsThisMonth,
+    activeKeepersCount,
+    publicKeepersCount: supporters.length,
+    allMonthlyStagesReached: stretch.allReached,
     monthlyCollectedRub,
     monthlyGoalRub: stretch.monthlyGoalRub,
     monthlyBaseGoalRub: stretch.monthlyBaseGoalRub,
@@ -660,7 +710,9 @@ module.exports = {
   ACCENT_THEMES,
   BANNER_PRESETS,
   DEFAULT_FRAME,
+  MIN_DONATE_RUB,
   MIN_SUPPORTER_RUB,
+  MAX_DELAYED_CONFIRM_MS,
   PATRON_PERMANENT_RUB,
   PATRON_BONUS_PLUS_RUB,
   PATRON_BONUS_PLUS_DAYS,
@@ -673,6 +725,9 @@ module.exports = {
   normalizeSupporterFrame,
   normalizeAccentTheme,
   normalizeBannerPreset,
+  moscowMonthBounds,
+  resolveDelayedPaidAt,
+  resolveOperationTimestampMs,
   parseDonateLabel,
   parseDonateLabelMeta,
   supporterDaysForAmount,

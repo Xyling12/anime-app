@@ -495,3 +495,175 @@ test('unified timed Keeper revokes status, theme, banner, board and TG tag immed
   const boardTrial = buildDonateSummary([trialUser], { history: [] }, { nowMs: now + 1000 });
   assert.equal(boardTrial.supporters.length, 0);
 });
+
+test('SUP-01 separates operations, accounts, guests, active Keepers, handles 10/49/50/199 thresholds and Moscow month rollover with delayed confirmation', async () => {
+  const {
+    MIN_DONATE_RUB,
+    MIN_SUPPORTER_RUB,
+    moscowMonthBounds,
+    resolveDelayedPaidAt,
+    applyVerifiedPayment,
+  } = require('../donate');
+
+  assert.equal(MIN_DONATE_RUB, 10);
+  assert.equal(MIN_SUPPORTER_RUB, 50);
+  assert.equal(supporterDaysForAmount(10), 0);
+  assert.equal(supporterDaysForAmount(49), 0);
+  assert.equal(supporterDaysForAmount(50), 8);
+  assert.equal(supporterDaysForAmount(199), 30);
+
+  // 10 ₽ и 49 ₽ на авторизованном аккаунте НЕ начисляют статус Хранителя
+  const u10 = { id: 501, nick: 'SmallDonor' };
+  const r10 = applyVerifiedPayment(u10, { kind: 'patron', amountRub: 10, nowMs: Date.UTC(2026, 11, 20) });
+  assert.equal(r10.applied, false);
+  assert.equal(r10.days, 0);
+  const r49 = applyVerifiedPayment(u10, { kind: 'patron', amountRub: 49, nowMs: Date.UTC(2026, 11, 20) });
+  assert.equal(r49.applied, false);
+  assert.equal(r49.days, 0);
+  const r50 = applyVerifiedPayment(u10, { kind: 'patron', amountRub: 50, nowMs: Date.UTC(2026, 11, 20) });
+  assert.equal(r50.applied, true);
+  assert.equal(r50.days, 8);
+
+  // Граница месяца по Europe/Moscow:
+  // 2026-12-31T20:55:00Z == 2026-12-31 23:55 МСК (декабрь)
+  // 2026-12-31T21:05:00Z == 2027-01-01 00:05 МСК (январь)
+  const decLatePaidAt = Date.UTC(2026, 11, 31, 20, 55, 0);
+  const janEarlyWebhookAt = Date.UTC(2026, 11, 31, 21, 5, 0);
+  const janMidNow = Date.UTC(2027, 0, 10, 12, 0, 0);
+  assert.equal(moscowMonthBounds(decLatePaidAt).monthKey, '2026-12');
+  assert.equal(moscowMonthBounds(janEarlyWebhookAt).monthKey, '2027-01');
+  // Отложенный вебхук (10 минут задержки) сохраняет исходный paidAt декабря
+  assert.equal(resolveDelayedPaidAt(decLatePaidAt, janEarlyWebhookAt), decLatePaidAt);
+
+  const users = [
+    { id: 10, nick: 'VisibleKeeper', avatar: 1, supporterUntil: janMidNow + 20 * 86400_000, paidKeeper: true, supporterTotalRub: 199 },
+    { id: 11, nick: 'HiddenKeeper', avatar: 2, supporterUntil: janMidNow + 20 * 86400_000, paidKeeper: true, supporterTotalRub: 499, supporterHideName: true },
+    { id: 12, nick: 'FreeTrial', avatar: 3, plusUntil: janMidNow + 2 * 86400_000, lastGrantIsTrial: true },
+  ];
+  const donationsDb = {
+    history: [
+      // Отложенное подтверждение декабрьского платежа, пришедшее в январе — должно остаться в 2026-12
+      { operationId: 'op-dec-delayed', userId: 10, amount: 199, paidAt: decLatePaidAt, at: janEarlyWebhookAt },
+      // Две операции одного аккаунта в январе (49 ₽ + 199 ₽) + одна гостевая операция (10 ₽)
+      { operationId: 'op-jan-acc-49', userId: 10, amount: 49, paidAt: Date.UTC(2027, 0, 2, 10, 0, 0), at: Date.UTC(2027, 0, 2, 10, 0, 0) },
+      { operationId: 'op-jan-acc-199', userId: 10, amount: 199, paidAt: Date.UTC(2027, 0, 5, 10, 0, 0), at: Date.UTC(2027, 0, 5, 10, 0, 0) },
+      { operationId: 'op-jan-guest-10', userId: null, amount: 10, paidAt: Date.UTC(2027, 0, 6, 10, 0, 0), at: Date.UTC(2027, 0, 6, 10, 0, 0) },
+    ],
+  };
+
+  const decSummary = buildDonateSummary(users, donationsDb, { nowMs: decLatePaidAt + 60_000 });
+  assert.equal(decSummary.monthKey, '2026-12');
+  assert.equal(decSummary.monthlyCollectedRub, 199);
+  assert.equal(decSummary.operationsThisMonth, 1);
+  assert.equal(decSummary.accountsThisMonth, 1);
+  assert.equal(decSummary.guestOperationsThisMonth, 0);
+
+  const janSummary = buildDonateSummary(users, donationsDb, { nowMs: janMidNow });
+  assert.equal(janSummary.monthKey, '2027-01');
+  assert.equal(janSummary.monthlyCollectedRub, 258); // 49 + 199 + 10 (без отложенного декабрьского 199!)
+  assert.equal(janSummary.operationsThisMonth, 3);
+  assert.equal(janSummary.accountsThisMonth, 1);
+  assert.equal(janSummary.guestOperationsThisMonth, 1);
+  assert.equal(janSummary.activeKeepersCount, 2); // VisibleKeeper + HiddenKeeper (без FreeTrial)
+  assert.equal(janSummary.publicKeepersCount, 1); // только VisibleKeeper на доске
+  assert.equal(janSummary.minDonateRub, 10);
+  assert.equal(janSummary.keeperThresholdRub, 50);
+  assert.equal(janSummary.allMonthlyStagesReached, false);
+
+  // Проверка состояния «все этапы закрыты» (>= 10 000 ₽)
+  const fullSummary = buildDonateSummary(users, {
+    history: [{ operationId: 'op-big', userId: 10, amount: 10500, paidAt: janMidNow - 1000, at: janMidNow }],
+  }, { nowMs: janMidNow });
+  assert.equal(fullSummary.allMonthlyStagesReached, true);
+
+  // Интеграционная проверка через живой шлюз: гость (10 ₽) и авторизованный (49 ₽) без статуса Хранителя
+  const nowIso = new Date().toISOString();
+  const guestPayload = {
+    notification_type: 'card-incoming',
+    operation_id: 'op-sup01-guest-10',
+    amount: '10.00',
+    currency: '643',
+    datetime: nowIso,
+    sender: '',
+    codepro: 'false',
+    label: '',
+  };
+  guestPayload.sign = computeYooMoneySign(guestPayload, fixtureKey);
+  const gRes = await fetch(baseUrl + '/alapi/donate/yoomoney-webhook', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(guestPayload).toString(),
+  });
+  assert.equal(gRes.status, 200);
+  const gJson = await gRes.json();
+  assert.equal(gJson.grantedUserId, null);
+  assert.equal(gJson.days, 0);
+
+  const lowAuthPayload = {
+    notification_type: 'card-incoming',
+    operation_id: 'op-sup01-auth-49',
+    amount: '49.00',
+    currency: '643',
+    datetime: nowIso,
+    sender: '',
+    codepro: 'false',
+    label: 'ap_2_don',
+  };
+  lowAuthPayload.sign = computeYooMoneySign(lowAuthPayload, fixtureKey);
+  const aRes = await fetch(baseUrl + '/alapi/donate/yoomoney-webhook', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(lowAuthPayload).toString(),
+  });
+  assert.equal(aRes.status, 200);
+  const aJson = await aRes.json();
+  assert.equal(aJson.grantedUserId, null);
+  assert.equal(aJson.days, 0);
+
+  const cfgAfter = await api('/alapi/donate/config', 'GET');
+  assert.equal(cfgAfter.status, 200);
+  assert.equal(cfgAfter.json.minDonateRub, 10);
+  assert.equal(cfgAfter.json.keeperThresholdRub, 50);
+  assert.ok(cfgAfter.json.guestOperationsThisMonth >= 1);
+  assert.ok(cfgAfter.json.accountsThisMonth >= 1);
+  assert.ok(cfgAfter.json.operationsThisMonth >= 2);
+});
+
+test('SUP-01: /alapi/donate/pay promises «Хранитель» only when amount >= 50 RUB and recipient username is present', async () => {
+  const fetchPayHtml = async (query, token) => {
+    const res = await fetch(`${baseUrl}/alapi/donate/pay?${query}`, {
+      headers: token ? { authorization: `Bearer ${token}` } : {},
+    });
+    assert.equal(res.status, 200);
+    return res.text();
+  };
+
+  // С авторизованным пользователем (username = SupporterFan):
+  // 10 ₽ и 49 ₽ НЕ обещают «Хранитель», но указывают аккаунт и порог 50 ₽.
+  for (const smallSum of [10, 49]) {
+    const html = await fetchPayHtml(`sum=${smallSum}&plan=don`, tokenUser1);
+    assert.match(html, /SupporterFan/);
+    assert.doesNotMatch(html, /Хранитель/, `sum=${smallSum} must not promise Хранитель`);
+    assert.match(html, /50(?:&nbsp;|\s)₽/);
+  }
+
+  // 50 ₽ (своя сумма на границе порога) и 199 ₽ (тариф и своя сумма) обещают «Хранитель».
+  const html50 = await fetchPayHtml('sum=50&plan=don', tokenUser1);
+  assert.match(html50, /SupporterFan/);
+  assert.match(html50, /Хранитель/);
+
+  const html199Custom = await fetchPayHtml('sum=199&plan=don', tokenUser1);
+  assert.match(html199Custom, /SupporterFan/);
+  assert.match(html199Custom, /Хранитель/);
+
+  const html199Plan = await fetchPayHtml('sum=199&plan=plus1m', tokenUser1);
+  assert.match(html199Plan, /SupporterFan/);
+  assert.match(html199Plan, /Хранитель.*1 месяц/);
+
+  // Без авторизации (гость): для 10, 49, 50 и 199 ₽ нет ни имени получателя, ни обещания «Хранитель».
+  for (const sum of [10, 49, 50, 199]) {
+    const html = await fetchPayHtml(`sum=${sum}&plan=don`, null);
+    assert.doesNotMatch(html, /SupporterFan/);
+    assert.doesNotMatch(html, /Хранитель/, `guest sum=${sum} must not promise Хранитель`);
+  }
+});

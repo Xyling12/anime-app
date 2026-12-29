@@ -70,6 +70,12 @@ test('sanitizeEvent соблюдает белый список, вырезает
   assert.equal(telemetry.sanitizeEvent(makeEvent({ outcome: 'hacked' }), BASE_TS), null);
   assert.equal(telemetry.sanitizeEvent(makeEvent({ animeId: 0 }), BASE_TS), null);
   assert.equal(telemetry.sanitizeEvent(makeEvent({ episode: -1 }), BASE_TS), null);
+  assert.equal(telemetry.sanitizeEvent(makeEvent({ stallSeq: 1 }), BASE_TS)?.stallSeq, 1);
+  assert.equal(telemetry.sanitizeEvent(makeEvent({ stallSeq: 0 }), BASE_TS), null);
+  assert.equal(telemetry.sanitizeEvent(makeEvent({ stallSeq: -2 }), BASE_TS), null);
+  assert.equal(telemetry.sanitizeEvent(makeEvent({ stallSeq: 1.5 }), BASE_TS), null);
+  assert.equal(telemetry.sanitizeEvent(makeEvent({ stallSeq: 1001 }), BASE_TS), null);
+  assert.equal(telemetry.sanitizeEvent(makeEvent({ stallSeq: '1.m3u8' }), BASE_TS), null);
 });
 
 test('агрегация знаменателя, исходов, TTFF p50/p95, зависаний на 1 000 стартов, восстановления и разрезов', () => {
@@ -188,6 +194,321 @@ test('prune ограничивает число активных попыток 
   assert.equal('2025-01-01' in store.days, false);
   assert.equal(telemetry.dayKey(BASE_TS) in store.days, true);
   assert.deepEqual(Object.keys(store.attempts).sort(), ['at_mid_2222222222222222', 'at_new_3333333333333333']);
+});
+
+function assertBreakdownsMatchTotal(period) {
+  for (const name of ['bySource', 'byQuality', 'byDevice', 'byPlayerType']) {
+    const entries = Object.values(period[name]);
+    const sum = (field) => entries.reduce((acc, item) => acc + item[field], 0);
+    assert.equal(sum('attempts'), period.attempts, `${name}.attempts != total.attempts`);
+    assert.equal(sum('firstFrames'), period.firstFrames, `${name}.firstFrames != total.firstFrames`);
+    assert.equal(sum('stalls'), period.stalls, `${name}.stalls != total.stalls`);
+    assert.equal(sum('recovered'), period.recovered, `${name}.recovered != total.recovered`);
+    assert.equal(sum('unrecoveredStalls'), period.unrecoveredStalls, `${name}.unrecoveredStalls != total.unrecoveredStalls`);
+    assert.equal(sum('retries'), period.retries, `${name}.retries != total.retries`);
+    assert.equal(sum('qualityDowngrades'), period.qualityDowngrades, `${name}.qualityDowngrades != total.qualityDowngrades`);
+    for (const outcomeKey of [...telemetry.ALLOWED_OUTCOMES, 'in_progress']) {
+      const outcomeSum = entries.reduce((acc, item) => acc + (item.outcomes[outcomeKey] || 0), 0);
+      assert.equal(outcomeSum, period.outcomes[outcomeKey], `${name}.outcomes.${outcomeKey} != total`);
+    }
+  }
+}
+
+test('дедупликация и перестановка stall_12s/recovered/exit (с stallSeq и без него) сходятся глобально и во всех разрезах', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'anipulse-playback-dedup-'));
+  try {
+    const runSequence = (name, seqEvents) => {
+      const file = path.join(dir, `${name}.json`);
+      for (const e of seqEvents) {
+        telemetry.record(file, e, BASE_TS + 60_000);
+      }
+      const period = telemetry.summary(file, BASE_TS + 60_000).last7Days;
+      assertBreakdownsMatchTotal(period);
+      return period;
+    };
+
+    for (const withSeq of [false, true]) {
+      const suffix = withSeq ? 'seq' : 'legacy';
+      const aid = `at_dedup_${suffix}_11111111`;
+      const base = {
+        attemptId: aid,
+        animeId: 100,
+        episode: 1,
+        source: 'kodik',
+        quality: '720',
+        playerType: 'hls',
+        deviceType: 'web_desktop',
+      };
+      const start = makeEvent({ ...base, action: 'attempt_start', ts: BASE_TS });
+      const first = makeEvent({ ...base, action: 'first_frame', ttffMs: 200, outcome: 'playing', ts: BASE_TS + 200 });
+      const stall = makeEvent({
+        ...base,
+        action: 'stall_12s',
+        ttffMs: 200,
+        ...(withSeq ? { stallSeq: 1 } : {}),
+        stallCount: 1,
+        recoveredCount: 0,
+        outcome: 'playing',
+        ts: BASE_TS + 13_000,
+      });
+      const recovery = makeEvent({
+        ...base,
+        action: 'recovered',
+        ttffMs: 200,
+        ...(withSeq ? { stallSeq: 1 } : {}),
+        stallCount: 1,
+        recoveredCount: 1,
+        outcome: 'playing',
+        ts: BASE_TS + 19_000,
+      });
+
+      for (const [label, tail] of [
+        ['regular', [stall, recovery]],
+        ['duplicate_stall', [stall, stall, recovery]],
+        ['duplicate_recovery', [stall, recovery, recovery]],
+        ['reordered', [recovery, stall]],
+        ['reordered_and_duplicated', [recovery, stall, stall, recovery]],
+      ]) {
+        const res = runSequence(`${suffix}_${label}`, [start, first, ...tail]);
+        assert.equal(res.stalls, 1, `${suffix}/${label} stalls`);
+        assert.equal(res.recovered, 1, `${suffix}/${label} recovered`);
+        assert.equal(res.unrecoveredStalls, 0, `${suffix}/${label} unrecoveredStalls`);
+        assert.equal(res.stalledAttempts, 1, `${suffix}/${label} stalledAttempts`);
+        assert.equal(res.midPlaybackStalls, 1, `${suffix}/${label} midPlaybackStalls`);
+        assert.equal(res.preFirstFrameStalls, 0, `${suffix}/${label} preFirstFrameStalls`);
+        assert.equal(res.byPlayerType.hls.stalls, 1);
+        assert.equal(res.byPlayerType.hls.unrecoveredStalls, 0);
+        assert.equal(res.bySource.kodik.stalls, 1);
+        assert.equal(res.bySource.kodik.unrecoveredStalls, 0);
+        assert.equal(res.byQuality['720'].stalls, 1);
+        assert.equal(res.byQuality['720'].unrecoveredStalls, 0);
+        assert.equal(res.byDevice.web_desktop.stalls, 1);
+        assert.equal(res.byDevice.web_desktop.unrecoveredStalls, 0);
+      }
+    }
+
+    // Многократные зависания (#1 восстановлено, #2 не восстановлено, #3 восстановлено) в перемешанном порядке с дублями.
+    const multiBase = {
+      attemptId: 'at_multistall_0123456789',
+      source: 'anilibria',
+      quality: '1080',
+      playerType: 'native',
+      deviceType: 'web_mobile',
+    };
+    const mStart = makeEvent({ ...multiBase, action: 'attempt_start', ts: BASE_TS });
+    const mFirst = makeEvent({ ...multiBase, action: 'first_frame', ttffMs: 350, outcome: 'playing', ts: BASE_TS + 350 });
+    const s1 = makeEvent({ ...multiBase, action: 'stall_12s', ttffMs: 350, stallSeq: 1, stallCount: 1, recoveredCount: 0, ts: BASE_TS + 15_000 });
+    const r1 = makeEvent({ ...multiBase, action: 'recovered', ttffMs: 350, stallSeq: 1, stallCount: 1, recoveredCount: 1, outcome: 'playing', ts: BASE_TS + 22_000 });
+    const s2 = makeEvent({ ...multiBase, action: 'stall_12s', ttffMs: 350, stallSeq: 2, stallCount: 2, recoveredCount: 1, ts: BASE_TS + 45_000 });
+    const s3 = makeEvent({ ...multiBase, action: 'stall_12s', ttffMs: 350, stallSeq: 3, stallCount: 3, recoveredCount: 1, ts: BASE_TS + 95_000 });
+    const r3 = makeEvent({ ...multiBase, action: 'recovered', ttffMs: 350, stallSeq: 3, stallCount: 3, recoveredCount: 2, outcome: 'playing', ts: BASE_TS + 102_000 });
+
+    const scrambled = runSequence('multi_scrambled', [mStart, mFirst, r3, s2, r3, s1, r1, s3, s1, r1]);
+    assert.equal(scrambled.stalls, 3);
+    assert.equal(scrambled.recovered, 2);
+    assert.equal(scrambled.unrecoveredStalls, 1);
+    assert.equal(scrambled.byPlayerType.native.stalls, 3);
+    assert.equal(scrambled.byPlayerType.native.unrecoveredStalls, 1);
+
+    // Запоздалый stall_12s и дубль exit после exited_after_stall не портят счётчики и исход.
+    const abandonBase = {
+      attemptId: 'at_late_exit_0123456789a',
+      source: 'kodik',
+      quality: '480',
+      playerType: 'hls',
+      deviceType: 'web_mobile',
+    };
+    const abandon = runSequence('late_exit_abandon', [
+      makeEvent({ ...abandonBase, action: 'attempt_start', ts: BASE_TS }),
+      makeEvent({ ...abandonBase, action: 'first_frame', ttffMs: 500, outcome: 'playing', ts: BASE_TS + 500 }),
+      makeEvent({ ...abandonBase, action: 'exit', ttffMs: 500, stallCount: 1, recoveredCount: 0, outcome: 'exited_after_stall', ts: BASE_TS + 16_000 }),
+      makeEvent({ ...abandonBase, action: 'stall_12s', ttffMs: 500, stallSeq: 1, stallCount: 1, recoveredCount: 0, outcome: 'playing', ts: BASE_TS + 13_000 }),
+      makeEvent({ ...abandonBase, action: 'exit', ttffMs: 500, stallCount: 1, recoveredCount: 0, outcome: 'playing', ts: BASE_TS + 17_000 }),
+    ]);
+    assert.equal(abandon.stalls, 1);
+    assert.equal(abandon.recovered, 0);
+    assert.equal(abandon.unrecoveredStalls, 1);
+    assert.equal(abandon.outcomes.exited_after_stall, 1);
+    assert.equal(abandon.outcomes.playing, 0);
+
+    // Запоздалые stall_12s и recovered после completed не удваивают и не меняют completed.
+    const lateAfterComplete = runSequence('late_after_completed', [
+      makeEvent({ ...abandonBase, attemptId: 'at_late_comp_0123456789a', action: 'attempt_start', ts: BASE_TS }),
+      makeEvent({ ...abandonBase, attemptId: 'at_late_comp_0123456789a', action: 'first_frame', ttffMs: 400, outcome: 'playing', ts: BASE_TS + 400 }),
+      makeEvent({ ...abandonBase, attemptId: 'at_late_comp_0123456789a', action: 'completed', ttffMs: 400, stallCount: 1, recoveredCount: 1, outcome: 'completed', ts: BASE_TS + 60_000 }),
+      makeEvent({ ...abandonBase, attemptId: 'at_late_comp_0123456789a', action: 'stall_12s', ttffMs: 400, stallSeq: 1, stallCount: 1, recoveredCount: 0, outcome: 'playing', ts: BASE_TS + 13_000 }),
+      makeEvent({ ...abandonBase, attemptId: 'at_late_comp_0123456789a', action: 'recovered', ttffMs: 400, stallSeq: 1, stallCount: 1, recoveredCount: 1, outcome: 'playing', ts: BASE_TS + 19_000 }),
+    ]);
+    assert.equal(lateAfterComplete.stalls, 1);
+    assert.equal(lateAfterComplete.recovered, 1);
+    assert.equal(lateAfterComplete.unrecoveredStalls, 0);
+    assert.equal(lateAfterComplete.outcomes.completed, 1);
+
+    // Совместимость со старым форматом попытки на диске (без seenStallSeqs/recoveredStallSeqs).
+    const legacyDiskFile = path.join(dir, 'legacy-disk.json');
+    const dk = telemetry.dayKey(BASE_TS);
+    fs.writeFileSync(
+      legacyDiskFile,
+      JSON.stringify({
+        version: 1,
+        days: {
+          [dk]: {
+            attempts: 1,
+            firstFrames: 1,
+            stalls: 1,
+            preFirstFrameStalls: 0,
+            midPlaybackStalls: 1,
+            stalledAttempts: 1,
+            recovered: 0,
+            retries: 0,
+            qualityDowngrades: 0,
+            ttff: [250],
+            ttffSeen: 1,
+            outcomes: { playing: 1, completed: 0, exited_before_first_frame: 0, exited_after_stall: 0, unrecovered_stall: 0, error: 0 },
+            bySource: { kodik: { attempts: 1, firstFrames: 1, stalls: 1, recovered: 0, retries: 0, qualityDowngrades: 0, ttff: [250], ttffSeen: 1, outcomes: { playing: 1, completed: 0, exited_before_first_frame: 0, exited_after_stall: 0, unrecovered_stall: 0, error: 0 } } },
+            byQuality: { '720': { attempts: 1, firstFrames: 1, stalls: 1, recovered: 0, retries: 0, qualityDowngrades: 0, ttff: [250], ttffSeen: 1, outcomes: { playing: 1, completed: 0, exited_before_first_frame: 0, exited_after_stall: 0, unrecovered_stall: 0, error: 0 } } },
+            byDevice: { web_desktop: { attempts: 1, firstFrames: 1, stalls: 1, recovered: 0, retries: 0, qualityDowngrades: 0, ttff: [250], ttffSeen: 1, outcomes: { playing: 1, completed: 0, exited_before_first_frame: 0, exited_after_stall: 0, unrecovered_stall: 0, error: 0 } } },
+            byPlayerType: { hls: { attempts: 1, firstFrames: 1, stalls: 1, recovered: 0, retries: 0, qualityDowngrades: 0, ttff: [250], ttffSeen: 1, outcomes: { playing: 1, completed: 0, exited_before_first_frame: 0, exited_after_stall: 0, unrecovered_stall: 0, error: 0 } } },
+          },
+        },
+        attempts: {
+          at_legacy_disk_0123456789: {
+            day: dk,
+            firstSeen: BASE_TS,
+            lastSeen: BASE_TS + 13_000,
+            source: 'kodik',
+            quality: '720',
+            currentQuality: '720',
+            playerType: 'hls',
+            deviceType: 'web_desktop',
+            firstFrame: true,
+            ttffMs: 250,
+            stalls: 1,
+            recovered: 0,
+            retries: 0,
+            qualityDowngrades: 0,
+            outcome: 'playing',
+            finalized: false,
+          },
+        },
+      }),
+    );
+    telemetry.record(
+      legacyDiskFile,
+      makeEvent({
+        attemptId: 'at_legacy_disk_0123456789',
+        source: 'kodik',
+        quality: '720',
+        playerType: 'hls',
+        deviceType: 'web_desktop',
+        action: 'stall_12s',
+        ttffMs: 250,
+        stallSeq: 1,
+        stallCount: 1,
+        recoveredCount: 0,
+        ts: BASE_TS + 13_100,
+      }),
+      BASE_TS + 14_000,
+    );
+    telemetry.record(
+      legacyDiskFile,
+      makeEvent({
+        attemptId: 'at_legacy_disk_0123456789',
+        source: 'kodik',
+        quality: '720',
+        playerType: 'hls',
+        deviceType: 'web_desktop',
+        action: 'recovered',
+        ttffMs: 250,
+        stallSeq: 1,
+        stallCount: 1,
+        recoveredCount: 1,
+        outcome: 'playing',
+        ts: BASE_TS + 19_000,
+      }),
+      BASE_TS + 20_000,
+    );
+    const legacyRes = telemetry.summary(legacyDiskFile, BASE_TS + 20_000).last7Days;
+    assert.equal(legacyRes.stalls, 1);
+    assert.equal(legacyRes.recovered, 1);
+    assert.equal(legacyRes.unrecoveredStalls, 0);
+    assertBreakdownsMatchTotal(legacyRes);
+  } finally {
+    telemetry.flushAll();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('уточнение playerType (hls -> native) до и включая first_frame переносит попытку без двойного учёта', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'anipulse-playback-ptype-'));
+  try {
+    // 1. Базовый сценарий: attempt_start(hls) -> first_frame(native).
+    const f1 = path.join(dir, 'basic-native.json');
+    telemetry.record(f1, makeEvent({ attemptId: 'at_native_basic_01234567', playerType: 'hls', action: 'attempt_start', ts: BASE_TS }), BASE_TS);
+    telemetry.record(f1, makeEvent({ attemptId: 'at_native_basic_01234567', playerType: 'native', action: 'first_frame', ttffMs: 200, outcome: 'playing', ts: BASE_TS + 200 }), BASE_TS + 1_000);
+    const s1 = telemetry.summary(f1, BASE_TS + 1_000).last7Days;
+    assert.equal(s1.attempts, 1);
+    assert.equal(s1.firstFrames, 1);
+    assert.equal(s1.byPlayerType.native?.attempts, 1);
+    assert.equal(s1.byPlayerType.native?.firstFrames, 1);
+    assert.equal(s1.byPlayerType.native?.ttffP50Ms, 200);
+    assert.equal(s1.byPlayerType.hls, undefined);
+    assertBreakdownsMatchTotal(s1);
+
+    // 2. Предстартовое зависание и retry в hls -> уточнение native на first_frame -> recovered.
+    const f2 = path.join(dir, 'pre-stall-native.json');
+    const aid2 = 'at_native_prestall_01234';
+    telemetry.record(f2, makeEvent({ attemptId: aid2, source: 'unknown', quality: 'unknown', playerType: 'hls', action: 'attempt_start', ts: BASE_TS }), BASE_TS);
+    telemetry.record(f2, makeEvent({ attemptId: aid2, source: 'unknown', quality: 'unknown', playerType: 'hls', action: 'stall_12s', stallSeq: 1, stallCount: 1, recoveredCount: 0, ts: BASE_TS + 12_000 }), BASE_TS + 12_000);
+    telemetry.record(f2, makeEvent({ attemptId: aid2, source: 'kodik', quality: '720', playerType: 'hls', action: 'retry', stallCount: 1, recoveredCount: 0, ts: BASE_TS + 12_500 }), BASE_TS + 12_500);
+    telemetry.record(f2, makeEvent({ attemptId: aid2, source: 'kodik', quality: '720', playerType: 'native', action: 'first_frame', ttffMs: 15_000, stallCount: 1, recoveredCount: 0, outcome: 'playing', ts: BASE_TS + 15_000 }), BASE_TS + 15_000);
+    telemetry.record(f2, makeEvent({ attemptId: aid2, source: 'kodik', quality: '720', playerType: 'native', action: 'recovered', ttffMs: 15_000, stallSeq: 1, stallCount: 1, recoveredCount: 1, outcome: 'playing', ts: BASE_TS + 21_000 }), BASE_TS + 21_000);
+    const s2 = telemetry.summary(f2, BASE_TS + 22_000).last7Days;
+    assert.equal(s2.attempts, 1);
+    assert.equal(s2.firstFrames, 1);
+    assert.equal(s2.stalls, 1);
+    assert.equal(s2.recovered, 1);
+    assert.equal(s2.unrecoveredStalls, 0);
+    assert.equal(s2.retries, 1);
+    assert.equal(s2.byPlayerType.hls, undefined);
+    assert.equal(s2.byPlayerType.native?.attempts, 1);
+    assert.equal(s2.byPlayerType.native?.firstFrames, 1);
+    assert.equal(s2.byPlayerType.native?.stalls, 1);
+    assert.equal(s2.byPlayerType.native?.recovered, 1);
+    assert.equal(s2.byPlayerType.native?.retries, 1);
+    assert.equal(s2.bySource.unknown, undefined);
+    assert.equal(s2.bySource.kodik?.stalls, 1);
+    assert.equal(s2.byQuality.unknown, undefined);
+    assert.equal(s2.byQuality['720']?.retries, 1);
+    assertBreakdownsMatchTotal(s2);
+
+    // 3. После first_frame тип плеера фиксируется, а запоздалый attempt_start(hls) не откатывает native.
+    const f3 = path.join(dir, 'locked-and-reordered.json');
+    // Попытка A: закрепила hls на first_frame — последующий stall_12s с native не меняет срез.
+    telemetry.record(f3, makeEvent({ attemptId: 'at_lock_hls_012345678901', playerType: 'hls', action: 'attempt_start', ts: BASE_TS }), BASE_TS);
+    telemetry.record(f3, makeEvent({ attemptId: 'at_lock_hls_012345678901', playerType: 'hls', action: 'first_frame', ttffMs: 300, outcome: 'playing', ts: BASE_TS + 300 }), BASE_TS + 300);
+    telemetry.record(f3, makeEvent({ attemptId: 'at_lock_hls_012345678901', playerType: 'native', action: 'stall_12s', ttffMs: 300, stallSeq: 1, stallCount: 1, ts: BASE_TS + 15_000 }), BASE_TS + 15_000);
+    // Попытка B: first_frame(native) пришёл раньше запоздалого attempt_start(hls).
+    telemetry.record(f3, makeEvent({ attemptId: 'at_reorder_nat_012345678', playerType: 'native', action: 'first_frame', ttffMs: 220, outcome: 'playing', ts: BASE_TS + 220 }), BASE_TS + 220);
+    telemetry.record(f3, makeEvent({ attemptId: 'at_reorder_nat_012345678', playerType: 'hls', action: 'attempt_start', ts: BASE_TS }), BASE_TS + 400);
+    // Попытка C: уточнение до выхода без первого кадра.
+    telemetry.record(f3, makeEvent({ attemptId: 'at_exit_native_012345678', playerType: 'hls', action: 'attempt_start', ts: BASE_TS }), BASE_TS);
+    telemetry.record(f3, makeEvent({ attemptId: 'at_exit_native_012345678', playerType: 'native', action: 'exit', outcome: 'exited_before_first_frame', ts: BASE_TS + 800 }), BASE_TS + 800);
+
+    const s3 = telemetry.summary(f3, BASE_TS + 20_000).last7Days;
+    assert.equal(s3.attempts, 3);
+    assert.equal(s3.firstFrames, 2);
+    assert.equal(s3.byPlayerType.hls?.attempts, 1);
+    assert.equal(s3.byPlayerType.hls?.firstFrames, 1);
+    assert.equal(s3.byPlayerType.hls?.stalls, 1);
+    assert.equal(s3.byPlayerType.native?.attempts, 2);
+    assert.equal(s3.byPlayerType.native?.firstFrames, 1);
+    assert.equal(s3.byPlayerType.native?.outcomes.exited_before_first_frame, 1);
+    assertBreakdownsMatchTotal(s3);
+  } finally {
+    telemetry.flushAll();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // Интеграционный тест с реальным HTTP-шлюзом в изолированной песочнице ANIPULSE_DATA_DIR.

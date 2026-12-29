@@ -9,6 +9,7 @@ import android.opengl.GLSurfaceView
 import android.os.Handler
 import android.os.Looper
 import android.view.Surface
+import android.widget.FrameLayout
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -18,49 +19,210 @@ import javax.microedition.khronos.egl.EGL10
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.egl.EGLContext
 import javax.microedition.khronos.egl.EGLDisplay
+import javax.microedition.khronos.egl.EGLSurface
+import javax.microedition.khronos.opengles.GL
 import javax.microedition.khronos.opengles.GL10
+
+/**
+ * Координатор отложенной/однократной доставки сбоя EGL/OpenGL на главный поток:
+ * если ошибка произошла во время инициализации до подключения слушателя, она буферизуется
+ * и доставляется немедленно при вызове [attachListener]; повторные ошибки и сбои после [detach]
+ * подавляются.
+ */
+internal class Anime4KErrorDispatch(
+    private val postToMain: (() -> Unit) -> Unit,
+) {
+    private val lock = Any()
+    private var failed = false
+    private var delivered = false
+    private var detached = false
+    private var listener: (() -> Unit)? = null
+
+    val hasFailed: Boolean
+        get() = synchronized(lock) { failed }
+
+    fun attachListener(onError: (() -> Unit)?) {
+        val toDeliver: (() -> Unit)? = synchronized(lock) {
+            if (detached) return
+            listener = onError
+            if (failed && !delivered && onError != null) {
+                delivered = true
+                onError
+            } else {
+                null
+            }
+        }
+        if (toDeliver != null) {
+            postToMain {
+                if (!isDetached()) toDeliver()
+            }
+        }
+    }
+
+    fun reportFailure() {
+        val toDeliver: (() -> Unit)? = synchronized(lock) {
+            failed = true
+            if (detached || delivered) {
+                null
+            } else {
+                val cb = listener
+                if (cb != null) {
+                    delivered = true
+                    cb
+                } else {
+                    null
+                }
+            }
+        }
+        if (toDeliver != null) {
+            postToMain {
+                if (!isDetached()) toDeliver()
+            }
+        }
+    }
+
+    fun detach() {
+        synchronized(lock) {
+            detached = true
+            listener = null
+        }
+    }
+
+    private fun isDetached(): Boolean = synchronized(lock) { detached }
+}
+
+/**
+ * Кэш проверки доступности OpenGL ES 2.0 с поддержкой явной инвалидации
+ * при отказе фактической EGL-инициализации (например, после выхода ТВ из сна).
+ */
+internal class Anime4KSupportProbeCache {
+    @Volatile
+    private var cached: Boolean? = null
+
+    fun getOrProbe(probe: () -> Boolean): Boolean {
+        cached?.let { return it }
+        return synchronized(this) {
+            cached?.let { return@synchronized it }
+            val result = runCatching(probe).getOrDefault(false)
+            cached = result
+            result
+        }
+    }
+
+    fun markUnsupported() {
+        synchronized(this) {
+            cached = false
+        }
+    }
+
+    fun reset() {
+        synchronized(this) {
+            cached = null
+        }
+    }
+}
 
 /**
  * OpenGL ES 2.0 поверхность с однопроходным шейдером Anime4K для ExoPlayer:
  * усиливает чёткость контуров 2D-анимации и убирает мыло на 720p-потоках прямо на GPU устройства
  * без внешних библиотек и без нагрузки на сервер.
+ *
+ * Реализована как безопасный контейнер [FrameLayout] вокруг внутреннего [GLSurfaceView]:
+ * - перед запуском GLThread повторно проверяет доступность EGL-конфига;
+ * - при отказе выбора EGL-конфига, создания контекста или оконной поверхности никогда не
+ *   бросает неперехваченное исключение на GLThread, а буферизует ошибку и уведомляет плеер
+ *   для бесшовного отката на стандартный PlayerView.
  */
 class Anime4KSurfaceView(
     context: Context,
     private val onSurfaceReady: (Surface) -> Unit,
     private val onSurfaceDestroyed: (Surface) -> Unit,
-    private val onError: () -> Unit = {},
-) : GLSurfaceView(context) {
+    onError: (() -> Unit)? = null,
+) : FrameLayout(context) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile
     private var detached = false
-    private val renderer: Anime4KRenderer
+    private val errorDispatch = Anime4KErrorDispatch { block -> mainHandler.post(block) }
+    private var glView: GLSurfaceView? = null
+    private var renderer: Anime4KRenderer? = null
+
+    val hasInitFailed: Boolean
+        get() = errorDispatch.hasFailed
 
     init {
-        setEGLContextClientVersion(2)
-        // 2D-шейдеру Anime4K не нужны depth/stencil-буферы. Стандартный SimpleEGLConfigChooser
-        // просит 16-битный depth и падает с `No config chosen` на части ТВ-драйверов (YNDX-* и др.).
-        setEGLConfigChooser(Anime4KEglConfigChooser())
-        renderer = Anime4KRenderer(
-            mainHandler = mainHandler,
-            isDetached = { detached },
-            requestRenderCallback = { requestRender() },
-            onSurfaceReady = onSurfaceReady,
-            onSurfaceDestroyed = onSurfaceDestroyed,
-            onError = {
-                if (!detached) onError()
-            },
-        )
-        setRenderer(renderer)
-        renderMode = RENDERMODE_WHEN_DIRTY
+        if (onError != null) {
+            errorDispatch.attachListener(onError)
+        }
+        val handleFailure: () -> Unit = {
+            markUnsupported()
+            errorDispatch.reportFailure()
+        }
+        if (!probeEglConfigAvailable(context)) {
+            handleFailure()
+        } else {
+            runCatching {
+                val inner = GLSurfaceView(context)
+                inner.setEGLContextClientVersion(2)
+                // 2D-шейдеру Anime4K не нужны depth/stencil-буферы. Стандартный SimpleEGLConfigChooser
+                // просит 16-битный depth и падает с `No config chosen` на части ТВ-драйверов (YNDX-* и др.).
+                // Собственные chooser + context/surface factories перехватывают любой сбой EGL без краша GLThread.
+                inner.setEGLConfigChooser(Anime4KEglConfigChooser(handleFailure))
+                inner.setEGLContextFactory(Anime4KEglContextFactory(handleFailure))
+                inner.setEGLWindowSurfaceFactory(Anime4KEglWindowSurfaceFactory(handleFailure))
+                val r = Anime4KRenderer(
+                    mainHandler = mainHandler,
+                    isDetached = { detached },
+                    requestRenderCallback = {
+                        if (!detached) runCatching { inner.requestRender() }
+                    },
+                    onSurfaceReady = onSurfaceReady,
+                    onSurfaceDestroyed = onSurfaceDestroyed,
+                    onError = handleFailure,
+                )
+                inner.setRenderer(r)
+                inner.renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
+                addView(
+                    inner,
+                    LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
+                )
+                glView = inner
+                renderer = r
+            }.onFailure {
+                glView = null
+                renderer = null
+                handleFailure()
+            }
+        }
+    }
+
+    /** Подключает или обновляет обработчик ошибки; если инициализация уже упала, немедленно вызывает его. */
+    fun setOnErrorListener(listener: (() -> Unit)?) {
+        errorDispatch.attachListener(listener)
+    }
+
+    fun onPause() {
+        if (!detached) {
+            glView?.let { runCatching { it.onPause() } }
+        }
+    }
+
+    fun onResume() {
+        if (!detached) {
+            glView?.let { runCatching { it.onResume() } }
+        }
     }
 
     fun updateVideoGeometry(videoWidth: Int, videoHeight: Int, resizeModeIndex: Int) {
-        queueEvent {
-            renderer.setVideoGeometry(videoWidth, videoHeight, resizeModeIndex)
+        val inner = glView ?: return
+        val r = renderer ?: return
+        if (detached || hasInitFailed) return
+        runCatching {
+            inner.queueEvent {
+                r.setVideoGeometry(videoWidth, videoHeight, resizeModeIndex)
+            }
+            inner.requestRender()
         }
-        requestRender()
     }
 
     fun updateVideoGeometry(videoWidth: Int, videoHeight: Int, fillScreen: Boolean) {
@@ -69,56 +231,84 @@ class Anime4KSurfaceView(
 
     override fun onDetachedFromWindow() {
         detached = true
-        val surface = renderer.markDetachedAndGetSurface()
-        if (surface != null) {
-            onSurfaceDestroyed(surface)
-        }
-        val latch = CountDownLatch(1)
-        queueEvent {
-            try {
-                renderer.release()
-            } finally {
-                latch.countDown()
+        errorDispatch.detach()
+        val inner = glView
+        val r = renderer
+        if (r != null) {
+            val surface = r.markDetachedAndGetSurface()
+            if (surface != null) {
+                onSurfaceDestroyed(surface)
+            }
+            if (inner != null) {
+                val latch = CountDownLatch(1)
+                val queued = runCatching {
+                    inner.queueEvent {
+                        try {
+                            r.release()
+                        } finally {
+                            latch.countDown()
+                        }
+                    }
+                    true
+                }.getOrDefault(false)
+                val releasedOnGl = queued && runCatching { latch.await(150, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+                if (!releasedOnGl) {
+                    r.releaseSurfacesOnly()
+                }
+                runCatching { inner.onPause() }
+            } else {
+                r.releaseSurfacesOnly()
             }
         }
-        val releasedOnGl = runCatching { latch.await(150, TimeUnit.MILLISECONDS) }.getOrDefault(false)
-        if (!releasedOnGl) {
-            renderer.releaseSurfacesOnly()
-        }
-        onPause()
         super.onDetachedFromWindow()
     }
 
     companion object {
         private const val EGL_OPENGL_ES2_BIT = 4
+        internal const val EGL_CONTEXT_CLIENT_VERSION = 0x3098
         private const val MAX_CONFIG_CANDIDATES = 64
 
-        @Volatile
-        private var cachedSupported: Boolean? = null
+        private val supportCache = Anime4KSupportProbeCache()
 
         /**
          * Предварительная проверка поддержки OpenGL ES 2.0 + оконного EGL-конфига
          * до монтирования GLSurfaceView в Compose (защита от крэша `No config chosen` на ТВ).
          */
-        fun isSupported(context: Context): Boolean {
-            cachedSupported?.let { return it }
-            val result = synchronized(this) {
-                cachedSupported?.let { return@synchronized it }
-                val probed = runCatching {
-                    val am = context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-                    val glVersion = am?.deviceConfigurationInfo?.reqGlEsVersion ?: 0
-                    if (glVersion < 0x20000) return@runCatching false
-                    val egl = EGLContext.getEGL() as? EGL10 ?: return@runCatching false
-                    val display = egl.eglGetDisplay(EGL10.EGL_DEFAULT_DISPLAY)
-                    if (display == null || display == EGL10.EGL_NO_DISPLAY) return@runCatching false
-                    val version = IntArray(2)
-                    if (!egl.eglInitialize(display, version)) return@runCatching false
-                    chooseBestConfig(egl, display) != null
-                }.getOrDefault(false)
-                cachedSupported = probed
-                probed
+        fun isSupported(context: Context): Boolean =
+            supportCache.getOrProbe { probeEglConfigAvailable(context) }
+
+        /** Сбрасывает кэш доступности в `false` после фактического отказа EGL на устройстве. */
+        fun markUnsupported() {
+            supportCache.markUnsupported()
+        }
+
+        private fun probeEglConfigAvailable(context: Context): Boolean = runCatching {
+            val am = context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val glVersion = am?.deviceConfigurationInfo?.reqGlEsVersion ?: 0
+            if (glVersion < 0x20000) return@runCatching false
+            val egl = EGLContext.getEGL() as? EGL10 ?: return@runCatching false
+            val display = egl.eglGetDisplay(EGL10.EGL_DEFAULT_DISPLAY)
+            if (display == null || display == EGL10.EGL_NO_DISPLAY) return@runCatching false
+            val version = IntArray(2)
+            if (!egl.eglInitialize(display, version)) return@runCatching false
+            chooseBestConfig(egl, display) != null
+        }.getOrDefault(false)
+
+        /** Безопасный выбор конфига: никогда не пробрасывает исключение, уведомляет [onFailure] при `null` или сбое. */
+        internal fun <C : Any> selectEglConfigSafely(
+            choose: () -> C?,
+            onFailure: (Throwable?) -> Unit,
+        ): C? {
+            val picked = try {
+                choose()
+            } catch (t: Throwable) {
+                onFailure(t)
+                return null
             }
-            return result
+            if (picked == null) {
+                onFailure(null)
+            }
+            return picked
         }
 
         internal fun chooseBestConfig(egl: EGL10, display: EGLDisplay): EGLConfig? {
@@ -236,14 +426,85 @@ class Anime4KSurfaceView(
 }
 
 /**
- * Отказоустойчивый подбор EGL-конфига для OpenGL ES 2.0 без depth/stencil-буферов:
- * строго требует `EGL_WINDOW_BIT` и `EGL_OPENGL_ES2_BIT`, отсеивает медленные софтверные конфиги
- * и пробует RGBA8888 → RGB888 → RGB565 → любой валидный ES2+WINDOW конфиг.
+ * Сентинельные EGL-объекты: позволяют мягко прервать запуск `GLSurfaceView.EglHelper`
+ * (возвращая `null` в `createWindowSurface`), не допуская неперехваченного исключения на GLThread,
+ * и никогда не передаются в нативные вызовы `eglCreateContext` / `eglDestroyContext`.
  */
-private class Anime4KEglConfigChooser : GLSurfaceView.EGLConfigChooser {
+private object FailedEglConfig : EGLConfig()
+
+private object FailedEglContext : EGLContext() {
+    override fun getGL(): GL {
+        throw UnsupportedOperationException("FailedEglContext has no GL instance")
+    }
+}
+
+/**
+ * Отказоустойчивый подбор EGL-конфига для OpenGL ES 2.0 без depth/stencil-буферов:
+ * строго требует `EGL_WINDOW_BIT` и `EGL_OPENGL_ES2_BIT`, предпочитает аппаратные конфиги
+ * и при полном отсутствии конфига уведомляет [onEglFailure] без броска исключения на GLThread.
+ */
+private class Anime4KEglConfigChooser(
+    private val onEglFailure: () -> Unit,
+) : GLSurfaceView.EGLConfigChooser {
     override fun chooseConfig(egl: EGL10, display: EGLDisplay): EGLConfig =
-        Anime4KSurfaceView.chooseBestConfig(egl, display)
-            ?: throw IllegalArgumentException("No supported OpenGL ES 2.0 window EGLConfig found")
+        Anime4KSurfaceView.selectEglConfigSafely(
+            choose = { Anime4KSurfaceView.chooseBestConfig(egl, display) },
+            onFailure = { onEglFailure() },
+        ) ?: FailedEglConfig
+}
+
+private class Anime4KEglContextFactory(
+    private val onEglFailure: () -> Unit,
+) : GLSurfaceView.EGLContextFactory {
+    override fun createContext(egl: EGL10, display: EGLDisplay, eglConfig: EGLConfig?): EGLContext {
+        if (eglConfig == null || eglConfig === FailedEglConfig) {
+            onEglFailure()
+            return FailedEglContext
+        }
+        val attrs = intArrayOf(Anime4KSurfaceView.EGL_CONTEXT_CLIENT_VERSION, 2, EGL10.EGL_NONE)
+        val created = runCatching {
+            egl.eglCreateContext(display, eglConfig, EGL10.EGL_NO_CONTEXT, attrs)
+        }.getOrNull()
+        if (created == null || created === EGL10.EGL_NO_CONTEXT) {
+            onEglFailure()
+            return FailedEglContext
+        }
+        return created
+    }
+
+    override fun destroyContext(egl: EGL10, display: EGLDisplay, context: EGLContext?) {
+        if (context == null || context === FailedEglContext || context === EGL10.EGL_NO_CONTEXT) return
+        runCatching { egl.eglDestroyContext(display, context) }
+    }
+}
+
+private class Anime4KEglWindowSurfaceFactory(
+    private val onEglFailure: () -> Unit,
+) : GLSurfaceView.EGLWindowSurfaceFactory {
+    override fun createWindowSurface(
+        egl: EGL10,
+        display: EGLDisplay,
+        config: EGLConfig?,
+        nativeWindow: Any?,
+    ): EGLSurface? {
+        if (config == null || config === FailedEglConfig || nativeWindow == null) {
+            onEglFailure()
+            return null
+        }
+        val surface = runCatching {
+            egl.eglCreateWindowSurface(display, config, nativeWindow, null)
+        }.getOrNull()
+        if (surface == null || surface === EGL10.EGL_NO_SURFACE) {
+            onEglFailure()
+            return null
+        }
+        return surface
+    }
+
+    override fun destroySurface(egl: EGL10, display: EGLDisplay, surface: EGLSurface?) {
+        if (surface == null || surface === EGL10.EGL_NO_SURFACE) return
+        runCatching { egl.eglDestroySurface(display, surface) }
+    }
 }
 
 private class Anime4KRenderer(

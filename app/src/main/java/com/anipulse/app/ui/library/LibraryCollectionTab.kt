@@ -122,6 +122,9 @@ internal fun LibrarySubscriptionsTab(
     }
 }
 
+internal fun deduplicateFavorites(items: List<Favorite>): List<Favorite> =
+    items.distinctBy { it.animeId }
+
 @Composable
 internal fun LibraryCollectionTab(
     isTv: Boolean,
@@ -185,11 +188,12 @@ internal fun LibraryCollectionTab(
             )
         }
     } else {
+        val uniqueFiltered = remember(filtered) { deduplicateFavorites(filtered) }
         LazyColumn(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            items(filtered, key = { it.animeId }) { fav ->
+            items(uniqueFiltered, key = { it.animeId }) { fav ->
                 var menuExpanded by remember(fav.animeId) { mutableStateOf(false) }
                 val status = when (fav.status) {
                     "watching" -> "Смотрю"

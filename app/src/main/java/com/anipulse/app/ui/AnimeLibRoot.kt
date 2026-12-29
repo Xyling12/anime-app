@@ -110,6 +110,10 @@ internal fun isMainTabRoute(route: String?): Boolean = route != null && route in
 
 internal fun shouldShowMainNavigation(route: String?): Boolean = route != "player"
 
+/** Показываем быстрый выход «На главную», когда текущий тайтл открыт поверх другого тайтла (цепочка сиквелов). */
+internal fun shouldShowBackToHomeShortcut(previousRoute: String?): Boolean =
+    previousRoute?.startsWith("title/") == true
+
 @Composable
 fun AnimeLibRoot(
     pendingAnimeId: Long? = null,
@@ -634,10 +638,14 @@ fun AnimeLibRoot(
                     enterTransition = { pushEnter }, exitTransition = { pushExit },
                     popEnterTransition = { pushPopEnter }, popExitTransition = { pushPopExit },
                 ) { entry ->
+                    val prevRoute = navController.previousBackStackEntry?.destination?.route
                     TitleScreen(
                         resumeEpisode = entry.arguments?.getInt("resumeEpisode") ?: 0,
                         resumeRoomCode = entry.arguments?.getString("roomCode").orEmpty(),
                         onBack = { navController.popBackStack() },
+                        onBackToHome = if (shouldShowBackToHomeShortcut(prevRoute)) {
+                            { navController.selectMainTab("home") }
+                        } else null,
                         onPlay = { navController.navigate("player") },
                         onOpenTitle = { id -> navController.navigate("title/$id") },
                         onGenreClick = { genreId ->

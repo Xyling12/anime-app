@@ -47,7 +47,7 @@ $report = [ordered]@{
   monolithThreshold = $MonolithThreshold
   monoliths         = @()
   webManualCssLines = 0
-  gatewayCoverage   = [ordered]@{ totalModules = 0; missingReadOnly = @(); missingDrift = @() }
+  gatewayCoverage   = [ordered]@{ totalModules = 0; missingReadOnly = @(); missingDrift = @(); missingDeployDoc = @(); missingGatewayRequires = @() }
   hygieneFlags      = @()
   assetParity       = [ordered]@{}
   alapiInventory    = [ordered]@{}
@@ -105,18 +105,30 @@ foreach ($cf in $cssFiles) {
 $report.webManualCssLines = $cssSum
 Write-Info "anipulse-web: суммарный объём ручного CSS рядом с Tailwind 4 = $cssSum строк"
 
-Write-Host "`n=== 2. Предохранитель распила server/*.js (ReadOnlyPaths + check-deploy-drift.sh) ===" -ForegroundColor Cyan
-$secConfPath = Join-Path $AppRepo "server\deploy\anipulse-gateway.security.conf"
-$driftPath   = Join-Path $AppRepo "server\deploy\check-deploy-drift.sh"
-$secConfText = [System.IO.File]::ReadAllText($secConfPath)
-$driftText   = [System.IO.File]::ReadAllText($driftPath)
+Write-Host "`n=== 2. Предохранитель распила server/*.js (ReadOnlyPaths + check-deploy-drift.sh + DEPLOY.md) ===" -ForegroundColor Cyan
+$secConfPath   = Join-Path $AppRepo "server\deploy\anipulse-gateway.security.conf"
+$driftPath     = Join-Path $AppRepo "server\deploy\check-deploy-drift.sh"
+$deployDocPath = Join-Path $AppRepo "server\deploy\DEPLOY.md"
+$secConfText   = [System.IO.File]::ReadAllText($secConfPath)
+$driftText     = [System.IO.File]::ReadAllText($driftPath)
+$deployDocText = [System.IO.File]::ReadAllText($deployDocPath)
 
-$srvModules = @(Get-ChildItem -LiteralPath (Join-Path $AppRepo "server") -Filter "*.js" -File |
+$deployModules = New-Object System.Collections.Generic.HashSet[string]
+$deployMatch = [regex]::Match($deployDocText, '(?m)^MODULES="([^"]+)"')
+if ($deployMatch.Success) {
+  foreach ($tok in ($deployMatch.Groups[1].Value -split '\s+' | Where-Object { $_ })) {
+    [void]$deployModules.Add($tok)
+  }
+}
+
+$srvDir = Join-Path $AppRepo "server"
+$srvModules = @(Get-ChildItem -LiteralPath $srvDir -Filter "*.js" -File |
   Where-Object { $_.Name -ne "hls-relay.js" } |
   Select-Object -ExpandProperty Name | Sort-Object)
 
-$missingRo    = @()
-$missingDrift = @()
+$missingRo        = @()
+$missingDrift     = @()
+$missingDeployDoc = @()
 foreach ($mod in $srvModules) {
   $roPat = [regex]::Escape("/opt/anipulse/$mod") + '(?:\s|$)'
   if (($secConfText -notmatch $roPat) -and ($secConfText -notmatch 'ReadOnlyPaths=([^\r\n]*\s)?-?/opt/anipulse(?:\s|$)')) {
@@ -126,16 +138,50 @@ foreach ($mod in $srvModules) {
   if ($driftText -notmatch $drPat) {
     $missingDrift += $mod
   }
+  if (-not $deployModules.Contains($mod)) {
+    $missingDeployDoc += $mod
+  }
 }
-$report.gatewayCoverage.totalModules    = $srvModules.Count
-$report.gatewayCoverage.missingReadOnly = $missingRo
-$report.gatewayCoverage.missingDrift    = $missingDrift
 
-if ($missingRo.Count -eq 0 -and $missingDrift.Count -eq 0) {
-  Write-Ok "Все $($srvModules.Count) модулей server/*.js покрыты и в ReadOnlyPaths, и в check-deploy-drift.sh"
+# Рекурсивно собираем все относительные require('./...') от server/gateway.js
+$visitedReq = New-Object System.Collections.Generic.HashSet[string]
+$queueReq   = New-Object System.Collections.Generic.Queue[string]
+$missingGatewayRequires = @()
+$queueReq.Enqueue("gateway.js")
+[void]$visitedReq.Add("gateway.js")
+while ($queueReq.Count -gt 0) {
+  $cur = $queueReq.Dequeue()
+  $curPath = Join-Path $srvDir $cur
+  if (-not (Test-Path -LiteralPath $curPath)) {
+    $missingGatewayRequires += $cur
+    continue
+  }
+  if (-not $deployModules.Contains($cur)) {
+    $missingGatewayRequires += "$cur (нет в DEPLOY.md MODULES)"
+  }
+  $src = [System.IO.File]::ReadAllText($curPath)
+  foreach ($m in [regex]::Matches($src, "require\(\s*['""](\./[^'""]+)['""]\s*\)")) {
+    $spec = $m.Groups[1].Value.Substring(2)
+    if ($spec -notmatch '\.js$') { $spec = "$spec.js" }
+    if ($visitedReq.Add($spec)) {
+      $queueReq.Enqueue($spec)
+    }
+  }
+}
+
+$report.gatewayCoverage.totalModules           = $srvModules.Count
+$report.gatewayCoverage.missingReadOnly        = $missingRo
+$report.gatewayCoverage.missingDrift           = $missingDrift
+$report.gatewayCoverage.missingDeployDoc       = $missingDeployDoc
+$report.gatewayCoverage.missingGatewayRequires = $missingGatewayRequires
+
+if ($missingRo.Count -eq 0 -and $missingDrift.Count -eq 0 -and $missingDeployDoc.Count -eq 0 -and $missingGatewayRequires.Count -eq 0) {
+  Write-Ok "Все $($srvModules.Count) модулей server/*.js и рекурсивные импорты gateway.js покрыты в ReadOnlyPaths, check-deploy-drift.sh и DEPLOY.md"
 } else {
-  if ($missingRo.Count -gt 0)    { Write-Fail "Вне ReadOnlyPaths (anipulse-gateway.security.conf): $($missingRo -join ', ')" }
-  if ($missingDrift.Count -gt 0) { Write-Fail "Вне check-deploy-drift.sh: $($missingDrift -join ', ')" }
+  if ($missingRo.Count -gt 0)              { Write-Fail "Вне ReadOnlyPaths (anipulse-gateway.security.conf): $($missingRo -join ', ')" }
+  if ($missingDrift.Count -gt 0)           { Write-Fail "Вне check-deploy-drift.sh: $($missingDrift -join ', ')" }
+  if ($missingDeployDoc.Count -gt 0)       { Write-Fail "Вне DEPLOY.md MODULES: $($missingDeployDoc -join ', ')" }
+  if ($missingGatewayRequires.Count -gt 0) { Write-Fail "Рекурсивные импорты gateway.js вне комплекта выкладки: $($missingGatewayRequires -join ', ')" }
 }
 
 Write-Host "`n=== 3. Детектор техдолга, мусора и рассинхрона метаданных ===" -ForegroundColor Cyan

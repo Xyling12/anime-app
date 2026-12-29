@@ -254,3 +254,245 @@ test('classifyUpstreamHttpStatus and fetchJsonUpstream separate 404/410 from tra
   assert.equal(resRecover.status, 200);
   assert.equal(attempts503, 2);
 });
+
+test('gateway SWR transitions on the same anime ID: 200->404, 404->200, 200->410, 200->rx, 200->503->200 and negative-cache recovery', async () => {
+  const { ByteLruCache } = require('../proxy-security');
+  const {
+    evictAnimeDetailCacheEntries,
+    isShikimoriAnimeDetailPath,
+    resolveProxyWithCache,
+  } = require('../gateway');
+
+  assert.equal(isShikimoriAnimeDetailPath('shikimori', '/api/animes/70123'), true);
+  assert.equal(isShikimoriAnimeDetailPath('shikimori', '/api/animes/70123/related'), false);
+  assert.equal(isShikimoriAnimeDetailPath('shikimori', '/api/animes'), false);
+
+  const store = new ByteLruCache({ maxBytes: 4 * 1024 * 1024, maxEntries: 100 });
+  const inflightMap = new Map();
+  let fakeNow = 1_700_000_000_000;
+  const freshTtl = 1_000;
+  const staleTtl = 60_000;
+  const backoffMs = 10_000;
+
+  const targetFor = (id, suffix = '') => `https://shikimori.io/api/animes/${id}${suffix}`;
+  const seedRelated = (id) => {
+    for (const suffix of ['/related', '/similar', '/franchise']) {
+      store.set(targetFor(id, suffix), {
+        status: 200,
+        body: Buffer.from('[]'),
+        ctype: 'application/json; charset=utf-8',
+        exp: fakeNow + freshTtl,
+        staleUntil: fakeNow + staleTtl,
+      });
+    }
+  };
+
+  let upstreamState = { status: 200, body: { id: 70123, name: 'Control 70123', rating: 'pg_13' } };
+  let upstreamCalls = 0;
+
+  const makeLoad = (id, pathname = `/api/animes/${id}`) => {
+    const target = `https://shikimori.io${pathname}`;
+    return () => {
+      let pending = inflightMap.get(target);
+      if (pending) return pending;
+      pending = (async () => {
+        upstreamCalls += 1;
+        if (upstreamState.throwError) {
+          throw new Error(upstreamState.throwError);
+        }
+        if (upstreamState.status === 404 || upstreamState.status === 410) {
+          store.delete(target);
+          evictAnimeDetailCacheEntries(store, 'shikimori', pathname);
+          return {
+            ok: false,
+            status: upstreamState.status,
+            error: upstreamState.status === 410 ? 'gone' : 'not found',
+            definitive: true,
+          };
+        }
+        if (upstreamState.status < 200 || upstreamState.status >= 300) {
+          return { ok: false, status: upstreamState.status, error: 'upstream request failed' };
+        }
+        const bodyBuf = Buffer.from(JSON.stringify(upstreamState.body));
+        const filtered = filterBlockedAnimePayload(pathname, bodyBuf);
+        if (filtered && filtered.blockedSingle) {
+          store.delete(target);
+          evictAnimeDetailCacheEntries(store, 'shikimori', pathname);
+          return { ok: false, status: 404, error: 'not found', definitive: true };
+        }
+        const finalBody = filtered ? filtered.body : bodyBuf;
+        const ctype = 'application/json; charset=utf-8';
+        store.set(target, {
+          status: 200,
+          body: finalBody,
+          ctype,
+          exp: fakeNow + freshTtl,
+          staleUntil: fakeNow + staleTtl,
+        });
+        return { ok: true, body: finalBody, ctype };
+      })();
+      inflightMap.set(target, pending);
+      pending.then(() => inflightMap.delete(target), () => inflightMap.delete(target));
+      return pending;
+    };
+  };
+
+  const callDetail = (id) => resolveProxyWithCache({
+    alias: 'shikimori',
+    target: targetFor(id),
+    pathname: `/api/animes/${id}`,
+    store,
+    inflightMap,
+    load: makeLoad(id),
+    now: () => fakeNow,
+    backoffMs,
+  });
+
+  // 1) Холодный 200 -> кэшируется как HIT
+  const r1 = await callDetail(70123);
+  assert.equal(r1.status, 200);
+  assert.equal(r1.headers['X-Cache'], 'MISS');
+  seedRelated(70123);
+
+  const r1Hit = await callDetail(70123);
+  assert.equal(r1Hit.status, 200);
+  assert.equal(r1Hit.headers['X-Cache'], 'HIT');
+  assert.equal(upstreamCalls, 1);
+
+  // 2) Переход 200 -> 404 после истечения fresh TTL:
+  // подтверждённый 404 не маскируется stale 200 и сбрасывает карточку + связанные записи.
+  fakeNow += freshTtl + 100;
+  upstreamState = { status: 404 };
+  const r2 = await callDetail(70123);
+  assert.equal(r2.status, 404);
+  assert.equal(r2.headers['Cache-Control'], 'no-store');
+  assert.equal(r2.headers['X-Anipulse-Stale'], undefined);
+  assert.equal(store.getStale(targetFor(70123), fakeNow), null);
+  assert.equal(store.getStale(targetFor(70123, '/related'), fakeNow), null);
+  assert.equal(store.getStale(targetFor(70123, '/similar'), fakeNow), null);
+  assert.equal(store.getStale(targetFor(70123, '/franchise'), fakeNow), null);
+
+  // 3) Переход 404 -> 200 на том же ID (включая очистку устаревшей отрицательной записи):
+  store.set(targetFor(70123), {
+    status: 404,
+    body: Buffer.from('{"error":"not found"}'),
+    ctype: 'application/json; charset=utf-8',
+    exp: fakeNow - 1,
+    staleUntil: fakeNow + staleTtl,
+  });
+  upstreamState = { status: 200, body: { id: 70123, name: 'Restored 70123', rating: 'pg_13' } };
+  const r3 = await callDetail(70123);
+  assert.equal(r3.status, 200);
+  assert.equal(r3.headers['X-Cache'], 'MISS');
+  assert.equal(JSON.parse(r3.body.toString('utf8')).name, 'Restored 70123');
+  const r3Hit = await callDetail(70123);
+  assert.equal(r3Hit.status, 200);
+  assert.equal(r3Hit.headers['X-Cache'], 'HIT');
+
+  // 4) Переход 200 -> 410 на том же ID: подтверждённый 410 не маскируется stale 200.
+  seedRelated(70123);
+  fakeNow += freshTtl + 100;
+  upstreamState = { status: 410 };
+  const r4 = await callDetail(70123);
+  assert.equal(r4.status, 410);
+  assert.equal(r4.headers['Cache-Control'], 'no-store');
+  assert.equal(store.getStale(targetFor(70123), fakeNow), null);
+  assert.equal(store.getStale(targetFor(70123, '/related'), fakeNow), null);
+
+  // 5) Переход 200 -> rx (blockedSingle) на том же ID: сбрасывает stale 200 и отдаёт 404.
+  upstreamState = { status: 200, body: { id: 70123, name: 'Live Again', rating: 'pg_13' } };
+  assert.equal((await callDetail(70123)).status, 200);
+  fakeNow += freshTtl + 100;
+  upstreamState = { status: 200, body: { id: 70123, name: 'Now Rx', rating: 'rx' } };
+  const rRx = await callDetail(70123);
+  assert.equal(rRx.status, 404);
+  assert.equal(store.getStale(targetFor(70123), fakeNow), null);
+
+  // 6) Переход 200 -> 503 -> 200 на том же ID:
+  // при временном 503 отдаётся stale 200 с X-Cache: STALE и X-Anipulse-Stale: 1 + backoff,
+  // а после восстановления источника возвращается свежий 200 без пометки stale.
+  upstreamState = { status: 200, body: { id: 70124, name: 'V1', rating: 'pg_13' } };
+  const r5a = await callDetail(70124);
+  assert.equal(r5a.status, 200);
+  assert.equal(JSON.parse(r5a.body.toString('utf8')).name, 'V1');
+
+  fakeNow += freshTtl + 100;
+  const callsBefore503 = upstreamCalls;
+  upstreamState = { status: 503 };
+  const r5b = await callDetail(70124);
+  assert.equal(r5b.status, 200);
+  assert.equal(r5b.headers['X-Cache'], 'STALE');
+  assert.equal(r5b.headers['X-Anipulse-Stale'], '1');
+  assert.equal(r5b.headers['Cache-Control'], 'no-store');
+  assert.equal(JSON.parse(r5b.body.toString('utf8')).name, 'V1');
+  assert.equal(upstreamCalls, callsBefore503 + 1);
+
+  // В пределах backoffMs не штормим источник
+  fakeNow += backoffMs - 1000;
+  const r5c = await callDetail(70124);
+  assert.equal(r5c.status, 200);
+  assert.equal(r5c.headers['X-Cache'], 'STALE');
+  assert.equal(r5c.headers['X-Anipulse-Stale'], '1');
+  assert.equal(upstreamCalls, callsBefore503 + 1);
+
+  // После backoff источник восстановился -> свежий 200 без X-Anipulse-Stale
+  fakeNow += 1000;
+  upstreamState = { status: 200, body: { id: 70124, name: 'V2', rating: 'pg_13' } };
+  const r5d = await callDetail(70124);
+  assert.equal(r5d.status, 200);
+  assert.equal(r5d.headers['X-Cache'], 'MISS');
+  assert.equal(r5d.headers['X-Anipulse-Stale'], undefined);
+  assert.equal(JSON.parse(r5d.body.toString('utf8')).name, 'V2');
+
+  const r5e = await callDetail(70124);
+  assert.equal(r5e.status, 200);
+  assert.equal(r5e.headers['X-Cache'], 'HIT');
+  assert.equal(JSON.parse(r5e.body.toString('utf8')).name, 'V2');
+
+  // 7) Не-детальный маршрут (например /api/animes/70125/related): при фоновом 404/410
+  // stale 200 удаляется из кэша и следующий запрос уже получает подтверждённый 404.
+  const relPath = '/api/animes/70125/related';
+  const relTarget = targetFor(70125, '/related');
+  upstreamState = { status: 200, body: [{ relation: 'Sequel', anime: { id: 70126, name: 'Seq' } }] };
+  const relFirst = await resolveProxyWithCache({
+    alias: 'shikimori',
+    target: relTarget,
+    pathname: relPath,
+    store,
+    inflightMap,
+    load: makeLoad(70125, relPath),
+    now: () => fakeNow,
+    backoffMs,
+  });
+  assert.equal(relFirst.status, 200);
+
+  fakeNow += freshTtl + 100;
+  upstreamState = { status: 404 };
+  const relStale = await resolveProxyWithCache({
+    alias: 'shikimori',
+    target: relTarget,
+    pathname: relPath,
+    store,
+    inflightMap,
+    load: makeLoad(70125, relPath),
+    now: () => fakeNow,
+    backoffMs,
+  });
+  assert.equal(relStale.status, 200);
+  assert.equal(relStale.headers['X-Cache'], 'STALE');
+  // Ждём завершения фонового обновления
+  await new Promise((r) => setImmediate(r));
+  assert.equal(store.getStale(relTarget, fakeNow), null);
+
+  const relAfterEvict = await resolveProxyWithCache({
+    alias: 'shikimori',
+    target: relTarget,
+    pathname: relPath,
+    store,
+    inflightMap,
+    load: makeLoad(70125, relPath),
+    now: () => fakeNow,
+    backoffMs,
+  });
+  assert.equal(relAfterEvict.status, 404);
+});

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -89,6 +90,7 @@ internal fun TitleHeaderSection(
     resumeTarget: Pair<Int, Long>,
     modifier: Modifier,
     onBack: () -> Unit,
+    onBackToHome: (() -> Unit)? = null,
     onToggleNotify: () -> Unit,
     onToggleFavorite: () -> Unit,
     onPlayResume: (Int) -> Unit,
@@ -115,6 +117,17 @@ internal fun TitleHeaderSection(
                 modifier = Modifier.tvFocusHighlight(CircleShape),
             ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
+            }
+            if (onBackToHome != null) {
+                TextButton(
+                    onClick = onBackToHome,
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Icon(Icons.Rounded.Home, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("На главную", style = MaterialTheme.typography.labelLarge)
+                }
             }
             Spacer(Modifier.weight(1f))
             if (d != null) {

@@ -93,7 +93,7 @@ fun LeaderboardDialog(
             }
             if (showAchievements) {
                 LazyColumn(Modifier.fillMaxSize()) {
-                    item {
+                    item(key = "lb_achievements") {
                         AchievementsShowcaseCard(
                             achievements = state.achievements,
                             unlockedCount = state.achievementsUnlocked,
@@ -148,11 +148,11 @@ fun LeaderboardDialog(
                 }
                 Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        if (!isWide) item { LeaderboardPersonal(state, period) { showAchievements = true } }
+                        if (!isWide) item(key = "lb_personal") { LeaderboardPersonal(state, period) { showAchievements = true } }
                         if (state.leaderboardBusy) {
-                            item { CircularProgressIndicator(Modifier.padding(12.dp)) }
+                            item(key = "lb_loading") { CircularProgressIndicator(Modifier.padding(12.dp)) }
                         } else if (state.leaderboardError != null) {
-                            item {
+                            item(key = "lb_error") {
                                 Column(
                                     Modifier.fillMaxWidth().padding(vertical = 12.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -170,14 +170,14 @@ fun LeaderboardDialog(
                             }
                         } else {
                             if (uniqueLeaderboard.isEmpty()) {
-                                item {
+                                item(key = "lb_empty") {
                                     Text("За выбранный период пока нет просмотров.", Modifier.padding(vertical = 12.dp))
                                 }
                             } else {
-                                item {
+                                item(key = "lb_columns_header") {
                                     RankingColumns("Место", "Зритель", "Серии", "Часы", "Тайтлы")
                                 }
-                                items(uniqueLeaderboard, key = { "${it.rank}_${it.userId}" }) { entry ->
+                                items(uniqueLeaderboard, key = { "lb_row_${it.rank}_${it.userId}" }) { entry ->
                                     val shape = RoundedCornerShape(8.dp)
                                     Surface(
                                         Modifier.fillMaxWidth().tvFocusHighlight(shape).clip(shape).clickable { onUserClick(entry.nick) },
@@ -196,7 +196,7 @@ fun LeaderboardDialog(
                                     }
                                 }
                                 if (state.totalParticipants > 0) {
-                                    item {
+                                    item(key = "lb_total") {
                                         Text(
                                             "Всего активных зрителей: ${state.totalParticipants}",
                                             style = MaterialTheme.typography.labelSmall,
@@ -206,7 +206,7 @@ fun LeaderboardDialog(
                                     }
                                 }
                             }
-                            item { LeaderboardRankScale() }
+                            item(key = "lb_rank_scale") { LeaderboardRankScale() }
                         }
                     }
                     if (isWide) Column(Modifier.width(220.dp).verticalScroll(rememberScrollState())) {

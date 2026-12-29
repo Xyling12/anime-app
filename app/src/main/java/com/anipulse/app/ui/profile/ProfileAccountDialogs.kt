@@ -378,6 +378,7 @@ internal fun DeleteAccountDialog(
     onConfirmDelete: (password: String?, onSuccess: () -> Unit) -> Unit,
 ) {
     var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
     val requiresPassword = !(state.email.orEmpty().endsWith("@social.anipulse", ignoreCase = true))
     AlertDialog(
         onDismissRequest = { if (!state.authBusy) onDismiss() },
@@ -395,11 +396,25 @@ internal fun DeleteAccountDialog(
                         onValueChange = { password = it },
                         label = { Text("Пароль аккаунта") },
                         singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            TextButton(
+                                onClick = { showPassword = !showPassword },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp), scaleFocused = 1f),
+                            ) {
+                                Text(if (showPassword) "Скрыть" else "Показать", style = MaterialTheme.typography.labelSmall)
+                            }
+                        },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                         modifier = Modifier
                             .fillMaxWidth()
                             .tvFocusHighlight(RoundedCornerShape(10.dp), scaleFocused = 1f),
+                    )
+                    Text(
+                        "Если забыли пароль, сначала восстановите его на экране входа. После 5 неверных попыток включается пауза 15 минут.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 state.authError?.let { err ->

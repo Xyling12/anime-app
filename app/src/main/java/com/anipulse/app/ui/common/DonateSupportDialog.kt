@@ -66,6 +66,7 @@ import com.anipulse.app.BuildConfig
 import com.anipulse.app.data.DonateConfigResponse
 import com.anipulse.app.data.SupporterInfoDto
 import com.anipulse.app.ui.theme.AniPulseTokens
+import kotlinx.coroutines.delay
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -92,10 +93,24 @@ fun DonateSupportDialog(
 ) {
     val context = LocalContext.current
     val isTv = rememberIsTv()
-    val isDirect = BuildConfig.ENABLE_OTA
     val isSupporter = supporter?.active == true
     val canSaveFrame = isSupporter && onUpdateSupporter != null
+    val policy = remember(isSupporter, isTv, onUpdateSupporter != null) {
+        resolveSupportDialogPolicy(
+            enableOta = BuildConfig.ENABLE_OTA,
+            isSupporter = isSupporter,
+            isTv = isTv,
+            hasUpdateCallback = onUpdateSupporter != null,
+        )
+    }
+    val isDirect = policy.allowExternalPayment
     var amountInput by rememberSaveable { mutableStateOf("499") }
+    var selectionSource by rememberSaveable { mutableStateOf("default") }
+    var currentIntentId by remember { mutableStateOf(generateDonateIntentId()) }
+    var lastReportedSelection by remember { mutableStateOf<String?>(null) }
+    val viewerId = remember(context, policy.allowFunnelTelemetry) {
+        if (policy.allowFunnelTelemetry) getOrCreateDonateViewerId(context) else null
+    }
     var previewFrame by rememberSaveable { mutableStateOf(supporter?.frame ?: "kitsune") }
     var directWalletExpanded by rememberSaveable { mutableStateOf(false) }
     val donateConfig = remember { DonateConfigCache.latest }
@@ -109,16 +124,67 @@ fun DonateSupportDialog(
         1490 -> "plus1y"
         else -> "don"
     }
-    val days = when (amount) {
-        199 -> 30
-        499 -> 90
-        899 -> 180
-        1490 -> 365
-        else -> amount?.let(::supporterDaysForAmount) ?: 0
-    }
     val amountFocus = remember { FocusRequester() }
     val frameFocus = remember { FocusRequester() }
     val closeFocus = remember { FocusRequester() }
+
+    // Телеметрия воронки строго закрыта политикой сборки: в RuStore не уходит ни одного события.
+    LaunchedEffect(policy.allowFunnelTelemetry, isTv) {
+        if (!policy.allowFunnelTelemetry) return@LaunchedEffect
+        if (isTv) {
+            sendDonateFunnelEventIfAllowed(
+                context = context,
+                enableOta = BuildConfig.ENABLE_OTA,
+                event = "cta_impression",
+                channel = "android_tv",
+                placement = "tv_qr",
+                viewerId = viewerId,
+            )
+        } else {
+            val initialRub = amount ?: 499
+            sendDonateFunnelEventIfAllowed(
+                context = context,
+                enableOta = BuildConfig.ENABLE_OTA,
+                event = "form_impression",
+                channel = "android_direct",
+                placement = "dialog",
+                viewerId = viewerId,
+                intentId = currentIntentId,
+            )
+            lastReportedSelection = "default:$initialRub"
+            sendDonateFunnelEventIfAllowed(
+                context = context,
+                enableOta = BuildConfig.ENABLE_OTA,
+                event = "amount_select",
+                channel = "android_direct",
+                placement = "dialog",
+                amountRub = initialRub,
+                selectionSource = "default",
+                viewerId = viewerId,
+                intentId = currentIntentId,
+            )
+        }
+    }
+
+    LaunchedEffect(amount, selectionSource, policy.allowFunnelTelemetry, isTv) {
+        if (!policy.allowFunnelTelemetry || isTv || selectionSource != "custom" || amount == null) return@LaunchedEffect
+        val key = "custom:$amount"
+        if (lastReportedSelection == key) return@LaunchedEffect
+        delay(600L)
+        if (lastReportedSelection == key) return@LaunchedEffect
+        lastReportedSelection = key
+        sendDonateFunnelEventIfAllowed(
+            context = context,
+            enableOta = BuildConfig.ENABLE_OTA,
+            event = "amount_select",
+            channel = "android_direct",
+            placement = "dialog",
+            amountRub = amount,
+            selectionSource = "custom",
+            viewerId = viewerId,
+            intentId = currentIntentId,
+        )
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -138,7 +204,7 @@ fun DonateSupportDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = if (isSupporter || !isDirect) "Статус «Хранитель»" else "Поддержать AniPulse",
+                        text = policy.title,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                     )
@@ -159,7 +225,7 @@ fun DonateSupportDialog(
                         .padding(start = 18.dp, end = 18.dp, bottom = 18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (!isDirect) {
+                    if (!policy.allowExternalPayment) {
                         val untilTs = supporter?.plusUntil ?: supporter?.until
                         if (isSupporter) {
                             val untilLabel = untilTs?.let { ts ->
@@ -270,38 +336,57 @@ fun DonateSupportDialog(
                                         }
                                         PillChip(
                                             selected = amount == preset,
-                                            onClick = { amountInput = preset.toString() },
+                                            onClick = {
+                                                amountInput = preset.toString()
+                                                selectionSource = "preset"
+                                                val nextIntent = generateDonateIntentId()
+                                                currentIntentId = nextIntent
+                                                if (policy.allowFunnelTelemetry && !isTv) {
+                                                    lastReportedSelection = "preset:$preset"
+                                                    sendDonateFunnelEventIfAllowed(
+                                                        context = context,
+                                                        enableOta = BuildConfig.ENABLE_OTA,
+                                                        event = "amount_select",
+                                                        channel = "android_direct",
+                                                        placement = "dialog",
+                                                        amountRub = preset,
+                                                        selectionSource = "preset",
+                                                        viewerId = viewerId,
+                                                        intentId = nextIntent,
+                                                    )
+                                                }
+                                            },
                                             label = label,
                                             modifier = if (isTv && preset == 499) Modifier.focusRequester(amountFocus) else Modifier,
                                         )
                                     }
                                 }
-                                if (!isTv) {
+                                if (policy.showCustomAmountInput) {
                                     OutlinedTextField(
                                         value = amountInput,
                                         onValueChange = { value ->
-                                            if (value.length <= 5 && value.all { it in '0'..'9' }) amountInput = value
+                                            if (value.length <= 5 && value.all { it in '0'..'9' }) {
+                                                amountInput = value
+                                                selectionSource = "custom"
+                                                currentIntentId = generateDonateIntentId()
+                                            }
                                         },
                                         modifier = Modifier.fillMaxWidth(),
-                                        label = { Text("Своя сумма, ₽ (от 50 ₽)") },
+                                        label = { Text("Своя сумма, ₽ (от 10 ₽; статус от 50 ₽)") },
                                         singleLine = true,
                                         isError = amount == null,
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                     )
                                 }
                                 Text(
-                                    text = when {
-                                        amount == null -> "Введите целую сумму от 10 до 50 000 ₽."
-                                        days > 0 -> "Статус «Хранитель» на $days дн. без автосписаний. После окончания срока статус, оформление, доска на Главной и тег в @anipulsetv снимаются автоматически (данные сохраняются)."
-                                        else -> "От 50 ₽ автоматически выдаётся статус «Хранитель» (от 8 дн., 199 ₽ = 30 дн.)."
-                                    },
+                                    text = supportAmountHint(amount, userId > 0L),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (amount == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
 
-                        if (isTv) {
+                        if (policy.showTvQrCode) {
                             if (amount != null) {
                                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                                     if (maxWidth >= 430.dp) {
@@ -323,14 +408,43 @@ fun DonateSupportDialog(
                                     }
                                 }
                             }
-                        } else {
+                        } else if (policy.showDirectCardAndWalletButtons) {
+                            fun launchDirectCheckout(paymentType: String) {
+                                val rub = amount ?: return
+                                val intentForCheckout = currentIntentId
+                                val selectionKey = "$selectionSource:$rub"
+                                if (policy.allowFunnelTelemetry && selectionSource == "custom" && lastReportedSelection != selectionKey) {
+                                    lastReportedSelection = selectionKey
+                                    sendDonateFunnelEventIfAllowed(
+                                        context = context,
+                                        enableOta = BuildConfig.ENABLE_OTA,
+                                        event = "amount_select",
+                                        channel = "android_direct",
+                                        placement = "dialog",
+                                        amountRub = rub,
+                                        selectionSource = "custom",
+                                        viewerId = viewerId,
+                                        intentId = intentForCheckout,
+                                    )
+                                }
+                                val url = buildAllowedYooMoneyQuickpayUrl(
+                                    enableOta = BuildConfig.ENABLE_OTA,
+                                    amountRub = rub,
+                                    userId = userId,
+                                    paymentType = paymentType,
+                                    plan = effectivePlan,
+                                    channel = "android_direct",
+                                    placement = "dialog",
+                                    intentId = intentForCheckout,
+                                    viewerId = viewerId,
+                                    selectionSource = selectionSource,
+                                ) ?: return
+                                openExternalUrl(context, url)
+                                currentIntentId = generateDonateIntentId()
+                            }
                             amounts(Modifier.fillMaxWidth())
                             Button(
-                                onClick = {
-                                    amount?.let {
-                                        openExternalUrl(context, buildYooMoneyQuickpayUrl(it, userId, paymentType = "AC", plan = effectivePlan))
-                                    }
-                                },
+                                onClick = { launchDirectCheckout("AC") },
                                 enabled = amount != null,
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp),
@@ -351,11 +465,7 @@ fun DonateSupportDialog(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             OutlinedButton(
-                                onClick = {
-                                    amount?.let {
-                                        openExternalUrl(context, buildYooMoneyQuickpayUrl(it, userId, paymentType = "PC", plan = effectivePlan))
-                                    }
-                                },
+                                onClick = { launchDirectCheckout("PC") },
                                 enabled = amount != null,
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp),
@@ -544,10 +654,10 @@ private fun ServerGoalProgressCard(cfg: DonateConfigResponse) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = if (cfg.monthlyStageTitle.isNotBlank()) {
-                        "Этап ${cfg.monthlyStage} ($monthLabel): ${cfg.monthlyStageTitle}"
-                    } else {
-                        "Серверы ($monthLabel)"
+                    text = when {
+                        cfg.allMonthlyStagesReached -> "Все этапы месяца ($monthLabel) закрыты — спасибо!"
+                        cfg.monthlyStageTitle.isNotBlank() -> "Этап ${cfg.monthlyStage} ($monthLabel): ${cfg.monthlyStageTitle}"
+                        else -> "Серверы ($monthLabel)"
                     },
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.labelMedium,
@@ -571,8 +681,13 @@ private fun ServerGoalProgressCard(cfg: DonateConfigResponse) {
                 color = DONATE_PINK,
                 trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
             )
+            val countersLine = buildList {
+                if (cfg.operationsThisMonth > 0) add("операций за месяц: ${cfg.operationsThisMonth}")
+                if (cfg.accountsThisMonth > 0) add("аккаунтов: ${cfg.accountsThisMonth}")
+                if (cfg.activeKeepersCount > 0) add("активных Хранителей: ${cfg.activeKeepersCount}")
+            }.joinToString(" · ")
             Text(
-                text = "Основной сервер, резервная инфраструктура и ежедневные бэкапы.",
+                text = countersLine.ifBlank { "Основной сервер, резервная инфраструктура и ежедневные бэкапы." },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -582,12 +697,19 @@ private fun ServerGoalProgressCard(cfg: DonateConfigResponse) {
 
 @Composable
 private fun SupportPaymentQr(amount: Int, userId: Long, plan: String? = null) {
+    val target = remember(amount, userId, plan) {
+        buildAllowedTvSupportQrUrl(
+            enableOta = BuildConfig.ENABLE_OTA,
+            amountRub = amount,
+            userId = userId,
+            plan = plan,
+        )
+    } ?: return
     Column(
         modifier = Modifier.widthIn(max = 235.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        val target = remember(amount, userId, plan) { buildTvSupportQrUrl(amount, userId, plan) }
         QrCodeImage(content = target, size = 188.dp)
         Text(
             text = "Отсканируйте телефоном · $amount ₽ через ЮMoney.\nПри ошибке 403 откройте ссылку напрямую в системном браузере.",

@@ -46,14 +46,14 @@ ssh root@anipulsetv.ru 'set -eu; cd /opt/migrated/anipulse-web
 Systemd-юнит [`anipulse-gateway.service`](anipulse-gateway.service) + drop-in [`anipulse-gateway.security.conf`](anipulse-gateway.security.conf), пользователь `anipulse`, порт `127.0.0.1:8090`, лимит памяти `MemoryMax=512M`, Node 20+.
 
 В `/opt/anipulse/` работают модули из `server/`:
-`gateway.js`, `proxy-security.js`, `analytics-store.js`, `anilibria-match.js`, `backup.js`, `bug-report-store.js`, `donate.js`, `watch-party.js`, `wave3.js`, `hls-sign.js`, `kodik-check.js`, `kodik-decode.js`, `kodik-dubs.js`, `kodik-redirect.js`, `upstream-throttle.js`, `legal-pages.js`, `moderation-filters.js`, `tv-auth.js`, `upstream-http.js`, `stats-and-ranking.js` и манифест `app-version.json`.
+`gateway.js`, `proxy-security.js`, `analytics-store.js`, `playback-telemetry.js`, `anilibria-match.js`, `backup.js`, `bug-report-store.js`, `donate.js`, `donate-funnel.js`, `watch-party.js`, `wave3.js`, `hls-sign.js`, `kodik-check.js`, `kodik-decode.js`, `kodik-dubs.js`, `kodik-redirect.js`, `upstream-throttle.js`, `legal-pages.js`, `moderation-filters.js`, `tv-auth.js`, `upstream-http.js`, `stats-and-ranking.js` и манифест `app-version.json`.
 
 Секреты лежат в `/opt/anipulse/` с правами `0600` вне git: `auth-secret`, `kodik-token`, `kodik-proxy`, `oauth.json`, `smtp.json`, `yoomoney-secret`, `edge-proxy-secret`, `tg-bridge-secret`.
 
 ### Выкладка модулей шлюза
 
 ```bash
-MODULES="gateway.js proxy-security.js analytics-store.js anilibria-match.js backup.js bug-report-store.js donate.js watch-party.js wave3.js hls-sign.js kodik-check.js kodik-decode.js kodik-dubs.js kodik-redirect.js upstream-throttle.js legal-pages.js moderation-filters.js tv-auth.js upstream-http.js stats-and-ranking.js"
+MODULES="gateway.js proxy-security.js analytics-store.js playback-telemetry.js anilibria-match.js backup.js bug-report-store.js donate.js donate-funnel.js watch-party.js wave3.js hls-sign.js kodik-check.js kodik-decode.js kodik-dubs.js kodik-redirect.js upstream-throttle.js legal-pages.js moderation-filters.js tv-auth.js upstream-http.js stats-and-ranking.js"
 
 ssh root@anipulsetv.ru 'install -d -m 0755 /tmp/ap-stage'
 for f in $MODULES; do

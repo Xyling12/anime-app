@@ -220,6 +220,12 @@ function sanitizeEvent(raw, now = Date.now()) {
   }
   const safeRecoveredCount = Math.min(recoveredCount, stallCount);
 
+  let stallSeq = null;
+  if (raw.stallSeq !== undefined && raw.stallSeq !== null) {
+    if (!isSafeIntInRange(raw.stallSeq, 1, MAX_STALL_COUNT)) return null;
+    stallSeq = raw.stallSeq;
+  }
+
   let ttffMs = null;
   if (raw.ttffMs !== undefined && raw.ttffMs !== null) {
     if (typeof raw.ttffMs !== 'number' || !Number.isFinite(raw.ttffMs) || raw.ttffMs < 0) return null;
@@ -251,6 +257,7 @@ function sanitizeEvent(raw, now = Date.now()) {
     deviceType: rawDeviceType,
     action,
     ttffMs,
+    stallSeq,
     stallCount,
     recoveredCount: safeRecoveredCount,
     outcome,
@@ -519,23 +526,101 @@ function attemptBuckets(day, attempt) {
   ];
 }
 
-function migrateUnknownDimension(dayMap, prevKey, nextKey) {
-  if (prevKey !== 'unknown' || nextKey === 'unknown') return false;
+function isBucketEmpty(bucket) {
+  if (!bucket) return true;
+  if (
+    bucket.attempts > 0 ||
+    bucket.firstFrames > 0 ||
+    bucket.stalls > 0 ||
+    bucket.recovered > 0 ||
+    bucket.retries > 0 ||
+    bucket.qualityDowngrades > 0 ||
+    (Array.isArray(bucket.ttff) && bucket.ttff.length > 0)
+  ) {
+    return false;
+  }
+  if (bucket.outcomes) {
+    for (const key of ALLOWED_OUTCOMES) {
+      if ((bucket.outcomes[key] || 0) > 0) return false;
+    }
+  }
+  return true;
+}
+
+function migrateAttemptBucket(dayMap, prevKey, nextKey, attempt) {
+  if (!prevKey || !nextKey || prevKey === nextKey) return false;
+  // После первого кадра (когда уже записан TTFF-сэмпл) срез попытки фиксируется.
+  if (attempt.firstFrame) return false;
+
   const oldBucket = dayMap[prevKey];
-  if (oldBucket && oldBucket.attempts > 0) {
-    oldBucket.attempts -= 1;
-    if (
-      oldBucket.attempts === 0 &&
-      oldBucket.firstFrames === 0 &&
-      oldBucket.stalls === 0 &&
-      oldBucket.retries === 0 &&
-      oldBucket.qualityDowngrades === 0
-    ) {
+  if (oldBucket) {
+    oldBucket.attempts = Math.max(0, oldBucket.attempts - 1);
+    oldBucket.stalls = Math.max(0, oldBucket.stalls - (Number(attempt.stalls) || 0));
+    oldBucket.recovered = Math.max(0, oldBucket.recovered - (Number(attempt.recovered) || 0));
+    oldBucket.retries = Math.max(0, oldBucket.retries - (Number(attempt.retries) || 0));
+    oldBucket.qualityDowngrades = Math.max(0, oldBucket.qualityDowngrades - (Number(attempt.qualityDowngrades) || 0));
+    if (attempt.outcome && Object.prototype.hasOwnProperty.call(oldBucket.outcomes, attempt.outcome)) {
+      oldBucket.outcomes[attempt.outcome] = Math.max(0, (oldBucket.outcomes[attempt.outcome] || 0) - 1);
+    }
+    if (isBucketEmpty(oldBucket)) {
       delete dayMap[prevKey];
     }
   }
-  ensureBucket(dayMap, nextKey).attempts += 1;
+
+  const nextBucket = ensureBucket(dayMap, nextKey);
+  nextBucket.attempts += 1;
+  nextBucket.stalls += Number(attempt.stalls) || 0;
+  nextBucket.recovered += Number(attempt.recovered) || 0;
+  nextBucket.retries += Number(attempt.retries) || 0;
+  nextBucket.qualityDowngrades += Number(attempt.qualityDowngrades) || 0;
+  if (attempt.outcome && Object.prototype.hasOwnProperty.call(nextBucket.outcomes, attempt.outcome)) {
+    nextBucket.outcomes[attempt.outcome] = (nextBucket.outcomes[attempt.outcome] || 0) + 1;
+  }
   return true;
+}
+
+function normalizeAttemptState(attempt) {
+  if (!Array.isArray(attempt.seenStallSeqs)) {
+    attempt.seenStallSeqs = [];
+    const existingStalls = Math.min(MAX_STALL_COUNT, Math.max(0, Number(attempt.stalls) || 0));
+    for (let i = 1; i <= existingStalls; i++) attempt.seenStallSeqs.push(i);
+  }
+  if (!Array.isArray(attempt.recoveredStallSeqs)) {
+    attempt.recoveredStallSeqs = [];
+    const existingRecovered = Math.min(MAX_STALL_COUNT, Math.max(0, Number(attempt.recovered) || 0));
+    for (let i = 1; i <= existingRecovered; i++) attempt.recoveredStallSeqs.push(i);
+  }
+  if (typeof attempt.maxReportedStalls !== 'number' || !Number.isFinite(attempt.maxReportedStalls)) {
+    attempt.maxReportedStalls = Math.max(0, Number(attempt.stalls) || 0);
+  }
+  if (typeof attempt.maxReportedRecovered !== 'number' || !Number.isFinite(attempt.maxReportedRecovered)) {
+    attempt.maxReportedRecovered = Math.max(0, Number(attempt.recovered) || 0);
+  }
+  if (typeof attempt.playerTypeTs !== 'number' || !Number.isFinite(attempt.playerTypeTs)) {
+    attempt.playerTypeTs = Number(attempt.firstSeen) || 0;
+  }
+}
+
+function addUniqueSeq(list, seq) {
+  if (!isSafeIntInRange(seq, 1, MAX_STALL_COUNT)) return false;
+  if (list.includes(seq)) return false;
+  if (list.length >= MAX_STALL_COUNT) return false;
+  list.push(seq);
+  return true;
+}
+
+function resolveEventStallSeq(event, attempt) {
+  if (event.stallSeq !== null) return event.stallSeq;
+  if (event.action === 'stall_12s') {
+    if (event.stallCount > 0) return event.stallCount;
+    return Math.min(MAX_STALL_COUNT, attempt.stalls + 1);
+  }
+  if (event.action === 'recovered') {
+    if (event.stallCount > 0) return event.stallCount;
+    if (attempt.stalls > 0) return attempt.stalls;
+    return null;
+  }
+  return null;
 }
 
 function setAttemptOutcome(day, attempt, nextOutcome) {
@@ -570,6 +655,54 @@ function recordStallIncrement(day, attempt, count, preFirstFrame) {
   for (const b of buckets) b.stalls += count;
 }
 
+function recordRecoveredIncrement(day, attempt, count) {
+  if (count <= 0) return;
+  const buckets = attemptBuckets(day, attempt);
+  attempt.recovered += count;
+  day.recovered += count;
+  for (const b of buckets) b.recovered += count;
+}
+
+function syncAttemptStalls(day, attempt, event) {
+  normalizeAttemptState(attempt);
+  if (event.stallCount > attempt.maxReportedStalls) {
+    attempt.maxReportedStalls = event.stallCount;
+  }
+  if (event.recoveredCount > attempt.maxReportedRecovered) {
+    attempt.maxReportedRecovered = event.recoveredCount;
+  }
+
+  const seq = resolveEventStallSeq(event, attempt);
+  if (event.action === 'stall_12s' && seq !== null) {
+    addUniqueSeq(attempt.seenStallSeqs, seq);
+  } else if (event.action === 'recovered' && seq !== null) {
+    addUniqueSeq(attempt.seenStallSeqs, seq);
+    addUniqueSeq(attempt.recoveredStallSeqs, seq);
+  }
+
+  const targetStalls = Math.max(
+    attempt.stalls,
+    attempt.seenStallSeqs.length,
+    attempt.maxReportedStalls,
+  );
+  if (targetStalls > attempt.stalls) {
+    const preFirstFrame = (!attempt.firstFrame && event.ttffMs === null) || event.action === 'first_frame';
+    recordStallIncrement(day, attempt, targetStalls - attempt.stalls, preFirstFrame);
+  }
+
+  const targetRecovered = Math.min(
+    attempt.stalls,
+    Math.max(
+      attempt.recovered,
+      attempt.recoveredStallSeqs.length,
+      attempt.maxReportedRecovered,
+    ),
+  );
+  if (targetRecovered > attempt.recovered) {
+    recordRecoveredIncrement(day, attempt, targetRecovered - attempt.recovered);
+  }
+}
+
 function record(file, rawEvent, now = Date.now()) {
   const event = sanitizeEvent(rawEvent, now);
   if (!event) return null;
@@ -589,6 +722,7 @@ function record(file, rawEvent, now = Date.now()) {
       day: dk,
       firstSeen: event.ts,
       lastSeen: event.ts,
+      playerTypeTs: event.ts,
       source: event.source,
       quality: event.quality,
       currentQuality: event.quality,
@@ -598,6 +732,10 @@ function record(file, rawEvent, now = Date.now()) {
       ttffMs: null,
       stalls: 0,
       recovered: 0,
+      seenStallSeqs: [],
+      recoveredStallSeqs: [],
+      maxReportedStalls: 0,
+      maxReportedRecovered: 0,
       retries: 0,
       qualityDowngrades: 0,
       outcome: null,
@@ -607,22 +745,32 @@ function record(file, rawEvent, now = Date.now()) {
     day.attempts += 1;
     for (const b of attemptBuckets(day, attempt)) b.attempts += 1;
   } else {
+    normalizeAttemptState(attempt);
     day = ensureDay(store, attempt.day);
     attempt.lastSeen = Math.max(attempt.lastSeen, event.ts);
-    // Уточняем исходный источник/качество, если на attempt_start оно ещё было unknown.
-    const untouched =
-      !attempt.firstFrame &&
-      attempt.stalls === 0 &&
-      attempt.retries === 0 &&
-      attempt.qualityDowngrades === 0 &&
-      attempt.outcome === null;
-    if (untouched) {
-      if (migrateUnknownDimension(day.bySource, attempt.source, event.source)) {
-        attempt.source = event.source;
+    // До первого кадра (включая само событие first_frame) уточняем источник/качество из unknown и тип плеера.
+    const canRefineDimensions = !attempt.firstFrame && (!attempt.finalized || event.action === 'first_frame');
+    if (canRefineDimensions) {
+      if (attempt.source === 'unknown' && event.source !== 'unknown') {
+        if (migrateAttemptBucket(day.bySource, attempt.source, event.source, attempt)) {
+          attempt.source = event.source;
+        }
       }
-      if (migrateUnknownDimension(day.byQuality, attempt.quality, event.quality)) {
-        attempt.quality = event.quality;
-        attempt.currentQuality = event.quality;
+      if (attempt.quality === 'unknown' && event.quality !== 'unknown') {
+        if (migrateAttemptBucket(day.byQuality, attempt.quality, event.quality, attempt)) {
+          attempt.quality = event.quality;
+          attempt.currentQuality = event.quality;
+        }
+      }
+      const canRefinePlayerType =
+        event.playerType !== attempt.playerType &&
+        (event.action === 'first_frame' ||
+          (event.action !== 'attempt_start' && event.ts >= attempt.playerTypeTs));
+      if (canRefinePlayerType) {
+        if (migrateAttemptBucket(day.byPlayerType, attempt.playerType, event.playerType, attempt)) {
+          attempt.playerType = event.playerType;
+          attempt.playerTypeTs = Math.max(attempt.playerTypeTs, event.ts);
+        }
       }
     }
   }
@@ -631,12 +779,14 @@ function record(file, rawEvent, now = Date.now()) {
 
   switch (event.action) {
     case 'attempt_start':
+      syncAttemptStalls(day, attempt, event);
       if (!attempt.finalized && event.outcome) {
         setAttemptOutcome(day, attempt, event.outcome);
       }
       break;
 
     case 'first_frame':
+      syncAttemptStalls(day, attempt, event);
       if (!attempt.firstFrame) {
         attempt.firstFrame = true;
         day.firstFrames += 1;
@@ -654,67 +804,45 @@ function record(file, rawEvent, now = Date.now()) {
       }
       break;
 
-    case 'stall_12s': {
-      const targetStalls = Math.max(attempt.stalls + 1, event.stallCount);
-      const deltaStalls = targetStalls - attempt.stalls;
-      const preFirstFrame = !attempt.firstFrame && event.ttffMs === null;
-      recordStallIncrement(day, attempt, deltaStalls, preFirstFrame);
+    case 'stall_12s':
+      syncAttemptStalls(day, attempt, event);
       if (!attempt.finalized && event.outcome) {
         setAttemptOutcome(day, attempt, event.outcome);
       }
       break;
-    }
 
     case 'retry':
+      syncAttemptStalls(day, attempt, event);
       attempt.retries += 1;
       day.retries += 1;
       for (const b of buckets) b.retries += 1;
       break;
 
     case 'quality_downgrade':
+      syncAttemptStalls(day, attempt, event);
       attempt.qualityDowngrades += 1;
       attempt.currentQuality = event.quality;
       day.qualityDowngrades += 1;
       for (const b of buckets) b.qualityDowngrades += 1;
       break;
 
-    case 'recovered': {
-      if (event.stallCount > attempt.stalls) {
-        recordStallIncrement(day, attempt, event.stallCount - attempt.stalls, !attempt.firstFrame);
-      }
-      const maxRecoverable = Math.max(attempt.stalls, event.stallCount);
-      if (attempt.recovered < maxRecoverable) {
-        const targetRecovered = Math.min(maxRecoverable, Math.max(attempt.recovered + 1, event.recoveredCount));
-        const deltaRec = targetRecovered - attempt.recovered;
-        if (deltaRec > 0) {
-          attempt.recovered += deltaRec;
-          day.recovered += deltaRec;
-          for (const b of buckets) b.recovered += deltaRec;
-        }
-      }
+    case 'recovered':
+      syncAttemptStalls(day, attempt, event);
       if (!attempt.finalized) {
         setAttemptOutcome(day, attempt, 'playing');
       }
       break;
-    }
 
     case 'completed':
+      syncAttemptStalls(day, attempt, event);
       attempt.finalized = true;
       setAttemptOutcome(day, attempt, 'completed');
       break;
 
     case 'exit':
-      if (attempt.finalized && attempt.outcome === 'completed') break;
+      syncAttemptStalls(day, attempt, event);
+      if (attempt.finalized) break;
       attempt.finalized = true;
-      if (event.stallCount > attempt.stalls) {
-        recordStallIncrement(day, attempt, event.stallCount - attempt.stalls, !attempt.firstFrame);
-      }
-      if (event.recoveredCount > attempt.recovered && event.recoveredCount <= attempt.stalls) {
-        const deltaRec = event.recoveredCount - attempt.recovered;
-        attempt.recovered += deltaRec;
-        day.recovered += deltaRec;
-        for (const b of buckets) b.recovered += deltaRec;
-      }
       setAttemptOutcome(
         day,
         attempt,

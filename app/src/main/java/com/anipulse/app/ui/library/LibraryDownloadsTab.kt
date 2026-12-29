@@ -47,6 +47,9 @@ import com.anipulse.app.ui.common.rememberPosterRequest
 import com.anipulse.app.ui.common.tvFocusHighlight
 import com.anipulse.app.ui.theme.AniPulseTokens
 
+internal fun deduplicateDownloads(items: List<DownloadedItem>): List<DownloadedItem> =
+    items.distinctBy { it.animeId to it.episode }
+
 @Composable
 internal fun LibraryDownloadsTab(
     downloads: List<DownloadedItem>,
@@ -66,7 +69,8 @@ internal fun LibraryDownloadsTab(
         }
         return
     }
-    val totalBytes = remember(downloads) { downloads.sumOf { it.sizeBytes.coerceAtLeast(0L) } }
+    val uniqueDownloads = remember(downloads) { deduplicateDownloads(downloads) }
+    val totalBytes = remember(uniqueDownloads) { uniqueDownloads.sumOf { it.sizeBytes.coerceAtLeast(0L) } }
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -80,7 +84,7 @@ internal fun LibraryDownloadsTab(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "Занято: ${formatStorageSize(totalBytes)} · ${downloads.size} сер.",
+                    "Занято: ${formatStorageSize(totalBytes)} · ${uniqueDownloads.size} сер.",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -105,7 +109,6 @@ internal fun LibraryDownloadsTab(
             }
         }
     }
-    val uniqueDownloads = remember(downloads) { downloads.distinctBy { it.animeId to it.episode } }
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),

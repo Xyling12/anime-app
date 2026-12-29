@@ -16,12 +16,20 @@ class QrCodeTest {
         assertFinderPattern(shortMatrix, 0, shortMatrix.size - 7)
 
         val tvQrUrl = buildTvSupportQrUrl(amountRub = 250, userId = 42L)
-        assertEquals("https://anipulsetv.ru/support?sum=250&uid=42", tvQrUrl)
+        assertEquals("https://anipulsetv.ru/support?sum=250&src=tv&uid=42", tvQrUrl)
         val tvMatrix = QrCodeEncoder.encode(tvQrUrl)
         assertTrue(tvMatrix.size in 25..33)
         assertFinderPattern(tvMatrix, 0, 0)
         assertFinderPattern(tvMatrix, tvMatrix.size - 7, 0)
         assertFinderPattern(tvMatrix, 0, tvMatrix.size - 7)
+
+        val guestTvQrUrl = buildTvSupportQrUrl(amountRub = 499, userId = 0L, plan = "plus3m")
+        assertEquals("https://anipulsetv.ru/support?sum=499&plan=plus3m&src=tv", guestTvQrUrl)
+        val guestTvMatrix = QrCodeEncoder.encode(guestTvQrUrl)
+        assertTrue(guestTvMatrix.size in 25..37)
+        assertFinderPattern(guestTvMatrix, 0, 0)
+        assertFinderPattern(guestTvMatrix, guestTvMatrix.size - 7, 0)
+        assertFinderPattern(guestTvMatrix, 0, guestTvMatrix.size - 7)
 
         val quickpayUrl = buildYooMoneyQuickpayUrl(amountRub = 250, userId = 42L)
         assertEquals("https://anipulsetv.ru/alapi/donate/pay?sum=250&type=AC&uid=42", quickpayUrl)

@@ -537,4 +537,3 @@ test('ops-backup-drill.mjs CLI outputs anonymized JSON report and exits cleanly'
     fs.rmSync(drillTmpRoot, { recursive: true, force: true });
   }
 });
-

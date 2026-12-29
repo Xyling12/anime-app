@@ -2,6 +2,8 @@ package com.anipulse.app.ui.tv
 
 import com.anipulse.app.data.LeaderboardEntry
 import com.anipulse.app.data.PlayerUiPrefs
+import com.anipulse.app.data.db.Favorite
+import com.anipulse.app.data.download.DownloadedItem
 import com.anipulse.app.data.shikimori.ShikiAnime
 import com.anipulse.app.data.shikimori.ShikiAnimeDetails
 import com.anipulse.app.data.shikimori.ShikiFranchiseLink
@@ -11,6 +13,10 @@ import com.anipulse.app.data.shikimori.ShikiRelatedNode
 import com.anipulse.app.ui.common.computeIsConstrainedDevice
 import com.anipulse.app.ui.common.computePosterTargetSize
 import com.anipulse.app.ui.common.posterMemoryCacheKey
+import com.anipulse.app.ui.library.deduplicateDownloads
+import com.anipulse.app.ui.library.deduplicateFavorites
+import com.anipulse.app.ui.player.Anime4KErrorDispatch
+import com.anipulse.app.ui.player.Anime4KSupportProbeCache
 import com.anipulse.app.ui.player.Anime4KSurfaceView
 import com.anipulse.app.ui.player.PlayerBufferPolicy
 import com.anipulse.app.ui.player.computeTvSeekDeltaMs
@@ -19,6 +25,7 @@ import com.anipulse.app.ui.title.WatchOrderMode
 import com.anipulse.app.ui.title.buildWatchOrderFromFranchise
 import com.anipulse.app.ui.title.buildWatchOrderFromRelated
 import com.anipulse.app.ui.title.parseEpisodeQuery
+import com.anipulse.app.ui.title.resolveWatchOrderInitialScrollIndex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -165,6 +172,81 @@ class TvStabilityAuditTest {
         assertTrue(healthyEnabled.enabled)
         assertFalse(healthyEnabled.autoDisabledByCircuitBreaker)
         assertFalse(healthyEnabled.shouldClearPrefs)
+    }
+
+    @Test
+    fun selectEglConfigSafelyCatchesMissingConfigAndDriverExceptions() {
+        var failures = 0
+        var lastError: Throwable? = null
+        val missing = Anime4KSurfaceView.selectEglConfigSafely<String>(
+            choose = { null },
+            onFailure = { err -> failures++; lastError = err },
+        )
+        assertNull(missing)
+        assertEquals(1, failures)
+        assertNull(lastError)
+
+        val boom = IllegalStateException("EGL_BAD_DISPLAY")
+        val thrown = Anime4KSurfaceView.selectEglConfigSafely<String>(
+            choose = { throw boom },
+            onFailure = { err -> failures++; lastError = err },
+        )
+        assertNull(thrown)
+        assertEquals(2, failures)
+        assertEquals(boom, lastError)
+
+        val ok = Anime4KSurfaceView.selectEglConfigSafely(
+            choose = { "hw_rgba8888" },
+            onFailure = { failures++ },
+        )
+        assertEquals("hw_rgba8888", ok)
+        assertEquals(2, failures)
+    }
+
+    @Test
+    fun anime4kErrorDispatchBuffersEarlyInitFailureAndDeduplicatesDelivery() {
+        val posted = mutableListOf<() -> Unit>()
+        val dispatch = Anime4KErrorDispatch { block -> posted.add(block) }
+
+        // Ошибка произошла до подключения слушателя — буферизуется без потери.
+        dispatch.reportFailure()
+        assertTrue(dispatch.hasFailed)
+        assertEquals(0, posted.size)
+
+        var deliveredCount = 0
+        dispatch.attachListener { deliveredCount++ }
+        assertEquals(1, posted.size)
+        posted.removeAt(0).invoke()
+        assertEquals(1, deliveredCount)
+
+        // Повторные ошибки и повторная привязка не дублируют callback.
+        dispatch.reportFailure()
+        dispatch.attachListener { deliveredCount++ }
+        assertEquals(0, posted.size)
+        assertEquals(1, deliveredCount)
+
+        // Ошибка после detach не доставляется.
+        val detachedDispatch = Anime4KErrorDispatch { block -> posted.add(block) }
+        var ghostDelivered = 0
+        detachedDispatch.attachListener { ghostDelivered++ }
+        detachedDispatch.reportFailure()
+        assertEquals(1, posted.size)
+        detachedDispatch.detach()
+        posted.removeAt(0).invoke()
+        assertEquals(0, ghostDelivered)
+    }
+
+    @Test
+    fun anime4kSupportProbeCacheInvalidatesToUnsupportedAfterRuntimeFailure() {
+        val cache = Anime4KSupportProbeCache()
+        var probes = 0
+        assertTrue(cache.getOrProbe { probes++; true })
+        assertTrue(cache.getOrProbe { probes++; false })
+        assertEquals(1, probes)
+
+        cache.markUnsupported()
+        assertFalse(cache.getOrProbe { probes++; true })
+        assertEquals(1, probes)
     }
 
     // ===== 2. 32-bit vs 64-bit memory & buffer caps =====
@@ -326,5 +408,31 @@ class TvStabilityAuditTest {
         assertEquals(-30_000L, computeTvSeekDeltaMs(-1, 11))
         assertEquals(60_000L, computeTvSeekDeltaMs(1, 12))
         assertEquals(-60_000L, computeTvSeekDeltaMs(-1, 40))
+    }
+
+    @Test
+    fun libraryAndWatchOrderHelpersPreventDuplicateKeysAndInvalidScrollTarget() {
+        val favs = listOf(
+            Favorite(animeId = 10L, title = "First", score = "8.0", status = "watching"),
+            Favorite(animeId = 10L, title = "FirstDup", score = "8.0", status = "watching"),
+            Favorite(animeId = 20L, title = "Second", score = "8.5", status = "planned"),
+        )
+        val uniqueFavs = deduplicateFavorites(favs)
+        assertEquals(listOf(10L, 20L), uniqueFavs.map { it.animeId })
+        assertEquals(listOf("First", "Second"), uniqueFavs.map { it.title })
+
+        val downloads = listOf(
+            DownloadedItem(animeId = 5L, episode = 1, title = "A", dubTitle = "D1", fileName = "a.mp4", sizeBytes = 100L),
+            DownloadedItem(animeId = 5L, episode = 1, title = "A dup", dubTitle = "D1", fileName = "a2.mp4", sizeBytes = 100L),
+            DownloadedItem(animeId = 5L, episode = 2, title = "A", dubTitle = "D1", fileName = "b.mp4", sizeBytes = 200L),
+        )
+        val uniqueDownloads = deduplicateDownloads(downloads)
+        assertEquals(listOf(5L to 1, 5L to 2), uniqueDownloads.map { it.animeId to it.episode })
+
+        assertNull(resolveWatchOrderInitialScrollIndex(emptyList(), 100L))
+        assertNull(resolveWatchOrderInitialScrollIndex(listOf(10L, 20L), 999L))
+        assertEquals(0, resolveWatchOrderInitialScrollIndex(listOf(10L, 20L, 30L), 10L))
+        assertEquals(0, resolveWatchOrderInitialScrollIndex(listOf(10L, 20L, 30L), 20L))
+        assertEquals(1, resolveWatchOrderInitialScrollIndex(listOf(10L, 20L, 30L), 30L))
     }
 }
