@@ -32,6 +32,7 @@ const REQUIRED_SKILLS = {
 const CORE_PROGRAM_DOCS = [
   'docs/QUALITY_PLAN.md',
   'docs/Q1_OWNER_DECISIONS.md',
+  'docs/Q2_DATA_PROTECTION_MATRIX.md',
   'docs/PRODUCT_INVENTORY.md',
   'docs/STABILIZATION.md',
   'docs/ECOSYSTEM_AND_ROADMAP.md',
@@ -108,12 +109,15 @@ export function inspectDocLinks(docs, checkExists) {
   return { docFiles: paths.length, docLinks: checked, fragments, errors };
 }
 
-export function collectEcosystemMarkdownPaths(appRoot = root) {
+export function collectEcosystemMarkdownPaths(
+  appRoot = root,
+  { checkExists = existsSync, readDirectory = readdirSync } = {},
+) {
   const paths = [];
   const seen = new Set();
   const addRequired = (absPath) => {
     const norm = resolve(absPath);
-    if (!existsSync(norm)) throw new Error('Нет обязательного документа — ' + norm);
+    if (!checkExists(norm)) throw new Error('Нет обязательного документа — ' + norm);
     if (!seen.has(norm)) {
       seen.add(norm);
       paths.push(norm);
@@ -127,11 +131,11 @@ export function collectEcosystemMarkdownPaths(appRoot = root) {
     }
     const skillsRoot = join(repoAbs, '.agents', 'skills');
     for (const name of REQUIRED_SKILLS[repoKey]) addRequired(join(skillsRoot, name, 'SKILL.md'));
-    if (existsSync(skillsRoot)) {
-      for (const entry of readdirSync(skillsRoot, { withFileTypes: true })) {
+    if (checkExists(skillsRoot)) {
+      for (const entry of readDirectory(skillsRoot, { withFileTypes: true })) {
         if (entry.isDirectory()) {
           const skill = join(skillsRoot, entry.name, 'SKILL.md');
-          if (existsSync(skill)) addRequired(skill);
+          if (checkExists(skill)) addRequired(skill);
         }
       }
     }

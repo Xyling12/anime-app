@@ -99,3 +99,49 @@ test('подписи с кодом, таблицы, повторяющиеся �
 test('отсутствие обязательного документа останавливает проверку', () => {
   assert.throws(() => collectEcosystemMarkdownPaths(resolve('no-such-q1-workspace')), /Нет обязательного/);
 });
+
+test('матрица Q2 обязательна в составе документов, даёт отказ при отсутствии в памяти и участвует в проверке ссылок', () => {
+  const virtualAppRoot = resolve('/ws/q2-fixture/anime-app');
+  const matrixPath = resolve(virtualAppRoot, 'docs/Q2_DATA_PROTECTION_MATRIX.md');
+  const inventoryPath = resolve(virtualAppRoot, 'docs/PRODUCT_INVENTORY.md');
+  const stabilizationPath = resolve(virtualAppRoot, 'docs/STABILIZATION.md');
+  const extraSkill = resolve(virtualAppRoot, '.agents/skills/q2-fixture-skill/SKILL.md');
+  const appSkills = resolve(virtualAppRoot, '.agents/skills');
+  const readDirectory = dir => dir === appSkills
+    ? [{ name: 'q2-fixture-skill', isDirectory: () => true }]
+    : [];
+
+  // Изолированная модель в памяти: не читает реальные файлы на диске и не переименовывает их.
+  const collected = collectEcosystemMarkdownPaths(virtualAppRoot, { checkExists: () => true, readDirectory });
+  assert.ok(collected.includes(matrixPath));
+  assert.ok(collected.includes(extraSkill));
+
+  // Отрицательный контроль отсутствия именно матрицы Q2 при наличии всех остальных обязательных документов.
+  assert.throws(
+    () => collectEcosystemMarkdownPaths(virtualAppRoot, { checkExists: p => p !== matrixPath, readDirectory }),
+    /Нет обязательного документа.*Q2_DATA_PROTECTION_MATRIX\.md/,
+  );
+
+  // Проверка участия матрицы в разборе ссылок и разделов на полностью изолированной модели в памяти.
+  const existing = new Set(collected);
+  const docsMap = Object.fromEntries(collected.map(p => [p, '']));
+  docsMap[inventoryPath] = '# Карта\n\n## R1\n';
+  docsMap[matrixPath] = '# Матрица Q2\n\n<a id="d01"></a>\n\n### D01\n\nСм. [R1](PRODUCT_INVENTORY.md#r1).\n';
+  docsMap[stabilizationPath] = '# Очередь\n\nСм. [матрицу](Q2_DATA_PROTECTION_MATRIX.md#d01).\n';
+
+  const baseline = inspectDocLinks(docsMap, p => existing.has(p));
+  assert.equal(baseline.docFiles, collected.length);
+  assert.equal(baseline.docLinks, 2);
+  assert.equal(baseline.fragments, 2);
+  assert.deepEqual(baseline.errors, []);
+
+  const brokenDocs = {
+    ...docsMap,
+    [matrixPath]: docsMap[matrixPath]
+      + '\nПроверка [битой ссылки](NON_EXISTENT_Q2_MATRIX_TARGET.md) и [битого раздела](PRODUCT_INVENTORY.md#no-such-q2-anchor).\n',
+  };
+  const negativeLinks = inspectDocLinks(brokenDocs, p => existing.has(p));
+  assert.equal(negativeLinks.errors.length, 2);
+  assert.ok(negativeLinks.errors.some(e => e.includes('Q2_DATA_PROTECTION_MATRIX.md') && e.includes('NON_EXISTENT_Q2_MATRIX_TARGET.md')));
+  assert.ok(negativeLinks.errors.some(e => e.includes('Q2_DATA_PROTECTION_MATRIX.md') && e.includes('#no-such-q2-anchor')));
+});
