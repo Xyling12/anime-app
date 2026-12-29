@@ -56,15 +56,21 @@ for (const method of ['connect', 'send']) {
 
 // У R1, R2 и учебного восстановления отдельное окружение без NODE_OPTIONS.
 // Передаём только путь к этому тестовому модулю и счётчик текущего шага.
-const spawn = childProcess.spawn;
-childProcess.spawn = function (bin, args, opts) {
-  if (bin === process.execPath && Array.isArray(args) && args.includes(gateway) &&
-      opts?.env && !opts.env.NODE_OPTIONS) {
-    const env = { ...opts.env, ...(audit ? { Q1_NETWORK_LOG: audit } : {}) };
-    return spawn(bin, ['--require', __filename, ...args], { ...opts, env });
-  }
-  return spawn(bin, args, opts);
-};
+for (const method of ['spawn', 'spawnSync']) {
+  const spawn = childProcess[method];
+  childProcess[method] = function (bin, args, opts) {
+    if (bin !== process.execPath) return spawn(bin, args, opts);
+    const options = Array.isArray(args) ? opts : args;
+    if (!options?.env) return spawn(bin, args, opts);
+    const argv = Array.isArray(args) ? args : [];
+    const env = { ...options.env };
+    if (audit && !env.Q1_NETWORK_LOG) env.Q1_NETWORK_LOG = audit;
+    // Передаём фильтр независимо от имени файла, рабочего каталога и формы пути.
+    const loaded = env.NODE_OPTIONS?.replaceAll('\\', '/').includes(__filename.replaceAll('\\', '/'));
+    const command = loaded ? argv : ['--require', __filename, ...argv];
+    return spawn(bin, command, { ...options, env });
+  };
+}
 syncBuiltinESMExports();
 record('node');
 

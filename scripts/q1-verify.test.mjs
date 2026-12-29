@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildQ1Plan, executeQ1Plan, parseQ1Args, runCheckedStep, checkTestEvents } from './q1-verify.mjs';
+import { buildQ1Plan, executeQ1Plan, parseQ1Args, runCheckedStep, checkTestEvents, webBuildState, readBotCounts } from './q1-verify.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 
@@ -93,4 +93,52 @@ test('перехваченная попытка выхода в сеть про�
   assert.equal(row.network.blocked, 1);
   assert.equal(row.code, 1);
   assert.match(row.reason, /заблокированы/);
+});
+
+test('дочерние Node с отдельным окружением получают фильтр и журнал при относительном пути', t => {
+  const { dir, env } = tempStep(t);
+  writeFileSync(join(dir, 'child.cjs'), 'process.exitCode = 0;');
+  for (const method of ['spawn', 'spawnSync']) {
+    const script = "require('node:child_process')." + method +
+      "(process.execPath, ['./child.cjs'], { env: {} });";
+    const row = runCheckedStep({ name: 'child-' + method, cwd: dir,
+      cmd: [process.execPath, '-e', script] }, env, dir);
+    assert.equal(row.code, 0);
+    assert.equal(row.network.nodes, 2);
+    assert.equal(row.network.blocked, 0);
+  }
+});
+
+test('перед Chromium проверяем непустой BUILD_ID и файлы во вложенных каталогах src', t => {
+  const { dir, env } = tempStep(t);
+  const marker = join(dir, '.next', 'BUILD_ID');
+  const source = join(dir, 'src', 'app', 'page.tsx');
+  mkdirSync(join(dir, '.next'));
+  mkdirSync(join(dir, 'src', 'app'), { recursive: true });
+  assert.equal(webBuildState(dir), 'missing');
+  writeFileSync(marker, '  ');
+  assert.equal(webBuildState(dir), 'missing');
+  writeFileSync(marker, 'test');
+  assert.equal(webBuildState(dir), 'no-sources');
+  writeFileSync(source, 'test');
+  utimesSync(marker, 100, 100);
+  utimesSync(source, 200, 200);
+  const row = runCheckedStep({ name: 'r2-web-browser-e2e', cwd: dir,
+    cmd: [process.execPath, '-e', 'throw Error()'] }, env, dir);
+  assert.equal(row.code, 1);
+  assert.equal(row.build, 'stale');
+  utimesSync(marker, 300, 300);
+  assert.equal(webBuildState(dir), 'current');
+});
+
+test('pytest сохраняет исключённые и пропущенные сценарии и отбрасывает неполный отчёт', t => {
+  const { dir } = tempStep(t);
+  const file = join(dir, 'pytest.json');
+  const counts = { passed: 7, failed: 0, error: 0, skipped: 3, deselected: 5, warnings: 2, xfailed: 0, xpassed: 0 };
+  writeFileSync(file, JSON.stringify(counts));
+  assert.deepEqual(readBotCounts(file), counts);
+  for (const invalid of [{}, { ...counts, passed: -1 }, { ...counts, skipped: '0' }]) {
+    writeFileSync(file, JSON.stringify(invalid));
+    assert.throws(() => readBotCounts(file), /Неполная статистика/);
+  }
 });

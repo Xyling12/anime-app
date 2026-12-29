@@ -15,7 +15,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -209,6 +209,25 @@ export function networkSummary(lines) {
   };
 }
 
+export function webBuildState(cwd) {
+  const marker = join(cwd, '.next', 'BUILD_ID');
+  const src = join(cwd, 'src');
+  if (!existsSync(marker) || !readFileSync(marker, 'utf8').trim()) return 'missing';
+  const builtAt = statSync(marker).mtimeMs;
+  const files = readdirSync(src, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile());
+  if (!files.length) return 'no-sources';
+  return files.some(file => statSync(join(file.parentPath, file.name)).mtimeMs > builtAt) ? 'stale' : 'current';
+}
+
+export function readBotCounts(file) {
+  const counts = JSON.parse(readFileSync(file, 'utf8'));
+  const keys = ['passed', 'failed', 'error', 'skipped', 'deselected', 'warnings', 'xfailed', 'xpassed'];
+  if (keys.some(key => !Number.isSafeInteger(counts[key]) || counts[key] < 0)) {
+    throw new Error('Неполная статистика pytest');
+  }
+  return Object.fromEntries(keys.map(key => [key, counts[key]]));
+}
+
 export function runCheckedStep(step, baseEnv, tmpDir) {
   const [bin, ...args] = step.cmd;
   const log = join(tmpDir, step.name + '.network');
@@ -221,7 +240,20 @@ export function runCheckedStep(step, baseEnv, tmpDir) {
     args.unshift('--test-reporter=' + new URL('./q1-events.mjs', import.meta.url).href,
       '--test-reporter-destination=' + results);
   }
+  if (bot) {
+    env.PYTEST_PLUGINS = 'q1_pytest_counts';
+    env.Q1_PYTEST_REPORT = results;
+  }
   if (browser) {
+    let build;
+    try {
+      build = webBuildState(step.cwd);
+    } catch {
+      build = 'unreadable';
+    }
+    if (build !== 'current') {
+      return { code: 1, build, reason: 'нет пригодной сборки Web для текущего src — ' + build };
+    }
     env.PLAYWRIGHT_JSON_OUTPUT_FILE = results;
     delete env.QA_NO_WEBSERVER;
     delete env.QA_BASE_URL;
@@ -233,7 +265,18 @@ export function runCheckedStep(step, baseEnv, tmpDir) {
   const network = networkSummary(existsSync(log) ? readFileSync(log, 'utf8') : '');
   const row = { code: child.status ?? 1, network };
   const fail = reason => ({ ...row, code: 1, reason });
+  if (browser) row.build = 'current';
+  if (bot && existsSync(results)) {
+    try {
+      row.tests = readBotCounts(results);
+    } catch {
+      return fail('неполный отчёт pytest текущего запуска');
+    }
+  }
   if (network.blocked) return fail('заблокированы внешние обращения — ' + network.blocked);
+  if (bot && (!row.tests?.passed || row.tests.failed || row.tests.error)) {
+    return fail('нет успешного прогона pytest в текущем шаге');
+  }
   if (row.code !== 0) return fail('команда завершилась с ошибкой');
   if (bot ? !network.python : !network.nodes) return fail('не подтверждена загрузка локального сетевого фильтра');
   if ((browser || step.name === 'r1-backup-restore' || step.name === 'r2-web-full') && !network.gateways) {
