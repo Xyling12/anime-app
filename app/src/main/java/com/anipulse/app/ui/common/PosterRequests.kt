@@ -16,6 +16,13 @@ private const val TWO_GB_BYTES = 2L * 1024L * 1024L * 1024L
 @Volatile
 private var cachedConstrainedDevice: Boolean? = null
 
+internal fun computeIsConstrainedDevice(
+    is64BitProcess: Boolean,
+    isLowRamDevice: Boolean,
+    memoryClassMb: Int,
+    totalRamBytes: Long,
+): Boolean = !is64BitProcess || isLowRamDevice || memoryClassMb <= 192 || totalRamBytes in 1L..TWO_GB_BYTES
+
 /**
  * Определяет устройства с жёсткими ограничениями по памяти (32-bit armeabi-v7a,
  * Android TV с <= 2 ГБ ОЗУ или low-RAM профиль), где нужен экономный кэш постеров и буфер видео.
@@ -23,10 +30,11 @@ private var cachedConstrainedDevice: Boolean? = null
 fun isConstrainedDevice(context: Context): Boolean {
     cachedConstrainedDevice?.let { return it }
     val computed = runCatching {
-        if (!Process.is64Bit()) return@runCatching true
+        val is64BitProcess = Process.is64Bit()
+        if (!is64BitProcess) return@runCatching true
         val am = context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val isLowRam = am?.isLowRamDevice == true
-        val smallHeap = (am?.memoryClass ?: 256) <= 192
+        val memoryClassMb = am?.memoryClass ?: 256
         val totalMem = if (am != null) {
             val info = ActivityManager.MemoryInfo()
             am.getMemoryInfo(info)
@@ -34,8 +42,12 @@ fun isConstrainedDevice(context: Context): Boolean {
         } else {
             0L
         }
-        val lowTotalMem = totalMem in 1L..TWO_GB_BYTES
-        isLowRam || smallHeap || lowTotalMem
+        computeIsConstrainedDevice(
+            is64BitProcess = is64BitProcess,
+            isLowRamDevice = isLowRam,
+            memoryClassMb = memoryClassMb,
+            totalRamBytes = totalMem,
+        )
     }.getOrDefault(false)
     cachedConstrainedDevice = computed
     return computed

@@ -53,7 +53,7 @@ internal class ProfileRankings(
             state.update { current ->
                 val allTimeRow = result?.myRank?.takeIf { selected == "all" }
                 current.withAccountRanking(stats, allTimeRow).copy(
-                    leaderboard = result?.leaderboard.orEmpty(),
+                    leaderboard = deduplicateLeaderboardEntries(result?.leaderboard.orEmpty()),
                     leaderboardMyRank = result?.myRank,
                     totalParticipants = result?.totalParticipants ?: 0,
                     leaderboardBusy = false,
@@ -120,3 +120,6 @@ internal fun ProfileState.clearRankings(): ProfileState = copy(
     leaderboardError = null,
     showLeaderboardDialog = false,
 )
+
+internal fun deduplicateLeaderboardEntries(entries: List<LeaderboardEntry>): List<LeaderboardEntry> =
+    entries.distinctBy { it.rank to it.userId }

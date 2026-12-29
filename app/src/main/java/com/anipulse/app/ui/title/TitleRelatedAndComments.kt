@@ -69,7 +69,7 @@ internal fun TitleWatchOrderSection(
     onOpenTitle: (Long) -> Unit,
 ) {
     var mode by remember(currentId, watchOrder.defaultMode) { mutableStateOf(watchOrder.defaultMode) }
-    val items = remember(watchOrder, mode) { watchOrder.itemsFor(mode) }
+    val items = remember(watchOrder, mode) { watchOrder.itemsFor(mode).distinctBy { it.id } }
     val listState = rememberLazyListState()
     val preferFull = rememberPosterPreferFull(wide)
 

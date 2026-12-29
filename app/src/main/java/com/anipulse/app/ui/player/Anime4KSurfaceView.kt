@@ -122,6 +122,30 @@ class Anime4KSurfaceView(
         }
 
         internal fun chooseBestConfig(egl: EGL10, display: EGLDisplay): EGLConfig? {
+            val numConfig = IntArray(1)
+            val configs = arrayOfNulls<EGLConfig>(MAX_CONFIG_CANDIDATES)
+            val attrVal = IntArray(1)
+            return chooseBestEglConfig(
+                chooseCandidates = { spec ->
+                    numConfig[0] = 0
+                    if (!egl.eglChooseConfig(display, spec, configs, MAX_CONFIG_CANDIDATES, numConfig)) {
+                        emptyList()
+                    } else {
+                        val count = numConfig[0].coerceIn(0, MAX_CONFIG_CANDIDATES)
+                        (0 until count).mapNotNull { configs[it] }
+                    }
+                },
+                readAttrib = { cfg, attr ->
+                    attrVal[0] = 0
+                    if (egl.eglGetConfigAttrib(display, cfg, attr, attrVal)) attrVal[0] else 0
+                },
+            )
+        }
+
+        internal fun <T : Any> chooseBestEglConfig(
+            chooseCandidates: (spec: IntArray) -> List<T>,
+            readAttrib: (config: T, attr: Int) -> Int,
+        ): T? {
             val attempts = listOf(
                 intArrayOf(
                     EGL10.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
@@ -162,53 +186,51 @@ class Anime4KSurfaceView(
                     EGL10.EGL_NONE,
                 ),
             )
-            val numConfig = IntArray(1)
-            val configs = arrayOfNulls<EGLConfig>(MAX_CONFIG_CANDIDATES)
-            val attrVal = IntArray(1)
 
-            fun attrib(cfg: EGLConfig, attr: Int): Int {
-                attrVal[0] = 0
-                return if (egl.eglGetConfigAttrib(display, cfg, attr, attrVal)) attrVal[0] else 0
-            }
+            var fallbackSlow: T? = null
+            var fallbackSlowScore = Int.MIN_VALUE
 
             for (spec in attempts) {
-                numConfig[0] = 0
-                if (!egl.eglChooseConfig(display, spec, configs, MAX_CONFIG_CANDIDATES, numConfig)) continue
-                val count = numConfig[0].coerceIn(0, MAX_CONFIG_CANDIDATES)
-                if (count <= 0) continue
+                val candidates = chooseCandidates(spec)
+                if (candidates.isEmpty()) continue
 
-                var best: EGLConfig? = null
-                var bestScore = Int.MIN_VALUE
-                for (i in 0 until count) {
-                    val cfg = configs[i] ?: continue
-                    val surfaceType = attrib(cfg, EGL10.EGL_SURFACE_TYPE)
-                    val renderable = attrib(cfg, EGL10.EGL_RENDERABLE_TYPE)
+                var bestHardware: T? = null
+                var bestHardwareScore = Int.MIN_VALUE
+                for (cfg in candidates) {
+                    val surfaceType = readAttrib(cfg, EGL10.EGL_SURFACE_TYPE)
+                    val renderable = readAttrib(cfg, EGL10.EGL_RENDERABLE_TYPE)
                     if ((surfaceType and EGL10.EGL_WINDOW_BIT) == 0) continue
                     if ((renderable and EGL_OPENGL_ES2_BIT) == 0) continue
 
-                    val caveat = attrib(cfg, EGL10.EGL_CONFIG_CAVEAT)
-                    val depth = attrib(cfg, EGL10.EGL_DEPTH_SIZE)
-                    val stencil = attrib(cfg, EGL10.EGL_STENCIL_SIZE)
-                    val r = attrib(cfg, EGL10.EGL_RED_SIZE)
-                    val g = attrib(cfg, EGL10.EGL_GREEN_SIZE)
-                    val b = attrib(cfg, EGL10.EGL_BLUE_SIZE)
-                    val a = attrib(cfg, EGL10.EGL_ALPHA_SIZE)
+                    val caveat = readAttrib(cfg, EGL10.EGL_CONFIG_CAVEAT)
+                    val depth = readAttrib(cfg, EGL10.EGL_DEPTH_SIZE)
+                    val stencil = readAttrib(cfg, EGL10.EGL_STENCIL_SIZE)
+                    val r = readAttrib(cfg, EGL10.EGL_RED_SIZE)
+                    val g = readAttrib(cfg, EGL10.EGL_GREEN_SIZE)
+                    val b = readAttrib(cfg, EGL10.EGL_BLUE_SIZE)
+                    val a = readAttrib(cfg, EGL10.EGL_ALPHA_SIZE)
 
                     var score = 0
-                    if (caveat != EGL10.EGL_SLOW_CONFIG) score += 1000
+                    val isSlow = caveat == EGL10.EGL_SLOW_CONFIG
+                    if (!isSlow) score += 1000
                     if (caveat != EGL10.EGL_NON_CONFORMANT_CONFIG) score += 500
                     if (depth == 0 && stencil == 0) score += 200
                     score += (r + g + b).coerceAtMost(24) * 4
                     if (a == 8) score += 16
 
-                    if (score > bestScore) {
-                        bestScore = score
-                        best = cfg
+                    if (isSlow) {
+                        if (score > fallbackSlowScore) {
+                            fallbackSlowScore = score
+                            fallbackSlow = cfg
+                        }
+                    } else if (score > bestHardwareScore) {
+                        bestHardwareScore = score
+                        bestHardware = cfg
                     }
                 }
-                if (best != null) return best
+                if (bestHardware != null) return bestHardware
             }
-            return null
+            return fallbackSlow
         }
     }
 }

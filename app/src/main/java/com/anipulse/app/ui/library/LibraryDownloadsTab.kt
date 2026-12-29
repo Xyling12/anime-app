@@ -105,11 +105,12 @@ internal fun LibraryDownloadsTab(
             }
         }
     }
+    val uniqueDownloads = remember(downloads) { downloads.distinctBy { it.animeId to it.episode } }
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        items(downloads, key = { "download_${it.animeId}_${it.episode}" }) { item ->
+        items(uniqueDownloads, key = { "download_${it.animeId}_${it.episode}" }) { item ->
             DownloadedCard(
                 item = item,
                 watched = (item.animeId to item.episode) in watchedDownloadKeys,

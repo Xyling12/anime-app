@@ -143,6 +143,9 @@ fun LeaderboardDialog(
                         }
                     }
                 }
+                val uniqueLeaderboard = remember(state.leaderboard) {
+                    deduplicateLeaderboardEntries(state.leaderboard)
+                }
                 Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         if (!isWide) item { LeaderboardPersonal(state, period) { showAchievements = true } }
@@ -166,7 +169,7 @@ fun LeaderboardDialog(
                                 }
                             }
                         } else {
-                            if (state.leaderboard.isEmpty()) {
+                            if (uniqueLeaderboard.isEmpty()) {
                                 item {
                                     Text("За выбранный период пока нет просмотров.", Modifier.padding(vertical = 12.dp))
                                 }
@@ -174,7 +177,7 @@ fun LeaderboardDialog(
                                 item {
                                     RankingColumns("Место", "Зритель", "Серии", "Часы", "Тайтлы")
                                 }
-                                items(state.leaderboard, key = { "${it.rank}_${it.userId}" }) { entry ->
+                                items(uniqueLeaderboard, key = { "${it.rank}_${it.userId}" }) { entry ->
                                     val shape = RoundedCornerShape(8.dp)
                                     Surface(
                                         Modifier.fillMaxWidth().tvFocusHighlight(shape).clip(shape).clickable { onUserClick(entry.nick) },

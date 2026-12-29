@@ -226,13 +226,14 @@ private fun HomeAllLocalSection(
     val preferFull = rememberPosterPreferFull(adaptive.widthClass != WidthClass.COMPACT)
     val listContent: @Composable () -> Unit = {
         if (section == HomeSection.CONTINUE) {
+            val uniqueContinue = androidx.compose.runtime.remember(continueItems) { continueItems.distinctBy { it.animeId } }
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                 LazyColumn(
                     modifier = Modifier.fillMaxHeight().widthIn(max = 760.dp).fillMaxWidth(),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(continueItems, key = { it.animeId }) { item ->
+                    items(uniqueContinue, key = { it.animeId }) { item ->
                         val posterId = item.posterId.takeIf { it > 0L } ?: item.animeId
                         val posterReq = rememberPosterRequest(
                             url = Api.GATEWAY + "poster/$posterId",

@@ -422,8 +422,8 @@ private fun NativePlayer(
     // Масштаб кадра: 0 = целиком (FIT), 1 = заполнить (ZOOM), 2 = растянуть (FILL).
     var resizeModeIndex by remember { mutableIntStateOf(0) }
     var resizeFeedback by remember { mutableStateOf<String?>(null) }
-    val anime4kSupported = remember(context) { Anime4KSurfaceView.isSupported(context) }
-    val initialAnime4k = remember(context, anime4kSupported) {
+    var anime4kSupported by remember(context) { mutableStateOf(Anime4KSurfaceView.isSupported(context)) }
+    val initialAnime4k = remember(context) {
         PlayerUiPrefs.resolveInitialAnime4kEnabled(context, anime4kSupported)
     }
     var anime4kEnabled by remember { mutableStateOf(initialAnime4k.first) }
@@ -1253,6 +1253,7 @@ private fun NativePlayer(
                         onError = {
                             mainHandler.post {
                                 PlayerUiPrefs.setAnime4kInitPending(context, false)
+                                anime4kSupported = false
                                 if (anime4kEnabled) {
                                     anime4kEnabled = false
                                     PlayerUiPrefs.setAnime4kEnabled(context, false)

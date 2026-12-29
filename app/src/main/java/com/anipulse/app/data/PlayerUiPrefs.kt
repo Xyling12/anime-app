@@ -103,29 +103,56 @@ object PlayerUiPrefs {
         if (pending) editor.commit() else editor.apply()
     }
 
+    internal data class Anime4kStartupDecision(
+        val enabled: Boolean,
+        val autoDisabledByCircuitBreaker: Boolean,
+        val shouldClearPrefs: Boolean,
+    )
+
+    internal fun resolveAnime4kStartup(
+        supported: Boolean,
+        savedEnabled: Boolean,
+        initPending: Boolean,
+    ): Anime4kStartupDecision {
+        if (!supported) {
+            return Anime4kStartupDecision(
+                enabled = false,
+                autoDisabledByCircuitBreaker = false,
+                shouldClearPrefs = savedEnabled || initPending,
+            )
+        }
+        if (initPending) {
+            return Anime4kStartupDecision(
+                enabled = false,
+                autoDisabledByCircuitBreaker = true,
+                shouldClearPrefs = true,
+            )
+        }
+        return Anime4kStartupDecision(
+            enabled = savedEnabled,
+            autoDisabledByCircuitBreaker = false,
+            shouldClearPrefs = false,
+        )
+    }
+
     /**
      * Проверяет, безопасно ли запускать Anime4K при открытии плеера.
      * Возвращает пару `(enabled, autoDisabledByCircuitBreaker)`.
      */
     fun resolveInitialAnime4kEnabled(context: Context, supported: Boolean): Pair<Boolean, Boolean> {
         val sp = prefs(context)
-        if (!supported) {
-            if (sp.getBoolean(KEY_ANIME4K, false) || sp.getBoolean(KEY_ANIME4K_INIT_PENDING, false)) {
-                sp.edit()
-                    .putBoolean(KEY_ANIME4K, false)
-                    .putBoolean(KEY_ANIME4K_INIT_PENDING, false)
-                    .apply()
-            }
-            return false to false
-        }
-        if (sp.getBoolean(KEY_ANIME4K_INIT_PENDING, false)) {
+        val decision = resolveAnime4kStartup(
+            supported = supported,
+            savedEnabled = sp.getBoolean(KEY_ANIME4K, false),
+            initPending = sp.getBoolean(KEY_ANIME4K_INIT_PENDING, false),
+        )
+        if (decision.shouldClearPrefs) {
             sp.edit()
                 .putBoolean(KEY_ANIME4K, false)
                 .putBoolean(KEY_ANIME4K_INIT_PENDING, false)
                 .apply()
-            return false to true
         }
-        return sp.getBoolean(KEY_ANIME4K, false) to false
+        return decision.enabled to decision.autoDisabledByCircuitBreaker
     }
 
     fun isAutoSkipEnding(context: Context): Boolean =

@@ -89,31 +89,34 @@ internal fun LibrarySubscriptionsTab(
                 textAlign = TextAlign.Center,
             )
         }
-        else -> LazyColumn(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            items(subscriptions, key = { "subscription_${it.id}" }) { anime ->
-                LibraryCard(
-                    id = anime.id,
-                    title = anime.russian?.ifBlank { null } ?: anime.name,
-                    subtitle = "Уведомления включены · ${anime.episodesAired}/${anime.episodes.takeIf { it > 0 } ?: "?"} серий",
-                    score = anime.score,
-                    pulseRating = pulseRatings[anime.id],
-                    onClick = { onTitleClick(anime.id) },
-                    trailing = {
-                        IconButton(
-                            onClick = { onRemoveSubscription(anime.id) },
-                            modifier = Modifier.tvFocusHighlight(CircleShape),
-                        ) {
-                            Icon(
-                                Icons.Filled.NotificationsActive,
-                                "Отключить уведомления",
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                    },
-                )
+        else -> {
+            val uniqueSubscriptions = remember(subscriptions) { subscriptions.distinctBy { it.id } }
+            LazyColumn(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(uniqueSubscriptions, key = { "subscription_${it.id}" }) { anime ->
+                    LibraryCard(
+                        id = anime.id,
+                        title = anime.russian?.ifBlank { null } ?: anime.name,
+                        subtitle = "Уведомления включены · ${anime.episodesAired}/${anime.episodes.takeIf { it > 0 } ?: "?"} серий",
+                        score = anime.score,
+                        pulseRating = pulseRatings[anime.id],
+                        onClick = { onTitleClick(anime.id) },
+                        trailing = {
+                            IconButton(
+                                onClick = { onRemoveSubscription(anime.id) },
+                                modifier = Modifier.tvFocusHighlight(CircleShape),
+                            ) {
+                                Icon(
+                                    Icons.Filled.NotificationsActive,
+                                    "Отключить уведомления",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        },
+                    )
+                }
             }
         }
     }
