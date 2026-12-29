@@ -4,6 +4,7 @@ const fs = require('fs');
 const pathModule = require('path');
 const { URL } = require('url');
 const analyticsStore = require('./analytics-store');
+const playbackTelemetry = require('./playback-telemetry');
 const bugReportStore = require('./bug-report-store');
 const {
   buildAnilibriaSearchQueries,
@@ -1259,6 +1260,9 @@ function bugReportTo() {
 }
 
 const ANALYTICS_FILE = dataPath('analytics.json');
+const PLAYBACK_TELEMETRY_FILE = dataPath('playback-telemetry.json');
+const PLAYBACK_RATE_LIMIT = 120;
+const PLAYBACK_RATE_WINDOW_MS = 15 * 60 * 1000;
 const BOT_UA_RE = /bot|crawler|spider|headless|lighthouse|preview|slurp|yandexbot|googlebot|bingbot|gptbot/i;
 
 async function handleAnalyticsHeartbeat(req, res) {
@@ -1286,6 +1290,26 @@ async function handleAnalyticsHeartbeat(req, res) {
   const user = authUserEarly(req);
   const result = analyticsStore.recordHeartbeat(ANALYTICS_FILE, payload, user && user.id);
   if (!result) return jsonRes(res, 400, { error: 'invalid install id' });
+  return jsonRes(res, 200, result);
+}
+
+async function handleAnalyticsPlayback(req, res) {
+  if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
+  res.setHeader('Cache-Control', 'no-store');
+  const ua = String(req.headers['user-agent'] || '');
+  if (ua && BOT_UA_RE.test(ua)) {
+    res.writeHead(204);
+    return res.end();
+  }
+  const ip = clientIp(req);
+  if (tooMany(analyticsIpHits, 'playback:' + ip, PLAYBACK_RATE_LIMIT, PLAYBACK_RATE_WINDOW_MS)) {
+    return jsonRes(res, 429, { error: 'rate limit' });
+  }
+  const body = await readBody(req, 2048);
+  if (req._bodyTooLarge) return jsonRes(res, 413, { error: 'payload too large' });
+  if (!body || typeof body !== 'object') return jsonRes(res, 400, { error: 'invalid telemetry event' });
+  const result = playbackTelemetry.record(PLAYBACK_TELEMETRY_FILE, body);
+  if (!result) return jsonRes(res, 400, { error: 'invalid telemetry event' });
   return jsonRes(res, 200, result);
 }
 
@@ -2148,6 +2172,7 @@ function flushAllGatewayStores() {
   try { flushSyncStoreSync(); } catch (e) { console.error('shutdown sync flush failed:', e.message); }
   try { flushLastSeenToUsersSync(); } catch (e) { console.error('shutdown lastSeen flush failed:', e.message); }
   try { if (typeof analyticsStore !== 'undefined' && analyticsStore.flushAll) analyticsStore.flushAll(); } catch (_) {}
+  try { if (typeof playbackTelemetry !== 'undefined' && playbackTelemetry.flushAll) playbackTelemetry.flushAll(); } catch (_) {}
 }
 process.once('beforeExit', flushAllGatewayStores);
 process.once('SIGTERM', () => { flushAllGatewayStores(); process.exit(0); });
@@ -3614,6 +3639,7 @@ async function handleAdmin(req, res) {
   if (req.method === 'GET' && req.url.startsWith('/alapi/admin/analytics')) {
     const result = analyticsStore.summary(ANALYTICS_FILE);
     result.registeredUsers = loadUsersReadOnly().users.length;
+    result.playback = playbackTelemetry.summary(PLAYBACK_TELEMETRY_FILE);
     return jsonRes(res, 200, result);
   }
   if (req.method === 'GET' && req.url.startsWith('/alapi/admin/announcement')) {
@@ -5671,6 +5697,7 @@ async function route(req, res) {
   if (req.url.startsWith('/alapi/donate/config')) return handleDonateConfig(req, res);
   if (req.url.startsWith('/alapi/bugreport')) return handleBugReport(req, res);
   if (req.url.startsWith('/alapi/analytics/heartbeat')) return handleAnalyticsHeartbeat(req, res);
+  if (req.url.startsWith('/alapi/analytics/playback')) return handleAnalyticsPlayback(req, res);
   if (req.url.startsWith('/alapi/announcements')) return handlePublicAnnouncement(req, res);
   if (req.url.startsWith('/alapi/admin/')) return handleAdmin(req, res);
   if (req.url.startsWith('/alapi/blocks') || req.url.startsWith('/alapi/reports')) return handleModeration(req, res);
