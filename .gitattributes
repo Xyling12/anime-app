@@ -5,4 +5,5 @@
 *.service text eol=lf
 *.timer text eol=lf
 server/deploy/*.conf text eol=lf
+server/deploy/*.py text eol=lf
 server/deploy/*.local text eol=lf

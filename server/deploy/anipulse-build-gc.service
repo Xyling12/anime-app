@@ -1,0 +1,20 @@
+[Unit]
+Description=Удаление старых промежуточных образов AniPulse
+After=docker.service
+ConditionPathIsSocket=/run/docker.sock
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/anipulse-build-gc --apply
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=10min
+UMask=0077
+RuntimeDirectory=anipulse-build-gc
+Environment=DOCKER_CONFIG=/run/anipulse-build-gc
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/run
+RestrictAddressFamilies=AF_UNIX

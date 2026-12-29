@@ -8,16 +8,16 @@
 
 ---
 
-## 1. Сайт `anipulsetv.ru` (Docker + GitHub Actions)
+## 1. Сайт `anipulsetv.ru` (Docker)
 
 Репозиторий [`anipulse-web`](https://github.com/Xyling12/anipulse-web), ветка `master`.
-Штатная выкладка автоматизирована: `git push origin master` запускает `Build and Push Docker Image` (проверка `pnpm run check` + сборка образа в GHCR с BuildKit-кэшем), после чего автоматически выполняется `Deploy to production` (`/usr/local/sbin/app-deploy` + `check-site.mjs` + `ping-indexnow.mjs`). Коммиты только в документацию и `.agents/**` пропускаются через `paths-ignore`.
+Локальная выкладка из чистого репозитория выполняется командой `pnpm.cmd run deploy:moscow`. Скрипт `scripts/deploy_moscow.ps1` собирает образ под блокировкой `/run/app-deploy.lock` и обновляет только сервис `web`. На общем узле запрещена безусловная очистка всех образов без тегов. Для сборки сайта действует отдельный таймер. При переносе на BuildKit отдельно настроить лимиты его кеша, поскольку промежуточные стадии там могут не отображаться как локальные образы.
 
 Пост-деплой самопроверка в любой момент:
 
 ```powershell
 Set-Location e:\project\project\anipulse-web
-npm run check:site
+pnpm.cmd run check:site
 ```
 
 Ручной деплой или откат из архива (резервный сценарий):
@@ -28,6 +28,8 @@ git archive --format=tar.gz -o /tmp/anipulse-web-src.tar.gz origin/master
 scp /tmp/anipulse-web-src.tar.gz root@anipulsetv.ru:/tmp/
 
 ssh root@anipulsetv.ru 'set -eu; cd /opt/migrated/anipulse-web
+  exec 9>/run/app-deploy.lock
+  flock -w 600 9
   TS=$(date +%Y%m%dT%H%M%SZ)
   install -d -m 0755 "app.stage.$TS"
   tar -xzf /tmp/anipulse-web-src.tar.gz -C "app.stage.$TS" --no-same-owner --no-same-permissions
@@ -40,6 +42,25 @@ ssh root@anipulsetv.ru 'set -eu; cd /opt/migrated/anipulse-web
 > Не заворачивайте вывод `docker compose build` в `| tail` без `set -o pipefail`: иначе ошибка сборки теряется за нулевым кодом `tail`.
 
 ---
+
+### Контроль диска основного VPS
+
+Таймер `anipulse-build-gc.timer` запускается каждый час с задержкой до пяти минут. Сборочная стадия Dockerfile сайта получает метку `ru.anipulsetv.build-cache=web-v1`. Образ сервера начинается с отдельного `FROM` без метки. Старые образы без метки и образы соседних проектов в очередь не попадают.
+
+Служба берёт ту же блокировку, что и выкладка. При занятой блокировке, параллельной сборке или неготовом сайте удалений нет. Кандидат должен быть старше шести часов, без тегов и привязок к контейнерам, включая остановленные. Удаление выполняется по полному ID через `docker image rm --no-prune`. Каждый следующий образ проходит проверки заново. За запуск рассматривается до 40 стадий, предварительная проверка показывает доступные на данный момент конечные стадии. Если доступно меньше 8 ГиБ, в журнал службы пишется предупреждение.
+
+На том же узле `takertap-db-backup.timer` запускает резервирование в 03:15 UTC. Файл `takertap-db-backup.retention.conf` заменяет только команду службы и параметры её запуска. Новая копия SQLite сначала записывается во временный файл, проверяется и атомарно заменяет снимок дня. Повреждение копии, ссылка вместо файла или изменение состава каталога прерывают ротацию. Хранятся семь последних успешных дней и по одному снимку из четырёх предыдущих недель при наличии. Ротация ограничена именами `takertap_YYYYMMDD.db`. Ручные архивы и APK не удаляются, при объёме каталога от 512 МиБ появляется предупреждение в журнале. У AniPulse действуют собственные правила для 14 снимков на каждом узле.
+
+Проверка без удаления на основном сервере
+
+```bash
+/usr/local/sbin/anipulse-build-gc
+/usr/local/sbin/takertap-daily-backup
+systemctl list-timers anipulse-build-gc.timer takertap-db-backup.timer
+journalctl -u anipulse-build-gc -u takertap-db-backup --since yesterday --no-pager
+```
+
+Для повторной установки сверить пять путей в `check-deploy-drift.sh`. Установить скрипты из `server/deploy` владельцем root с режимом 0755, юниты и дополнение к службе с режимом 0644. Выполнить `systemctl daemon-reload`, проверить конфигурацию через `systemd-analyze verify` и включить оба таймера. Тесты на Linux запускаются из корня репозитория командой `python3 -B server/tests/test_storage_retention.py`. Для остановки автоматической очистки достаточно отключить `anipulse-build-gc.timer`. При откате резервирования сначала проверить исходную службу TakerTap, затем убрать только дополнение `retention.conf`, перечитать конфигурацию и проверить следующий запуск.
 
 ## 2. API-шлюз `/alapi/*` и ежедневные бэкапы (`anipulsetv.ru`)
 

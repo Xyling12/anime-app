@@ -177,6 +177,11 @@ compare_host "$HOST" /etc/systemd/system/anipulse-backup.timer   server/deploy/a
 compare_host "$HOST" /usr/local/sbin/anipulse-backup-sync        server/deploy/anipulse-backup-sync.sh    "Синхронизация бэкапа на NL (anipulse-backup-sync.sh)"
 compare_host "$HOST" /etc/systemd/system/anipulse-backup-sync.service server/deploy/anipulse-backup-sync.service "Юнит off-site бэкапа (anipulse-backup-sync.service)"
 compare_host "$HOST" /etc/systemd/system/anipulse-backup-sync.timer   server/deploy/anipulse-backup-sync.timer   "Таймер off-site бэкапа (anipulse-backup-sync.timer)"
+compare_host "$HOST" /usr/local/sbin/anipulse-build-gc server/deploy/anipulse-build-gc.py "Очистка стадий сборки сайта"
+compare_host "$HOST" /etc/systemd/system/anipulse-build-gc.service server/deploy/anipulse-build-gc.service "Служба очистки стадий"
+compare_host "$HOST" /etc/systemd/system/anipulse-build-gc.timer server/deploy/anipulse-build-gc.timer "Таймер очистки стадий"
+compare_host "$HOST" /usr/local/sbin/takertap-daily-backup server/deploy/takertap-daily-backup.py "Ротация ежедневных копий TakerTap"
+compare_host "$HOST" /etc/systemd/system/takertap-db-backup.service.d/retention.conf server/deploy/takertap-db-backup.retention.conf "Правила хранения TakerTap"
 compare_host "$HOST" /etc/caddy/Caddyfile               server/deploy/Caddyfile                           "Конфиг Caddy (Caddyfile)" skip-header
 
 if [ -n "$NL_HOST" ]; then
