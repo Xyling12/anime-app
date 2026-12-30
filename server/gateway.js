@@ -31,6 +31,7 @@ const {
   supporterCompactInfo,
   buildDonateSummary,
   buildYooMoneyQuickpayParams,
+  paymentAdminNotice,
   isSafeYooMoneyCheckoutUrl,
 } = require('./donate');
 const {
@@ -1439,30 +1440,16 @@ async function handleBugReport(req, res) {
     userId: user ? user.id : null,
   });
   if (isPlusReporter) record.isPlus = true;
-  let saved = false;
   try {
     bugReportStore.recordBugReport(BUG_REPORTS_LOG, record);
-    saved = true;
-  } catch (error) {
-    console.error('bug report persist failed:', error.code || error.message);
+  } catch {
+    // Без записи на сервере обезличенный сигнал не позволит разобрать обращение.
+    console.error('bug report persist failed');
+    return jsonRes(res, 503, { error: 'Отправка отчётов временно недоступна' });
   }
-  if (!to && !saved) return jsonRes(res, 503, { error: 'Отправка отчётов временно недоступна' });
-  if (to) {
-    const lines = [
-      user ? `Аккаунт ID: ${user.id}${isPlusReporter ? ' [Хранитель]' : ''}` : 'Аккаунт: гость',
-      record.appVersion ? 'Версия: ' + record.appVersion : null,
-      contact ? 'Контакт для ответа: ' + contact : null,
-      device ? 'Устройство: ' + device : null,
-      osVersion ? 'Android: ' + osVersion : null,
-      '',
-      text,
-    ].filter(Boolean);
-    const prefix = isPlusReporter ? '[Хранитель] ' : '';
-    sendMail(to, prefix + (record.kind === 'crash' ? 'Краш-репорт AniPulse' : 'Баг-репорт AniPulse'), lines.join('\n'));
-  }
-  if (isPlusReporter && record.kind !== 'crash') {
-    notifyAdminTelegram(`[Хранитель] Репорт от ${user.nick || `id ${user.id}`}:\n${text.slice(0, 600)}`);
-  }
+  const alert = bugReportStore.reportAdminNotice(record);
+  if (to) void sendMail(to, alert.subject, alert.message);
+  if (alert.telegram) notifyAdminTelegram(alert.telegram);
   return jsonRes(res, 200, { ok: true, id: record.id });
 }
 function newVerifyCode(u) {
@@ -3540,16 +3527,13 @@ async function maybeGrantStreakTrial(userId, nowMs = Date.now()) {
   return false;
 }
 
-function notifyAdmins(text, { inApp = true, telegram = true } = {}) {
-  if (inApp) {
-    try {
-      const admins = (loadUsersReadOnly().users || []).filter(u => u && u.admin && !isBanned(u));
-      for (const a of admins) {
-        addNotification(a.id, { type: 'system', from: 'AniPulse', text });
-      }
-    } catch (_) {}
-  }
-  if (telegram) notifyAdminTelegram(text);
+function notifyAdminsInApp(text) {
+  try {
+    const admins = (loadUsersReadOnly().users || []).filter(u => u && u.admin && !isBanned(u));
+    for (const a of admins) {
+      addNotification(a.id, { type: 'system', from: 'AniPulse', text });
+    }
+  } catch (_) {}
 }
 
 function ipv4ToInt(ip) {
@@ -3746,7 +3730,7 @@ async function creditVerifiedDonation({
     const dmText = `Спасибо за поддержку серверов! Статус «Хранитель» активен (+${grantedDays} дн.). Тег в @anipulsetv обновлён.`;
     notifyUserTelegramDm(updatedUserSnapshot, dmText);
   }
-  console.log(`[${provider}-webhook] processed:`, { op: record.operationId, amount: amountRub, label: rawLabel || '', kind: record.kind, payerUserId, grantedUserId, days: record.days });
+  console.log('[payment-webhook] processed');
 
   const netPart = netAmountRub && netAmountRub !== amountRub ? ` (на счёт ${netAmountRub} ₽)` : '';
   const kindTitle = `Поддержка «Хранитель» (${providerLabel})`;
@@ -3760,7 +3744,8 @@ async function creditVerifiedDonation({
     accountLine,
     `Операция: ${record.operationId}`,
   ].join('\n');
-  notifyAdmins(alertText, { inApp: true, telegram: true });
+  notifyAdminsInApp(alertText);
+  notifyAdminTelegram(paymentAdminNotice({ accepted: true }));
 
   return { duplicate: false, grantedUserId, days: record.days, kind: record.kind, record };
 }
@@ -3781,16 +3766,7 @@ async function handleYooMoneyWebhook(req, res) {
   const params = Object.fromEntries(new URLSearchParams(raw).entries());
   const verified = verifyYooMoneyNotification(params, getYooMoneySecret());
   if (!verified.ok) {
-    console.warn('[yoomoney-webhook] rejected:', verified.reason, {
-      type: params.notification_type || '',
-      op: params.operation_id || '',
-      amount: params.amount || '',
-      currency: params.currency || '',
-      label: params.label || '',
-      test: params.test_notification || '',
-      keys: Object.keys(params).sort(),
-      sha1Len: String(params.sha1_hash || '').length,
-    });
+    console.warn('[yoomoney-webhook] rejected:', verified.reason);
     const fromYooMoney = isYooMoneyIp(rawClientIp(req));
     if (
       (verified.reason === 'secret_not_configured' || (fromYooMoney && ['sign_mismatch', 'hash_mismatch', 'legacy_sha1_disabled', 'bad_sign_format'].includes(verified.reason))) &&
@@ -3798,16 +3774,10 @@ async function handleYooMoneyWebhook(req, res) {
     ) {
       const now = Date.now();
       if (now - ymRejectAlertAt >= 15 * 60 * 1000) {
-        const cleanAmount = sanitizeText(params.amount, 20);
-        const cleanLabel = sanitizeText(params.label, 40) || 'нет';
-        const cleanOp = sanitizeText(params.operation_id, 40) || '—';
-        const extra = ymRejectSuppressed > 0 ? ` (+${ymRejectSuppressed} скрыто за 15 мин)` : '';
+        const notice = paymentAdminNotice({ accepted: false, suppressed: ymRejectSuppressed });
         ymRejectAlertAt = now;
         ymRejectSuppressed = 0;
-        notifyAdmins(
-          `Внимание: вебхук ЮMoney отклонён (${verified.reason}). Сумма: ${cleanAmount}, метка: ${cleanLabel}, op: ${cleanOp}${extra}`,
-          { inApp: false, telegram: true },
-        );
+        notifyAdminTelegram(notice);
       } else {
         ymRejectSuppressed += 1;
       }
@@ -3816,7 +3786,7 @@ async function handleYooMoneyWebhook(req, res) {
     return jsonRes(res, code, { ok: false, reason: verified.reason });
   }
   if (verified.isTest) {
-    console.log('[yoomoney-webhook] test notification verified OK', { op: verified.operationId, label: params.label || '' });
+    console.log('[yoomoney-webhook] test notification verified OK');
     return jsonRes(res, 200, { ok: true, test: true });
   }
   const creditedAmount = Math.max(verified.amount || 0, verified.withdrawAmount || 0);

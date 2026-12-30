@@ -25,13 +25,35 @@ find_latest_stream() {
   if [ "${#files[@]}" -eq 0 ]; then
     return 0
   fi
-  stat -c '%Y %n' "${files[@]}" | sort -k1,1nr -k2,2r | sed -n '1p' | cut -d' ' -f2-
+  # Копирование меняет mtime. Сначала сравниваем метку создания в UTC,
+  # затем mtime для нескольких запусков за одну секунду.
+  local file name stamp newest="" best="" ambiguous=0
+  for file in "${files[@]}"; do
+    name="${file##*/}"
+    if [[ ! "$name" =~ -([0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2})(-([0-9]{2}))?(-[a-f0-9]{4})?\. ]]; then
+      echo "ERR: unexpected backup timestamp" >&2
+      return 1
+    fi
+    stamp="${BASH_REMATCH[1]}-${BASH_REMATCH[3]:-00}"
+    if [[ "$stamp" > "$newest" || ( "$stamp" == "$newest" && "$file" -nt "$best" ) ]]; then
+      newest="$stamp"
+      best="$file"
+      ambiguous=0
+    elif [[ "$stamp" == "$newest" && ! "$best" -nt "$file" ]]; then
+      ambiguous=1
+    fi
+  done
+  if (( ambiguous )); then
+    echo "ERR: ambiguous latest backup timestamp" >&2
+    return 1
+  fi
+  printf '%s\n' "$best"
 }
 
 check_file() {
   local file_path="$1"
   local expected_re="$2"
-  local basename_str mtime now age
+  local basename_str mtime now age created
   if [ ! -f "$file_path" ] || [ ! -r "$file_path" ] || [ ! -s "$file_path" ] || [ -L "$file_path" ]; then
     echo "ERR: missing or invalid required backup stream" >&2
     return 1
@@ -43,13 +65,16 @@ check_file() {
     return 1
   fi
 
-  mtime="$(stat -c '%Y' "$file_path")"
-  now="$(date +%s)"
+  [[ "$basename_str" =~ -([0-9]{4}-[0-9]{2}-[0-9]{2})_([0-9]{2})-([0-9]{2})(-([0-9]{2}))? ]] || return 1
+  created="$(date -u -d "${BASH_REMATCH[1]} ${BASH_REMATCH[2]}:${BASH_REMATCH[3]}:${BASH_REMATCH[5]:-00}" +%s)" || return 1
+  mtime="$(stat -c '%Y' "$file_path")" || return 1
+  now="$(date +%s)" || return 1
   age="$((now - mtime))"
-  if [ "$age" -gt "$MAX_AGE_SEC" ] || [ "$age" -lt 0 ]; then
-    echo "ERR: latest backup $basename_str is outside freshness window (${age}s)" >&2
+  if (( age > MAX_AGE_SEC || age < 0 || now - created > MAX_AGE_SEC || now < created )); then
+    echo "ERR: latest backup is outside freshness window" >&2
     return 1
   fi
+  printf '%s\n' "$created"
 }
 
 send_file() {
@@ -91,9 +116,13 @@ send_file() {
 LATEST_MAIN="$(find_latest_stream "anipulse-backup-*.json.gz.enc")"
 LATEST_DELETIONS="$(find_latest_stream "anipulse-deletions-*.jsonl.gz.enc")"
 LATEST_AVATARS="$(find_latest_stream "anipulse-avatars-*.tar.gz.enc")"
-check_file "$LATEST_MAIN" "$BACKUP_RE"
-check_file "$LATEST_DELETIONS" "$DELETIONS_RE"
-check_file "$LATEST_AVATARS" "$AVATARS_RE"
+main_created="$(check_file "$LATEST_MAIN" "$BACKUP_RE")"
+journal_created="$(check_file "$LATEST_DELETIONS" "$DELETIONS_RE")"
+avatars_created="$(check_file "$LATEST_AVATARS" "$AVATARS_RE")"
+if (( journal_created < main_created || avatars_created < main_created )); then
+  echo "ERR: recovery streams predate main backup" >&2
+  exit 1
+fi
 
 # Основной архив не должен попасть на второй узел раньше его журнала.
 send_file "$LATEST_DELETIONS"

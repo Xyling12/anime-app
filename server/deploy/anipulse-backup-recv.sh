@@ -4,6 +4,7 @@
 # сюда попадают исключительно AES-256-GCM архивы данных, журнала удалений и аватаров.
 set -euo pipefail
 umask 077
+export LC_ALL=C
 
 DEST_DIR="${ANIPULSE_BACKUP_RECV_DIR:-/opt/anipulse/backups-moscow}"
 MAX_BYTES=$((64 * 1024 * 1024))
@@ -19,7 +20,13 @@ BACKUP_RE='^anipulse-backup-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}(-[0-9]{
 DELETIONS_RE='^anipulse-deletions-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}(-[0-9]{2}(-[0-9a-f]{4})?)?\.jsonl\.gz\.enc$'
 AVATARS_RE='^anipulse-avatars-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}(-[0-9]{2}(-[0-9a-f]{4})?)?\.tar\.gz\.enc$'
 
-if [[ ! "${NAME:-}" =~ $BACKUP_RE ]] && [[ ! "${NAME:-}" =~ $DELETIONS_RE ]] && [[ ! "${NAME:-}" =~ $AVATARS_RE ]]; then
+if [[ "${NAME:-}" =~ $BACKUP_RE ]]; then
+  STREAM_RE="$BACKUP_RE"
+elif [[ "${NAME:-}" =~ $DELETIONS_RE ]]; then
+  STREAM_RE="$DELETIONS_RE"
+elif [[ "${NAME:-}" =~ $AVATARS_RE ]]; then
+  STREAM_RE="$AVATARS_RE"
+else
   echo "ERR: invalid backup filename" >&2
   exit 1
 fi
@@ -32,6 +39,8 @@ if [[ ! "${EXPECTED_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]; then
   exit 1
 fi
 
+while [[ "$DEST_DIR" == */ ]]; do DEST_DIR="${DEST_DIR%/}"; done
+[[ -n "$DEST_DIR" && ! -L "$DEST_DIR" ]] || { echo "ERR: invalid destination" >&2; exit 1; }
 mkdir -p "$DEST_DIR"
 chmod 700 "$DEST_DIR"
 
@@ -53,25 +62,65 @@ if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
 fi
 
 chmod 600 "$TMP_FILE"
-mv -f "$TMP_FILE" "$DEST_DIR/$NAME"
+# Повтор идентичной доставки не меняет mtime. На Linux сериализуем приём с ротацией.
+if [[ "$OSTYPE" == linux* ]]; then
+  exec 9<"$DEST_DIR"
+  flock -x 9
+fi
+TARGET="$DEST_DIR/$NAME"
+if [[ -L "$TARGET" || ( -e "$TARGET" && ! -f "$TARGET" ) ]]; then
+  echo "ERR: unsafe archive destination" >&2
+  exit 1
+fi
+CANDIDATE="$TMP_FILE"
+if [[ -f "$TARGET" ]]; then
+  if ! cmp -s -- "$TARGET" "$TMP_FILE"; then
+    echo "ERR: conflicting backup payload" >&2
+    exit 1
+  fi
+  CANDIDATE="$TARGET"
+fi
 
-# Независимая ротация KEEP_COUNT=14 для каждого из 3 потоков
-rotate_stream() {
-  local glob_pattern="$1"
-  shopt -s nullglob
-  local files=("$DEST_DIR"/$glob_pattern)
-  shopt -u nullglob
-  if [ "${#files[@]}" -le "$KEEP_COUNT" ]; then
-    return 0
-  fi
-  mapfile -t OLD_FILES < <(stat -c '%Y %n' "${files[@]}" | sort -k1,1nr -k2,2r | tail -n +$((KEEP_COUNT + 1)) | cut -d' ' -f2-)
-  if [ "${#OLD_FILES[@]}" -gt 0 ]; then
-    rm -f -- "${OLD_FILES[@]}"
-  fi
+# Чужие файлы, ссылки и несуществующие календарные даты не участвуют.
+# Сначала считаем место полученного архива, до публикации и удаления файлов.
+declare -a ranked=() stamps=()
+rank_archive() {
+  local file="$1" name="$2" stamp i
+  [[ "$name" =~ -([0-9]{4}-[0-9]{2}-[0-9]{2})_([0-9]{2})-([0-9]{2})(-([0-9]{2}))? ]] || return 1
+  stamp="${BASH_REMATCH[1]}_${BASH_REMATCH[2]}-${BASH_REMATCH[3]}-${BASH_REMATCH[5]:-00}"
+  local utc="${BASH_REMATCH[1]} ${BASH_REMATCH[2]}:${BASH_REMATCH[3]}:${BASH_REMATCH[5]:-00}"
+  [[ "$(date -u -d "$utc" '+%Y-%m-%d_%H-%M-%S' 2>/dev/null)" == "$stamp" ]] || return 1
+  i=${#ranked[@]}
+  while (( i > 0 )); do
+    if [[ "$stamp" < "${stamps[i-1]}" || ( "$stamp" == "${stamps[i-1]}" && ! "$file" -nt "${ranked[i-1]}" ) ]]; then
+      break
+    fi
+    ranked[i]="${ranked[i-1]}"
+    stamps[i]="${stamps[i-1]}"
+    i=$((i - 1))
+  done
+  ranked[i]="$file"
+  stamps[i]="$stamp"
 }
 
-rotate_stream "anipulse-backup-*.json.gz.enc"
-rotate_stream "anipulse-deletions-*.jsonl.gz.enc"
-rotate_stream "anipulse-avatars-*.tar.gz.enc"
-
+shopt -s nullglob
+for file in "$DEST_DIR"/anipulse-*.gz.enc; do
+  [[ "$file" != "$TARGET" && ! -L "$file" && -f "$file" && "${file##*/}" =~ $STREAM_RE ]] || continue
+  rank_archive "$file" "${file##*/}" || continue
+done
+rank_archive "$CANDIDATE" "$NAME" || { echo "ERR: invalid backup timestamp" >&2; exit 1; }
+for file in "${ranked[@]:KEEP_COUNT}"; do
+  if [[ "$file" == "$CANDIDATE" ]]; then
+    echo "ERR: received archive outside retention window" >&2
+    exit 1
+  fi
+done
+if [[ "$CANDIDATE" == "$TMP_FILE" ]]; then
+  ln -T -- "$TMP_FILE" "$TARGET"
+fi
+for file in "${ranked[@]:KEEP_COUNT}"; do
+  [[ -f "$file" && ! -L "$file" ]] || continue
+  rm -- "$file"
+done
+[[ -f "$TARGET" && ! -L "$TARGET" ]] && cmp -s -- "$TARGET" "$TMP_FILE" || exit 1
 echo "OK $NAME $SIZE $ACTUAL_SHA256"

@@ -87,6 +87,12 @@ function ensureDir(dir) {
   } catch {}
 }
 
+function ensureBackupDir(dir) {
+  const stat = fs.lstatSync(path.resolve(dir), { throwIfNoEntry: false });
+  if (stat && !stat.isDirectory()) throw new Error("Invalid backup directory");
+  ensureDir(dir);
+}
+
 /** Формирует UTC-штамп вида YYYY-MM-DD_HH-MM-SS. */
 function formatDate(date = new Date()) {
   const y = date.getUTCFullYear();
@@ -100,16 +106,16 @@ function formatDate(date = new Date()) {
 
 function allocateUniqueBackupPath(backupDir, prefix, timestamp, ext) {
   const base = path.join(backupDir, `${prefix}-${timestamp}${ext}`);
-  if (!fs.existsSync(base)) return base;
+  if (!fs.lstatSync(base, { throwIfNoEntry: false })) return base;
   for (let i = 0; i < 32; i++) {
     const suffix = crypto.randomBytes(2).toString("hex");
     const candidate = path.join(backupDir, `${prefix}-${timestamp}-${suffix}${ext}`);
-    if (!fs.existsSync(candidate)) return candidate;
+    if (!fs.lstatSync(candidate, { throwIfNoEntry: false })) return candidate;
   }
   throw new Error(`Unable to allocate unique backup filename in ${backupDir}`);
 }
 
-function writeFileAtomicSync(targetPath, data, { encoding, fsync = false } = {}) {
+function writeFileAtomicSync(targetPath, data, { encoding, fsync = false, exclusive = false } = {}) {
   const tmpPath = targetPath + ".tmp." + crypto.randomUUID();
   const fd = fs.openSync(tmpPath, "wx", 0o600);
   try {
@@ -119,7 +125,13 @@ function writeFileAtomicSync(targetPath, data, { encoding, fsync = false } = {})
     } finally {
       fs.closeSync(fd);
     }
-    fs.renameSync(tmpPath, targetPath);
+    if (exclusive) {
+      // Не заменяем чужой файл или ссылку при одновременных запусках.
+      fs.linkSync(tmpPath, targetPath);
+      fs.unlinkSync(tmpPath);
+    } else {
+      fs.renameSync(tmpPath, targetPath);
+    }
   } catch (error) {
     fs.rmSync(tmpPath, { force: true });
     throw error;
@@ -709,32 +721,43 @@ async function triggerPreBackupFlush(dataDir) {
   });
 }
 
-function archiveNameStem(name) {
-  return String(name || '').replace(/\.(?:json|jsonl|tar)\.gz(?:\.enc)?$/, '');
+// Только штатные имена с UTC до минуты либо до секунды и необязательным суффиксом.
+function archiveCreationStamp(name) {
+  const match = /^anipulse-(backup|deletions|avatars)-(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})(?:-(\d{2})(?:-[a-f0-9]{4})?)?\.(json|jsonl|tar)\.gz(?:\.enc)?$/.exec(name);
+  if (!match) return null;
+  const [, stream, day, hour, minute, second = "00", type] = match;
+  if ({ backup: "json", deletions: "jsonl", avatars: "tar" }[stream] !== type) return null;
+  const stamp = `${day}_${hour}-${minute}-${second}`;
+  const date = new Date(`${day}T${hour}:${minute}:${second}Z`);
+  return formatDate(date) === stamp ? date.getTime() : null;
 }
 
-function listStreamArchives(backupDir, filterFn) {
+function listStreamArchives(backupDir, filterFn, publishedFile) {
   return fs.readdirSync(backupDir)
     .filter(filterFn)
     .map((f) => {
+      const created = archiveCreationStamp(f);
+      if (created === null) return null;
       const fullPath = path.join(backupDir, f);
-      const stat = fs.lstatSync(fullPath);
-      return { name: f, stem: archiveNameStem(f), path: fullPath, time: stat.mtimeMs, isFile: !stat.isSymbolicLink() && stat.isFile() };
+      const stat = fs.lstatSync(fullPath, { bigint: true });
+      if (!stat.isFile()) return null;
+      return { name: f, path: fullPath, created, modified: stat.mtimeNs, published: publishedFile === fullPath };
     })
-    .filter((entry) => entry.isFile)
-    .sort((a, b) => (b.time - a.time) || (b.stem > a.stem ? 1 : b.stem < a.stem ? -1 : 0));
+    .filter(Boolean)
+    .sort((a, b) => b.created - a.created ||
+      (a.modified > b.modified ? -1 : a.modified < b.modified ? 1 : 0) ||
+      Number(b.published) - Number(a.published) || b.name.localeCompare(a.name));
 }
 
-function rotateBackupStream(backupDir, filterFn, maxCount = MAX_BACKUPS) {
-  const all = listStreamArchives(backupDir, filterFn);
-  if (all.length > maxCount) {
-    const toDelete = all.slice(maxCount);
-    for (const old of toDelete) {
-      try {
-        fs.unlinkSync(old.path);
-        console.log(`[Backup] Removed old backup: ${old.name}`);
-      } catch {}
-    }
+function rotateBackupStream(backupDir, filterFn, publishedFile) {
+  const all = listStreamArchives(backupDir, filterFn, publishedFile);
+  if (!all.slice(0, MAX_BACKUPS).some(entry => entry.published)) {
+    throw new Error("New archive falls outside retention window; check backup clock");
+  }
+  for (const old of all.slice(MAX_BACKUPS)) {
+    if (!fs.lstatSync(old.path, { throwIfNoEntry: false })?.isFile()) continue;
+    fs.unlinkSync(old.path);
+    console.log(`[Backup] Removed old backup: ${old.name}`);
   }
 }
 
@@ -822,7 +845,7 @@ async function createBackup(options = {}) {
     throw new Error("ANIPULSE_BACKUP_KEY_FILE is required (pass allowUnencrypted or --allow-unencrypted to create plaintext backup)");
   }
 
-  ensureDir(backupDir);
+  ensureBackupDir(backupDir);
   if (!fs.existsSync(dataDir)) {
     throw new Error("Missing data directory for users.json");
   }
@@ -845,24 +868,23 @@ async function createBackup(options = {}) {
   const compressed = zlib.gzipSync(Buffer.from(jsonStr, "utf8"));
   const output = useEncryption ? encryptBackup(compressed, key) : compressed;
   // Готовый журнал публикуем первым. Не ротируем ни один поток при частичной записи.
-  if (journalSnapshot) writeFileAtomicSync(journalSnapshot.outFile, journalSnapshot.output, { fsync: true });
-  writeFileAtomicSync(backupFile, output, { fsync: true });
+  if (journalSnapshot) writeFileAtomicSync(journalSnapshot.outFile, journalSnapshot.output, { fsync: true, exclusive: true });
+  writeFileAtomicSync(backupFile, output, { fsync: true, exclusive: true });
   if (journalSnapshot) {
     rotateBackupStream(
       backupDir,
       (f) => f.startsWith("anipulse-deletions-") && (f.endsWith(".jsonl.gz") || f.endsWith(".jsonl.gz.enc")),
-      MAX_BACKUPS,
+      journalSnapshot.outFile,
     );
   }
-  console.log("[Backup] Saved " + backupFile + " (files=" + Object.keys(bundle).length + ")");
-
   // Ротация основного потока: храним последние MAX_BACKUPS копий.
   rotateBackupStream(
     backupDir,
     (f) => f.startsWith("anipulse-backup-") && (f.endsWith(".json.gz") || f.endsWith(".json.gz.enc")),
-    MAX_BACKUPS,
+    backupFile,
   );
 
+  console.log("[Backup] Saved " + backupFile + " (files=" + Object.keys(bundle).length + ")");
   return backupFile;
 }
 
@@ -1027,7 +1049,7 @@ async function backupAvatars(options = {}) {
     throw new Error("ANIPULSE_BACKUP_KEY_FILE is required (pass allowUnencrypted or --allow-unencrypted to create plaintext avatar backup)");
   }
 
-  ensureDir(backupDir);
+  ensureBackupDir(backupDir);
   const avatarsDir = path.join(dataDir, "avatars");
   if (!fs.lstatSync(avatarsDir, { throwIfNoEntry: false })?.isDirectory()) {
     throw new Error("Missing or invalid avatars directory");
@@ -1051,15 +1073,14 @@ async function backupAvatars(options = {}) {
   const timestamp = formatDate();
   const ext = useEncryption ? ".tar.gz.enc" : ".tar.gz";
   const archiveFile = allocateUniqueBackupPath(backupDir, "anipulse-avatars", timestamp, ext);
-  writeFileAtomicSync(archiveFile, output, { fsync: true });
-
-  console.log(`[Backup] Saved avatars archive ${archiveFile} (${(output.length / 1024).toFixed(1)} KB, files=${entries.length})`);
+  writeFileAtomicSync(archiveFile, output, { fsync: true, exclusive: true });
 
   rotateBackupStream(
     backupDir,
     (f) => f.startsWith("anipulse-avatars-") && (f.endsWith(".tar.gz") || f.endsWith(".tar.gz.enc")),
-    MAX_BACKUPS,
+    archiveFile,
   );
+  console.log(`[Backup] Saved avatars archive ${archiveFile} (${(output.length / 1024).toFixed(1)} KB, files=${entries.length})`);
   return archiveFile;
 }
 

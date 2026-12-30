@@ -66,10 +66,15 @@ export function parseBackupFilenameTimestamp(filename) {
   if (!m) return null;
   const [, y, mo, d, h, mi, sec = '0'] = m;
   const ts = Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(sec));
-  return Number.isFinite(ts) ? ts : null;
+  if (!Number.isFinite(ts)) return null;
+  const date = new Date(ts);
+  if (date.getUTCFullYear() !== Number(y) || date.getUTCMonth() !== Number(mo) - 1 ||
+      date.getUTCDate() !== Number(d) || date.getUTCHours() !== Number(h) ||
+      date.getUTCMinutes() !== Number(mi) || date.getUTCSeconds() !== Number(sec)) return null;
+  return ts;
 }
 
-/** Вычисляет возраст резервной копии на момент проверки (по mtime с доп. разбором имени). */
+/** Пересылка меняет mtime. Возраст штатной копии определяет UTC-метка создания. */
 export function computeBackupAge({ mtimeMs, filename = '', nowMs = Date.now() }) {
   const numericMtime = Number(mtimeMs);
   if (!Number.isFinite(numericMtime) || numericMtime <= 0) {
@@ -79,13 +84,14 @@ export function computeBackupAge({ mtimeMs, filename = '', nowMs = Date.now() })
   if (!Number.isFinite(numericNow) || numericNow <= 0) {
     throw new Error('Некорректный nowMs для расчёта возраста копии');
   }
-  const rawAgeMs = numericNow - numericMtime;
+  const filenameTs = parseBackupFilenameTimestamp(filename);
+  const rawAgeMs = numericNow - (filenameTs ?? numericMtime);
   const futureSkewMs = rawAgeMs < 0 ? Math.abs(rawAgeMs) : 0;
   const ageMs = Math.max(0, Math.round(rawAgeMs));
-  const filenameTs = parseBackupFilenameTimestamp(filename);
 
   return {
     mtimeIso: new Date(numericMtime).toISOString(),
+    basis: filenameTs === null ? 'mtime' : 'created',
     filenameTimestampIso: filenameTs ? new Date(filenameTs).toISOString() : null,
     ageMs,
     ageMinutes: Math.round((ageMs / 60_000) * 10) / 10,
@@ -237,7 +243,7 @@ export function resolveBackupSource(sourcePath, includedDataFiles = []) {
   if (!fs.existsSync(resolved)) {
     throw new Error(`Источник резервной копии не найден: ${resolved}`);
   }
-  const stat = fs.statSync(resolved);
+  const stat = fs.lstatSync(resolved);
   if (stat.isFile()) {
     return {
       mode: 'archive',
@@ -258,20 +264,23 @@ export function resolveBackupSource(sourcePath, includedDataFiles = []) {
     .filter((f) => f.startsWith('anipulse-backup-') && (f.endsWith('.json.gz.enc') || f.endsWith('.json.gz')))
     .map((f) => {
       const full = path.join(resolved, f);
-      const st = fs.lstatSync(full);
-      return { name: f, full, stat: st };
+      const st = fs.lstatSync(full, { bigint: true });
+      return { name: f, full, stat: st, created: parseBackupFilenameTimestamp(f) };
     })
-    .filter((item) => !item.stat.isSymbolicLink() && item.stat.isFile())
-    .sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs);
+    .filter((item) => item.created !== null && item.stat.isFile())
+    .sort((a, b) => b.created - a.created || Number(b.stat.mtimeNs - a.stat.mtimeNs));
 
   if (archives.length > 0) {
     const latest = archives[0];
+    if (archives[1]?.created === latest.created && archives[1].stat.mtimeNs === latest.stat.mtimeNs) {
+      throw new Error('Неоднозначная дата последнего снимка. Укажите проверенный архив явно');
+    }
     return {
       mode: 'archive',
       archivePath: latest.full,
       archiveName: latest.name,
-      sizeBytes: latest.stat.size,
-      mtimeMs: latest.stat.mtimeMs,
+      sizeBytes: Number(latest.stat.size),
+      mtimeMs: Number(latest.stat.mtimeNs) / 1e6,
       encrypted: latest.name.endsWith('.enc'),
       availableArchivesCount: archives.length,
     };
@@ -301,6 +310,34 @@ export function resolveBackupSource(sourcePath, includedDataFiles = []) {
   }
 
   throw new Error(`В каталоге ${resolved} не найдены ни архивы anipulse-backup-*, ни файлы данных`);
+}
+
+function recoveryInputs(options, source, nowMs) {
+  const { deletionJournalFile, avatarsArchive, expectedDeletionTip } = options;
+  if ([deletionJournalFile, avatarsArchive, expectedDeletionTip].every(x => x === undefined)) return null;
+  if (!deletionJournalFile || !avatarsArchive || !expectedDeletionTip) {
+    throw new Error('Для восстановления нужны --deletion-journal, --avatars-archive и --expected-deletion-tip');
+  }
+  if (source.mode !== 'archive' || !source.encrypted || parseBackupFilenameTimestamp(source.archiveName) === null) {
+    throw new Error('Для полного учения нужен штатный зашифрованный архив данных');
+  }
+  const streamAge = (file, prefix, suffix) => {
+    const name = path.basename(file);
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || !stat.size || !name.startsWith(prefix) || !name.endsWith(suffix)) {
+      throw new Error('Неверный формат обязательного потока восстановления');
+    }
+    const timestamp = name.slice(prefix.length, -suffix.length);
+    const age = computeBackupAge({
+      filename: 'anipulse-backup-' + timestamp + '.json.gz.enc', mtimeMs: stat.mtimeMs, nowMs,
+    });
+    if (age.basis !== 'created') throw new Error('Нет корректной UTC-метки архива');
+    return age;
+  };
+  return {
+    journal: streamAge(deletionJournalFile, 'anipulse-deletions-', '.jsonl.gz.enc'),
+    avatars: streamAge(avatarsArchive, 'anipulse-avatars-', '.tar.gz.enc'),
+  };
 }
 
 function loadServerModules(serverDir) {
@@ -900,11 +937,21 @@ export async function runBackupRestoreDrill(options = {}) {
   }
 
   const resolvedSource = resolveBackupSource(source, backup.INCLUDED_DATA_FILES);
-  const backupAge = computeBackupAge({
+  const mainAge = computeBackupAge({
     mtimeMs: resolvedSource.mtimeMs,
     filename: resolvedSource.archiveName,
     nowMs,
   });
+  const extraAges = recoveryInputs(options, resolvedSource, nowMs);
+  const ages = { main: mainAge, ...extraAges };
+  if (Object.values(ages).some(age => age.basis === 'created' && age.futureSkewMs > 0)) {
+    throw new Error('Время создания архива находится в будущем');
+  }
+  if (extraAges && Object.values(extraAges).some(age => age.ageMs > mainAge.ageMs)) {
+    throw new Error('Журнал удалений или архив изображений старше основного снимка');
+  }
+  const backupAge = Object.values(ages).reduce((a, b) => a.ageMs >= b.ageMs ? a : b);
+  let recovery = { mode: 'inspect' };
 
   const resolvedTmpRoot = path.resolve(String(tmpRoot || os.tmpdir()));
   fs.mkdirSync(resolvedTmpRoot, { recursive: true });
@@ -929,14 +976,57 @@ export async function runBackupRestoreDrill(options = {}) {
   try {
     if (resolvedSource.mode === 'archive') {
       const tVerify0 = performance.now();
-      backup.verifyBackup(resolvedSource.archivePath, { keyFile });
+      const verified = backup.verifyBackup(resolvedSource.archivePath, { keyFile });
+      if (extraAges) {
+        const missing = ['users.json', 'sync.json', 'donations.json'].filter(file => !verified.files.includes(file));
+        if (missing.length) throw new Error('Отсутствуют обязательные данные полного учения — ' + missing.join(', '));
+      }
       verifyMs = Math.round((performance.now() - tVerify0) * 10) / 10;
 
       const tRestore0 = performance.now();
-      const restored = backup.inspectBackup(resolvedSource.archivePath, {
-        keyFile,
-        outDir: sandboxDir,
-      });
+      let restored;
+      if (extraAges) {
+        const workingJournal = path.join(sandboxDir, 'account-deletions.jsonl');
+        const restoreOptions = {
+          keyFile, outDir: sandboxDir, outDeletionJournalFile: workingJournal,
+          deletionJournalFile: options.deletionJournalFile, expectedDeletionTip: options.expectedDeletionTip,
+        };
+        restored = backup.restoreBackup(resolvedSource.archivePath, restoreOptions);
+        const images = backup.restoreAvatars(options.avatarsArchive, restoreOptions);
+        const paused = JSON.parse(fs.readFileSync(path.join(sandboxDir, 'registration-paused.flag'), 'utf8'));
+        const { readAndVerifyDeletionJournal } = createRequire(import.meta.url)(path.join(mods.serverDir, 'account-deletion.js'));
+        const replay = readAndVerifyDeletionJournal(workingJournal);
+        const users = backup.validateUsers(fs.readFileSync(path.join(sandboxDir, 'users.json'), 'utf8'));
+        const survivors = new Set(users.users.map(user => user.id));
+        const hasImage = name => {
+          const stat = fs.lstatSync(path.join(images.avatarsDir, name), { throwIfNoEntry: false });
+          return stat?.isFile() && stat.size > 0;
+        };
+        if (users.users.some(user => (user.customAvatar && !hasImage(user.id + '.img')) ||
+            (user.customBanner && !hasImage('banner_' + user.id + '.img')))) {
+          throw new Error('В восстановленном наборе отсутствуют аватары или баннеры действующих пользователей');
+        }
+        if (!restored.registrationPaused || !restored.sessionsInvalidated || paused.restoring ||
+            replay.tip !== options.expectedDeletionTip || paused.journalTip !== replay.tip ||
+            users.lastDeletionEventSeq !== replay.tipSeq || users.seq < replay.maxSeqFloor ||
+            replay.entries.some(({ userId }) => survivors.has(userId) ||
+              fs.existsSync(path.join(images.avatarsDir, userId + '.img')) ||
+              fs.existsSync(path.join(images.avatarsDir, 'banner_' + userId + '.img')))) {
+          throw new Error('Восстановление не прошло контроль журнала удалений и паузы регистрации');
+        }
+        recovery = {
+          mode: 'restore',
+          accountsReplayed: restored.replayedUserIds.length,
+          avatarsRestored: images.restoredFiles.length,
+          avatarsExcluded: images.skippedDeleted.length,
+          registrationPaused: restored.registrationPaused,
+          sessionsInvalidated: restored.sessionsInvalidated,
+          botReconciliationRequired: restored.botReconciliationRequired,
+          ageHours: Object.fromEntries(Object.entries(ages).map(([stream, age]) => [stream, age.ageHours])),
+        };
+      } else {
+        restored = backup.inspectBackup(resolvedSource.archivePath, { keyFile, outDir: sandboxDir });
+      }
       restoreMs = Math.round((performance.now() - tRestore0) * 10) / 10;
       restoredFiles = restored.restoredFiles;
       skippedLegacyFiles = restored.skipped;
@@ -951,7 +1041,14 @@ export async function runBackupRestoreDrill(options = {}) {
 
     const freePort = await getFreePort();
     const gatewayEnv = buildIsolatedGatewayEnv(sandboxDir, freePort, process.env);
-    isolation = verifyOutboundIsolation(sandboxDir, gatewayEnv, backup.EXCLUDED_FILES);
+    // Эти два файла не берутся из архива. Их создал restoreBackup в песочнице,
+    // а выше отдельно проверены их содержимое, целостность и связь с базой.
+    const excluded = new Set(backup.EXCLUDED_FILES);
+    if (recovery.mode === 'restore') {
+      excluded.delete('account-deletions.jsonl');
+      excluded.delete('registration-paused.flag');
+    }
+    isolation = verifyOutboundIsolation(sandboxDir, gatewayEnv, excluded);
     if (!isolation.ok) {
       throw new Error(`Нарушена изоляция песочницы: ${isolation.violations.join('; ')}`);
     }
@@ -1141,6 +1238,7 @@ export async function runBackupRestoreDrill(options = {}) {
       skippedLegacyFiles: skippedLegacyFiles.slice().sort(),
     },
     backupAge,
+    recovery,
     sla,
     timings: {
       verifyMs,
@@ -1164,6 +1262,9 @@ export function formatDrillReportText(result) {
   const lines = [
     `=== AniPulse Backup-Restore Drill (${result.ok ? 'PASS' : 'FAIL'}) ===`,
     `Дата проверки: ${result.executedAt}`,
+    result.recovery.mode === 'restore'
+      ? `Восстановлены три потока. Учтено удалений аккаунтов — ${result.recovery.accountsReplayed}, изображений восстановлено — ${result.recovery.avatarsRestored}, исключено — ${result.recovery.avatarsExcluded}. Требуется сверка ботов — ${result.recovery.botReconciliationRequired ? 'да' : 'нет'}.`
+      : 'Только осмотр данных. Журнал удалений и изображения не проверялись.',
     `Копия: ${result.source.archiveName} (${(result.source.sizeBytes / 1024).toFixed(1)} КБ, шифрование=${result.source.encrypted ? 'AES-256-GCM' : 'нет'}, файлов=${result.source.restoredFilesCount})`,
     `Возраст копии (RPO): ${result.backupAge.ageHours} ч (${result.backupAge.ageMinutes} мин) / порог ${result.sla.rpoTargetHours} ч -> ${result.sla.rpoPassed ? 'PASS' : 'FAIL'}`,
     `Время восстановления + проверки (RTO шага): ${result.timings.totalRestoreDurationMs} мс (verify=${result.timings.verifyMs} мс, restore=${result.timings.restoreMs} мс, start=${result.timings.gatewayStartMs} мс, http=${result.timings.httpCheckMs} мс) / порог ${result.sla.rtoTargetSeconds} с -> ${result.sla.rtoPassed ? 'PASS' : 'FAIL'}`,
@@ -1203,6 +1304,12 @@ export function parseCliArgs(argv) {
       opts.source = argv[++i];
     } else if (arg === '--key-file' && argv[i + 1]) {
       opts.keyFile = argv[++i];
+    } else if (arg === '--deletion-journal' && argv[i + 1]) {
+      opts.deletionJournalFile = argv[++i];
+    } else if (arg === '--avatars-archive' && argv[i + 1]) {
+      opts.avatarsArchive = argv[++i];
+    } else if (arg === '--expected-deletion-tip' && argv[i + 1]) {
+      opts.expectedDeletionTip = argv[++i];
     } else if (arg === '--server-dir' && argv[i + 1]) {
       opts.serverDir = argv[++i];
     } else if (arg === '--rpo-hours' && argv[i + 1]) {
@@ -1221,7 +1328,7 @@ export function parseCliArgs(argv) {
 const isMain = process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
 
 if (isMain) {
-  const USAGE = 'Использование: node scripts/ops-backup-drill.mjs --source <архив-или-каталог> [--key-file <путь>] [--server-dir <путь>] [--rpo-hours 24] [--rto-sec 300] [--tmp-dir <путь>] [--json]';
+  const USAGE = 'Использование: node scripts/ops-backup-drill.mjs --source <архив-или-каталог> [--key-file <путь>] [--deletion-journal <архив> --avatars-archive <архив> --expected-deletion-tip <seq:hash>] [--server-dir <путь>] [--rpo-hours 24] [--rto-sec 300] [--tmp-dir <путь>] [--json]';
   (async () => {
     const opts = parseCliArgs(process.argv.slice(2));
     if (opts.help) {

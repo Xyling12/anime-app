@@ -9,7 +9,8 @@ const { spawnSync } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 const { test } = require('node:test');
 
-const { createBackup, EXCLUDED_FILES } = require('../backup');
+const { createBackup, backupAvatars, EXCLUDED_FILES } = require('../backup');
+const { appendDeletionJournalEntry } = require('../account-deletion');
 
 const DRILL_SCRIPT_PATH = path.resolve(__dirname, '..', '..', 'scripts', 'ops-backup-drill.mjs');
 const DRILL_MODULE_URL = pathToFileURL(DRILL_SCRIPT_PATH).href;
@@ -261,8 +262,8 @@ test('computeBackupAge and evaluateSla accurately evaluate RPO and RTO boundarie
     nowMs: fixedNow,
   });
 
-  assert.equal(age.ageHours, 15.3);
-  assert.equal(age.ageMinutes, 918);
+  assert.equal(age.ageHours, 15.33);
+  assert.equal(age.ageMinutes, 920);
   assert.equal(age.futureSkewMs, 0);
   assert.equal(age.filenameTimestampIso, '2026-12-28T03:40:00.000Z');
   assert.equal(
@@ -274,6 +275,7 @@ test('computeBackupAge and evaluateSla accurately evaluate RPO and RTO boundarie
     '2026-12-28T03:40:55.000Z',
   );
   assert.equal(parseBackupFilenameTimestamp('custom-name.json.gz'), null);
+  assert.equal(parseBackupFilenameTimestamp('anipulse-backup-2026-02-31_03-40.json.gz.enc'), null);
 
   const okSla = evaluateSla({
     backupAgeMs: age.ageMs,
@@ -304,6 +306,119 @@ test('computeBackupAge and evaluateSla accurately evaluate RPO and RTO boundarie
   assert.equal(slowRto.rpoPassed, true);
   assert.equal(slowRto.rtoPassed, false);
   assert.equal(slowRto.passed, false);
+});
+
+test('OPS-04: время повторной доставки не омолаживает старый снимок и не меняет выбор последнего', async t => {
+  const { computeBackupAge, resolveBackupSource } = await loadDrillModule();
+  const folder = mkTmp('anipulse-rpo-');
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  const nowMs = Date.UTC(2026, 11, 30, 8);
+  const old = 'anipulse-backup-2026-12-27_03-40-02.json.gz.enc';
+  const recent = 'anipulse-backup-2026-12-30_03-40-02.json.gz.enc';
+  for (const [file, delay] of [[recent, 600], [old, 0]]) {
+    const ts = nowMs / 1000 - delay;
+    fs.writeFileSync(path.join(folder, file), 'sample');
+    fs.utimesSync(path.join(folder, file), ts, ts);
+  }
+  assert.equal(resolveBackupSource(folder).archiveName, recent);
+  const second = recent.replace('.json', '-abcd.json');
+  const secondPath = path.join(folder, second);
+  fs.writeFileSync(secondPath, 'new');
+  const tick = nowMs / 1000 - 600;
+  fs.utimesSync(secondPath, tick, tick);
+  assert.throws(() => resolveBackupSource(folder), /Неоднозначная/);
+  fs.utimesSync(secondPath, tick + 0.4, tick + 0.4);
+  assert.equal(resolveBackupSource(folder).archiveName, second);
+  const age = computeBackupAge({ filename: old, mtimeMs: nowMs, nowMs });
+  assert.ok(age.ageHours > 72);
+});
+
+test('OPS-02: три зашифрованных потока, повтор удалений и контроль старого архива изображений', async t => {
+  const { runBackupRestoreDrill, formatDrillReportText } = await loadDrillModule();
+  const dataDir = createSyntheticFixtureDir(Date.now());
+  const backupDir = mkTmp('anipulse-dr-streams-');
+  const tmpRoot = mkTmp('anipulse-dr-isolated-');
+  t.after(() => {
+    for (const dir of [dataDir, backupDir, tmpRoot]) fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const keyFile = path.join(backupDir, 'fixture.key');
+  fs.writeFileSync(keyFile, crypto.randomBytes(32));
+  const journal = path.join(dataDir, 'account-deletions.jsonl');
+  fs.writeFileSync(journal, '');
+  const usersFile = path.join(dataDir, 'users.json');
+  const users = JSON.parse(fs.readFileSync(usersFile, 'utf8'));
+  users.users[0].customAvatar = true;
+  users.users[0].customBanner = true;
+  fs.writeFileSync(usersFile, JSON.stringify(users));
+  const source = await createBackup({ dataDir, backupDir, keyFile, deletionJournalFile: journal });
+  fs.mkdirSync(path.join(dataDir, 'avatars'));
+  for (const file of ['2.img', 'banner_2.img', '1.img', 'banner_1.img']) {
+    fs.writeFileSync(path.join(dataDir, 'avatars', file), 'fixture');
+  }
+  const avatarsArchive = await backupAvatars({ dataDir, backupDir, keyFile });
+  const { tip } = appendDeletionJournalEntry(journal, { userId: 2, seqFloor: 7 });
+  await createBackup({ dataDir, backupDir, keyFile, deletionJournalFile: journal });
+  const journals = fs.readdirSync(backupDir).filter(name => name.startsWith('anipulse-deletions-'));
+  const deletionJournalFile = journals.map(name => path.join(backupDir, name))
+    .sort((a, b) => fs.statSync(b).size - fs.statSync(a).size)[0];
+  const options = { source, keyFile, tmpRoot, deletionJournalFile, avatarsArchive, expectedDeletionTip: tip };
+  const report = await runBackupRestoreDrill(options);
+  assert.equal(report.ok, true);
+  assert.equal(report.recovery.mode, 'restore');
+  assert.equal(report.recovery.accountsReplayed, 1);
+  assert.equal(report.recovery.avatarsRestored, 2);
+  assert.equal(report.recovery.avatarsExcluded, 2);
+  assert.equal(report.recovery.registrationPaused, true);
+  assert.equal(report.recovery.sessionsInvalidated, true);
+  assert.equal(report.fileAggregates.users.total, 2);
+  const output = JSON.stringify(report) + formatDrillReportText(report);
+  for (const privateValue of [tip, 'banner_2.img', 'fixture.invalid', 'SynthKeeper', keyFile]) {
+    assert.equal(output.includes(privateValue), false);
+  }
+  const cli = spawnSync(process.execPath, [
+    DRILL_SCRIPT_PATH, '--source', source, '--key-file', keyFile, '--tmp-dir', tmpRoot, '--json',
+    '--deletion-journal', deletionJournalFile, '--avatars-archive', avatarsArchive, '--expected-deletion-tip', tip,
+  ], { encoding: 'utf8' });
+  assert.equal(cli.status, 0);
+  assert.equal(JSON.parse(cli.stdout).recovery.mode, 'restore');
+  assert.equal(cli.stdout.includes(tip), false);
+  await assert.rejects(runBackupRestoreDrill({ ...options, expectedDeletionTip: undefined }), /expected-deletion-tip/);
+  await assert.rejects(runBackupRestoreDrill({ ...options, avatarsArchive: undefined }), /avatars-archive/);
+  await assert.rejects(runBackupRestoreDrill({ ...options, expectedDeletionTip: '1:' + '0'.repeat(64) }), /completeness mismatch/);
+  const stale = path.join(backupDir, 'anipulse-avatars-2020-01-01_00-00-00.tar.gz.enc');
+  fs.copyFileSync(avatarsArchive, stale);
+  await assert.rejects(runBackupRestoreDrill({ ...options, avatarsArchive: stale }), /старше основного/);
+  const olderJournal = path.join(backupDir, 'anipulse-deletions-2020-01-01_00-00-00.jsonl.gz.enc');
+  fs.copyFileSync(deletionJournalFile, olderJournal);
+  await assert.rejects(runBackupRestoreDrill({ ...options, deletionJournalFile: olderJournal }), /старше основного/);
+  const olderMain = path.join(backupDir, 'anipulse-backup-2020-01-01_00-00-00.json.gz.enc');
+  fs.copyFileSync(source, olderMain);
+  const expired = await runBackupRestoreDrill({ ...options, source: olderMain });
+  assert.equal(expired.ok, false);
+  assert.equal(expired.sla.rpoPassed, false);
+  await assert.rejects(runBackupRestoreDrill({ ...options, nowMs: Date.UTC(2020, 0, 1) }), /будущем/);
+  for (const missing of ['sync.json', 'donations.json']) {
+    const file = path.join(dataDir, missing);
+    const saved = fs.readFileSync(file);
+    fs.unlinkSync(file);
+    const incompleteDir = fs.mkdtempSync(path.join(backupDir, 'incomplete-'));
+    const incomplete = await createBackup({ dataDir, backupDir: incompleteDir, keyFile, deletionJournalFile: journal });
+    const fixture = path.join(incompleteDir, path.basename(source));
+    if (fixture !== incomplete) fs.renameSync(incomplete, fixture);
+    await assert.rejects(runBackupRestoreDrill({ ...options, source: fixture }), /Отсутствуют обязательные данные/);
+    fs.writeFileSync(file, saved);
+  }
+  for (const image of ['1.img', 'banner_1.img']) {
+    const file = path.join(dataDir, 'avatars', image);
+    if (image === '1.img') fs.unlinkSync(file);
+    else fs.writeFileSync(file, '');
+    const incomplete = await backupAvatars({ dataDir, backupDir, keyFile });
+    await assert.rejects(runBackupRestoreDrill({ ...options, avatarsArchive: incomplete }), /аватары или баннеры/);
+    fs.writeFileSync(file, 'fixture');
+  }
+  fs.writeFileSync(avatarsArchive, 'broken');
+  await assert.rejects(runBackupRestoreDrill(options));
+  assert.deepEqual(fs.readdirSync(tmpRoot), []);
 });
 
 test('buildIsolatedGatewayEnv strips outbound secrets and verifyOutboundIsolation catches secret leaks', async () => {
@@ -393,6 +508,7 @@ test('runBackupRestoreDrill runs end-to-end against encrypted synthetic backup, 
 
     assert.equal(result.ok, true, `Drill failed: ${JSON.stringify(result, null, 2)}`);
     assert.equal(result.source.mode, 'archive');
+    assert.equal(result.recovery.mode, 'inspect');
     assert.equal(result.source.encrypted, true);
     assert.equal(result.isolation.ok, true);
     assert.equal(result.sla.passed, true);

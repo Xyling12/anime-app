@@ -55,7 +55,8 @@ test('Q2-B6: передача трёх свежих потоков, неполн
     assert.ifError(result.error);
     return result.status;
   };
-  const stamp = '2026-12-30_00-00-00';
+  const { formatDate } = require('../backup');
+  const stamp = formatDate(new Date(Date.now() - 30000));
   const main = 'anipulse-backup-' + stamp + '.json.gz.enc';
   const journal = 'anipulse-deletions-' + stamp + '.jsonl.gz.enc';
   const avatars = 'anipulse-avatars-' + stamp + '.tar.gz.enc';
@@ -71,7 +72,29 @@ test('Q2-B6: передача трёх свежих потоков, неполн
     assert.equal(fs.existsSync(sent), false);
     fs.utimesSync(file, new Date(), new Date());
   }
+  // Старый архив, скопированный сейчас, не должен ни пройти проверку,
+  // ни вытеснить действительно свежий файл с более ранним mtime.
+  const current = path.join(dir, avatars);
+  for (const delay of [86400, 3600]) {
+    const previous = path.join(dir, avatars.replace(stamp, formatDate(new Date(Date.now() - delay * 1000))));
+    fs.renameSync(current, previous);
+    fs.utimesSync(previous, new Date(), new Date());
+    assert.equal(send(), 1);
+    assert.equal(fs.existsSync(sent), false);
+    fs.writeFileSync(current, 'test');
+    const earlier = new Date(Date.now() - 5000);
+    fs.utimesSync(current, earlier, earlier);
+  }
+  const secondJournal = journal.replace('.jsonl', '-abcd.jsonl');
+  const first = path.join(dir, journal);
+  const second = path.join(dir, secondJournal);
+  fs.writeFileSync(second, 'new');
+  const tick = Math.floor(Date.now() / 1000) - 2;
+  for (const file of [first, second]) fs.utimesSync(file, tick, tick);
+  assert.equal(send(), 1);
+  assert.equal(fs.existsSync(sent), false);
+  fs.utimesSync(second, tick + 0.4, tick + 0.4);
   assert.equal(send(), 0);
   assert.deepEqual(fs.readFileSync(sent, 'utf8').trim().split(/\r?\n/).map(line => line.split(' ')[0]),
-    [journal, avatars, main]);
+    [secondJournal, avatars, main]);
 });

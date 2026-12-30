@@ -1061,7 +1061,8 @@ test('Q2-B1 & Q2-T1: anipulse-backup-recv.sh, anipulse-backup-sync.sh, and anipu
     assert.notEqual(spawnSync(bashExe, [toPosixPath(SYNC_SCRIPT_PATH)], { env: syncEnv, encoding: 'utf8' }).status, 0);
 
     // Только основной архив — отказ до начала отправки
-    const mainFile = path.join(syncSrcDir, 'anipulse-backup-2026-12-29_03-40-10.json.gz.enc');
+    const stamp = require('../backup').formatDate(new Date(Date.now() - 30000));
+    const mainFile = path.join(syncSrcDir, 'anipulse-backup-' + stamp + '.json.gz.enc');
     fs.writeFileSync(mainFile, Buffer.from('main-enc'));
     const syncMainOnly = spawnSync(bashExe, [toPosixPath(SYNC_SCRIPT_PATH)], { env: syncEnv, encoding: 'utf8' });
     assert.notEqual(syncMainOnly.status, 0);
@@ -1070,8 +1071,8 @@ test('Q2-B1 & Q2-T1: anipulse-backup-recv.sh, anipulse-backup-sync.sh, and anipu
 
     // Добавляем deletions и avatars -> отправляются все 3 потока!
     fs.writeFileSync(syncLogFile, '');
-    fs.writeFileSync(path.join(syncSrcDir, 'anipulse-deletions-2026-12-29_03-40-10.jsonl.gz.enc'), Buffer.from('del-enc'));
-    fs.writeFileSync(path.join(syncSrcDir, 'anipulse-avatars-2026-12-29_03-40-12-abcd.tar.gz.enc'), Buffer.from('av-enc'));
+    fs.writeFileSync(path.join(syncSrcDir, 'anipulse-deletions-' + stamp + '.jsonl.gz.enc'), Buffer.from('del-enc'));
+    fs.writeFileSync(path.join(syncSrcDir, 'anipulse-avatars-' + stamp + '-abcd.tar.gz.enc'), Buffer.from('av-enc'));
     const syncAll3 = spawnSync(bashExe, [toPosixPath(SYNC_SCRIPT_PATH)], { env: syncEnv, encoding: 'utf8' });
     assert.equal(syncAll3.status, 0, syncAll3.stderr);
     const log3 = fs.readFileSync(syncLogFile, 'utf8').trim().split('\n');

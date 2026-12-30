@@ -340,6 +340,7 @@ function prune(store, now, maxInstalls = MAX_INSTALLS) {
     const isOldWebBounce = seen < bounceCutoff
       && install.platform === 'web'
       && !install.userId
+      && !install.hadAuthenticatedVisit
       && (Number(install.totalMs) || 0) <= 60_000;
     if (isStale || isOldWebBounce) {
       delete store.installs[id];
@@ -390,6 +391,9 @@ function recordHeartbeat(file, body, userId = null, now = Date.now()) {
   const existing = store.installs[installId];
   const firstOpen = !existing;
   const install = existing || { firstSeen: now, totalMs: 0 };
+  // В старых записях короткий визит с авторизацией отличался от гостевого только по userId.
+  // Сохраняем срок хранения до отвязки, в том числе при повторном stop.
+  if (install.platform === 'web' && install.userId) install.hadAuthenticatedVisit = true;
   const previousSeen = Number(install.lastSeen) || 0;
   const gapMs = previousSeen && now > previousSeen ? now - previousSeen : 0;
   const utcKey = dayKey(now);
@@ -412,6 +416,7 @@ function recordHeartbeat(file, body, userId = null, now = Date.now()) {
     // порождает ложный возврат D1).
     let mutated = finalizedStaleSession;
     if (existing) {
+      if (install.userId != null) { install.userId = null; mutated = true; }
       if (install.online !== false) { install.online = false; mutated = true; }
       if (install.sessionActive !== false) { install.sessionActive = false; mutated = true; }
       if (install.currentSessionMs !== 0) { install.currentSessionMs = 0; mutated = true; }
@@ -435,7 +440,10 @@ function recordHeartbeat(file, body, userId = null, now = Date.now()) {
   if (deviceType) {
     install.deviceType = deviceType;
   }
-  install.userId = userId || install.userId || null;
+  // На общем устройстве гость и следующий аккаунт не наследуют прежнюю привязку.
+  const authenticatedId = Number.isSafeInteger(userId) && userId > 0 ? userId : null;
+  if (platform === 'web' && authenticatedId) install.hadAuthenticatedVisit = true;
+  install.userId = event === 'stop' ? null : authenticatedId;
   install.totalMs = (Number(install.totalMs) || 0) + delta;
   install.online = event !== 'stop';
   if (event === 'start' || !install.sessionActive) {

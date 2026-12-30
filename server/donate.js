@@ -700,7 +700,16 @@ function isSafeYooMoneyCheckoutUrl(url) {
   return typeof url === 'string' && /^https:\/\/yoomoney\.ru\/transfer\/quickpay\?requestId=[A-Za-z0-9_%-]+$/.test(url);
 }
 
+/** Во внешний канал уходит только сигнал. Детали остаются в служебном интерфейсе. */
+function paymentAdminNotice({ accepted, suppressed = 0 }) {
+  if (accepted === true) return 'AniPulse получил поддержку. Подробности доступны в приложении.';
+  const extra = Number.isSafeInteger(suppressed) && suppressed > 0
+    ? ' Пропущено повторов за 15 минут — ' + suppressed + '.' : '';
+  return 'AniPulse отклонил уведомление ЮMoney. Проверьте журнал шлюза.' + extra;
+}
+
 module.exports = {
+  paymentAdminNotice,
   DAY_MS,
   GRACE_DAYS,
   GRACE_MS,

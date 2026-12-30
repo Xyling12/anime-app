@@ -280,7 +280,15 @@ if (require.main === module) {
   console.log(asJson ? JSON.stringify(summary, null, 2) : formatSummaryText(summary));
 }
 
+/** Не копируем поля обращения в почтовый ящик или Telegram. */
+function reportAdminNotice({ kind, isPlus }) {
+  const subject = kind === 'crash' ? 'Отчёт о сбое AniPulse' : 'Новое обращение в AniPulse';
+  const message = 'Подробности доступны в журнале обращений на основном сервере.';
+  return { subject, message, telegram: isPlus && kind !== 'crash' ? subject + '. ' + message : null };
+}
+
 module.exports = {
+  reportAdminNotice,
   MAX_FILE_BYTES,
   extractAppVersion,
   detectKind,

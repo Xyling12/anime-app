@@ -25,11 +25,33 @@ function freePort() {
   });
 }
 
-async function startSandboxGateway(dataDir) {
+async function startSandboxGateway(dataDir, { captureMail = false } = {}) {
   fs.writeFileSync(path.join(dataDir, 'auth-secret'), 'b'.repeat(64));
-  fs.writeFileSync(path.join(dataDir, 'bugreport.json'), JSON.stringify({ emailEnabled: false }));
+  fs.writeFileSync(path.join(dataDir, 'bugreport.json'), JSON.stringify({ emailEnabled: captureMail }));
+  const args = [gatewayPath];
+  if (captureMail) {
+    // Подмена действует только в дочернем процессе. Реальный SMTP-транспорт не создаётся.
+    const stub = path.join(dataDir, 'capture-mail.cjs');
+    fs.writeFileSync(path.join(dataDir, 'smtp.json'), JSON.stringify({ host: 'localhost', user: 'qa@example.invalid' }));
+    fs.writeFileSync(stub, `
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const Module = require('node:module');
+      const load = Module._load;
+      Module._load = function (id, ...rest) {
+        if (id !== 'nodemailer') return load.call(this, id, ...rest);
+        return { createTransport: () => ({
+          sendMail(message, callback) {
+            fs.appendFileSync(path.join(__dirname, 'outbox.jsonl'), JSON.stringify(message) + '\\n');
+            callback(null);
+          },
+        }) };
+      };
+    `);
+    args.unshift('--require', stub);
+  }
   const port = await freePort();
-  const child = spawn(process.execPath, [gatewayPath], {
+  const child = spawn(process.execPath, args, {
     cwd: projectRoot,
     env: {
       ...process.env,
@@ -395,6 +417,41 @@ test('версия при обновлении приложения атрибу
   assert.equal(summary.topCrashes.length, 1);
   assert.equal(summary.topCrashes[0].count, 2);
   assert.deepEqual(summary.topCrashes[0].versions, ['1.2.12 (48)']);
+});
+
+test('POST /alapi/bugreport возвращает 503 без письма при отказе записи и отправляет обезличенный сигнал после восстановления', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'anipulse-report-mail-'));
+  let gateway;
+  t.after(() => stopChildAndCleanup(gateway?.child, dir));
+  gateway = await startSandboxGateway(dir, { captureMail: true });
+  const log = path.join(dir, 'bug-reports.jsonl');
+  const outbox = path.join(dir, 'outbox.jsonl');
+  const payload = {
+    text: 'qa-private-description', contact: 'qa-private-contact', device: 'qa-private-device',
+    osVersion: 'qa-private-system', appVersion: '1.2.13 (49)',
+  };
+  const post = () => fetch(gateway.baseUrl + '/alapi/bugreport', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+  });
+  // Каталог на месте файла воспроизводит отказ записи и под root, и в Windows.
+  fs.mkdirSync(log);
+  const failed = await post();
+  assert.equal(failed.status, 503);
+  assert.deepEqual(await failed.json(), { error: 'Отправка отчётов временно недоступна' });
+  assert.equal(fs.existsSync(outbox), false);
+  fs.rmdirSync(log);
+  const accepted = await post();
+  assert.equal(accepted.status, 200);
+  const saved = JSON.parse(fs.readFileSync(log, 'utf8'));
+  assert.ok(saved.id);
+  assert.deepEqual(await accepted.json(), { ok: true, id: saved.id });
+  assert.equal(saved.text, payload.text);
+  assert.equal(saved.contact, payload.contact);
+  const raw = fs.readFileSync(outbox, 'utf8');
+  const mail = JSON.parse(raw);
+  assert.equal(mail.subject, 'Новое обращение в AniPulse');
+  assert.equal(mail.text, 'Подробности доступны в журнале обращений на основном сервере.');
+  for (const field of [...Object.values(payload), saved.id]) assert.equal(raw.includes(field), false);
 });
 
 test('POST /alapi/bugreport через реальный gateway сохраняет строки стека, версию до обновления и объединяет со старыми записями', async t => {
