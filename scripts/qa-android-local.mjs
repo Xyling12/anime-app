@@ -27,12 +27,17 @@ const cert = execFileSync('python', ['-c', [
   'b=b.add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]),False)',
   'sys.stdout.buffer.write(b.sign(k,hashes.SHA256()).public_bytes(s.Encoding.PEM))',
 ].join('\n')], { input: privateKey.export({ type: 'pkcs8', format: 'pem' }), windowsHide: true });
+const sharedWeb = process.argv.includes('--shared-web');
 let ready = false;
 const counters = { calls: 0, errors: 0, catalog: 0, playlist: 0, segment: 0, account: 0 };
 const api = https.createServer({ key: privateKey.export({ type: 'pkcs8', format: 'pem' }), cert }, (req, res) => {
   if (!ready) return res.writeHead(503).end();
   const name = req.url.split('?')[0];
-  if (!name.startsWith('/alapi/') || name.includes('..') || req.headers.host !== 'localhost:18443') {
+  // Только синтетическая сессия общей локальной песочницы. Другие маршруты управления закрыты.
+  const fixture = sharedWeb && req.method === 'GET' && [
+    '/__qa/health', '/__qa/session?role=plus', '/__qa/session?role=regular',
+  ].includes(req.url);
+  if ((!name.startsWith('/alapi/') && !fixture) || name.includes('..') || req.headers.host !== 'localhost:18443') {
     res.writeHead(403).end();
     return;
   }
@@ -62,6 +67,10 @@ function cleanArtifacts() {
 }
 cleanArtifacts();
 const env = { TMP: tmp, TEMP: tmp, TMPDIR: tmp, QA_FRONT_PORT: '0', QA_ANDROID_HTTPS: '1' };
+if (sharedWeb) {
+  env.QA_FRONT_PORT = '3005';
+  env.QA_WEB_UPSTREAM = 'http://127.0.0.1:3006';
+}
 for (const name of ['PATH', 'SystemRoot', 'WINDIR', 'ComSpec', 'PATHEXT', 'SystemDrive', 'LANG']) {
   if (process.env[name]) env[name] = process.env[name];
 }

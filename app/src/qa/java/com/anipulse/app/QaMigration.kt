@@ -19,15 +19,21 @@ import java.util.UUID
 /** Реальная миграция Room и SQLCipher в отдельной временной базе, без доступа к БД приложения. */
 class QaMigration : Instrumentation() {
     private var coldProbe: String? = null
+    private var syncProbe: String? = null
 
     override fun onCreate(arguments: Bundle?) {
         coldProbe = arguments?.getString("coldProbe")
+        syncProbe = arguments?.getString("syncProbe")
         start()
     }
 
     override fun onStart() {
         val result = runCatching {
             runBlocking {
+                syncProbe?.let {
+                    verifySyncProbe(targetContext, it)
+                    return@runBlocking
+                }
                 coldProbe?.let {
                     verifyColdStorage(targetContext, it)
                     return@runBlocking

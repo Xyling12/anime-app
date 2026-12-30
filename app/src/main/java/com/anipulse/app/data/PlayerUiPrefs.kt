@@ -40,11 +40,14 @@ object PlayerUiPrefs {
         return safe
     }
 
+    // Вызывается на IO после выбора профиля в Room. Не теряем метку при остановке процесса.
+    @Suppress("ApplySharedPref")
     fun setActiveProfileId(context: Context, profileId: String) {
         val raw = profileId.trim()
         val safe = if (raw == "main" || Regex("^p_[a-z0-9]{4,16}$").matches(raw)) raw else "main"
-        prefs(context).edit().putString(KEY_ACTIVE_PROFILE, safe).apply()
+        val saved = prefs(context).edit().putString(KEY_ACTIVE_PROFILE, safe).commit()
         activeProfileIdFlow.value = safe
+        check(saved) { "Не удалось сохранить активный профиль" }
     }
 
     private val session by lazy { SessionPreferences() }

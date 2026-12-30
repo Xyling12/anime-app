@@ -6,6 +6,26 @@ import org.junit.Test
 import java.util.UUID
 
 class StorageHealthTest {
+    @Test
+    fun sessionRequiresDurableCommit() {
+        val prefs = SessionPreferences()
+        val session = UUID.randomUUID().toString()
+        assertFalse(writeConfirmedSession(failingStore(prefs), session))
+        assertFalse(prefs.contains("auth_token"))
+        assertTrue(writeConfirmedSession(prefs, session))
+        assertEquals(session, prefs.getString("auth_token", null))
+        assertTrue(writeConfirmedSession(prefs, null))
+        assertFalse(prefs.contains("auth_token"))
+    }
+
+    @Test
+    fun failedSessionWriteDoesNotReportSuccessOnStorageException() {
+        val broken = object : SharedPreferences by SessionPreferences() {
+            override fun edit(): SharedPreferences.Editor = throw IllegalStateException()
+        }
+        assertFalse(writeConfirmedSession(broken, UUID.randomUUID().toString()))
+    }
+
     private fun failingStore(current: SharedPreferences): SharedPreferences =
         object : SharedPreferences by current {
             override fun edit(): SharedPreferences.Editor {

@@ -1,0 +1,166 @@
+package com.anipulse.app
+
+import android.content.Context
+import com.anipulse.app.data.Api
+import com.anipulse.app.data.StorageHealth
+import com.anipulse.app.data.PlayerUiPrefs
+import com.anipulse.app.data.historyWrites
+import com.anipulse.app.data.localDataChanges
+import com.anipulse.app.data.SettingsStore
+import com.anipulse.app.data.SyncRepository
+import com.anipulse.app.data.db.AppDatabase
+import com.anipulse.app.data.db.SyncScope
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
+import dagger.hilt.android.EntryPointAccessors
+import dagger.hilt.components.SingletonComponent
+import java.io.IOException
+import java.net.URL
+import javax.net.ssl.HttpsURLConnection
+import org.json.JSONObject
+
+@EntryPoint
+@InstallIn(SingletonComponent::class)
+internal interface QaSyncComponents {
+    fun settingsStore(): SettingsStore
+    fun syncRepository(): SyncRepository
+    fun database(): AppDatabase
+}
+
+// Каждый шаг — отдельный запуск процесса. Доступны только фикстуры локального стенда.
+internal suspend fun verifySyncProbe(context: Context, step: String) {
+    check(BuildConfig.DEBUG && context.packageName == "com.anipulse.app.qa")
+    check(Api.activeOrigin() == "https://localhost:18443")
+    val components = EntryPointAccessors.fromApplication(context, QaSyncComponents::class.java)
+    val db = components.database()
+    val sync = components.syncRepository()
+    val settings = components.settingsStore()
+    val progress = db.progressDao()
+    val favorites = db.favoriteDao()
+    val queue = db.syncDeletionDao()
+    fun fixture(path: String, onResponse: (HttpsURLConnection) -> Unit = {}): JSONObject {
+        val conn = URL(Api.activeOrigin() + "/__qa/" + path).openConnection() as HttpsURLConnection
+        try {
+            conn.instanceFollowRedirects = false
+            conn.connectTimeout = 4000
+            conn.readTimeout = 4000
+            check(conn.responseCode == 200)
+            onResponse(conn)
+            return JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+        } finally {
+            conn.disconnect()
+        }
+    }
+    fun health(): JSONObject = fixture("health").also {
+        check(it.getBoolean("offline") && it.getInt("sandboxPort") == 18099 && it.getInt("frontPort") == 3005)
+    }
+    suspend fun login(role: String) {
+        health()
+        var session = ""
+        val body = fixture("session?role=" + role) { response ->
+            session = response.getHeaderField("Set-Cookie").substringBefore(';').substringAfter("anipulse_session=", "")
+        }
+        check(body.getString("role") == role && session.isNotBlank())
+        check(settings.persistSession(session))
+        settings.authNick = body.getString("nick")
+        check(settings.authToken == session)
+        sync.syncAll()
+        check(settings.authToken == session)
+    }
+    suspend fun mainAt(position: Long, removed: Boolean = false) {
+        check(queue.scope() == SyncScope(2, "main"))
+        check(progress.get(52991, 2)?.positionMs == position)
+        check(progress.get(52991, 1)?.watched == true)
+        check(favorites.addedAt(52991) != null)
+        check((favorites.addedAt(56524) == null) == removed)
+        check((progress.get(56524, 1) == null) == removed)
+        if (!removed) check(progress.get(56524, 1)?.positionMs == 300000L)
+        check(progress.get(32281, 1) == null)
+    }
+    suspend fun writePosition(from: Long, to: Long) {
+        sync.syncAll()
+        mainAt(from)
+        val old = checkNotNull(progress.get(52991, 2))
+        val next = old.copy(positionMs = to, updatedAt = System.currentTimeMillis())
+        check(next.updatedAt > old.updatedAt)
+        val revision = localDataChanges.revisions.value
+        val saved = historyWrites.exclusive { sync.savePlayback(revision, next, finish = false) }
+        checkNotNull(saved)
+        sync.pushProgress(saved, revision)
+        sync.syncAll()
+        mainAt(to)
+    }
+    suspend fun queued() {
+        mainAt(810000L, removed = true)
+        val rows = queue.pending(2, "main")
+        check(rows.size == 2 && rows.all { it.animeId == 56524L })
+    }
+    suspend fun disconnected(action: suspend () -> Unit) {
+        try {
+            action()
+            error("Ожидался недоступный стенд")
+        } catch (_: IOException) {
+            // Отсутствие связи моделируется только снятием обратного проброса на этом клиенте.
+        }
+    }
+    check(!StorageHealth.temporary.value)
+    if (step != "seed" && step != "regular" && step != "resume") {
+        check(!settings.authToken.isNullOrBlank())
+    }
+    when (step) {
+        "seed" -> { login("plus"); mainAt(615000L) }
+        "resume" -> { login("plus"); mainAt(675000L) }
+        "checkPhone" -> { sync.syncAll(); mainAt(675000L) }
+        "phone" -> writePosition(615000L, 675000L)
+        "tv" -> {
+            sync.switchFamilyProfile("main")
+            writePosition(675000L, 735000L)
+        }
+        "web" -> { sync.syncAll(); mainAt(810000L) }
+        "offline" -> {
+            mainAt(810000L)
+            disconnected { sync.switchFamilyProfile("p_offline") }
+            mainAt(810000L)
+            disconnected { sync.deleteProgress(56524, 1) }
+            disconnected { sync.deleteFavorite(56524) }
+            queued()
+        }
+        "queued" -> queued()
+        "restored" -> {
+            sync.syncAll()
+            mainAt(810000L, removed = true)
+            check(queue.pending(2, "main").isEmpty())
+        }
+        "family" -> {
+            val family = health().getJSONObject("accounts").getJSONObject("plus").getString("secondProfileId")
+            sync.switchFamilyProfile(family)
+            check(queue.scope() == SyncScope(2, family))
+            check(progress.allOnce().single().positionMs == 1800000L)
+            check(favorites.allOnce().single().animeId == 32281L)
+        }
+        "familyCold" -> {
+            val family = health().getJSONObject("accounts").getJSONObject("plus").getString("secondProfileId")
+            check(queue.scope() == SyncScope(2, family))
+            check(PlayerUiPrefs.getActiveProfileId(context) == family)
+            check(progress.allOnce().single().positionMs == 1800000L)
+            check(favorites.allOnce().single().animeId == 32281L)
+        }
+        "interrupted" -> {
+            val scope = checkNotNull(queue.scope())
+            check(scope.ownerId == 2L && scope.profileId.startsWith("p_"))
+            PlayerUiPrefs.setActiveProfileId(context, "main")
+        }
+        "main" -> {
+            sync.switchFamilyProfile("main")
+            mainAt(810000L, removed = true)
+        }
+        "regular" -> {
+            login("regular")
+            check(queue.scope() == SyncScope(1, "main"))
+            check(progress.get(52991, 1)?.positionMs == 420000L)
+            check(progress.get(52991, 2) == null && progress.get(32281, 1) == null)
+            check(favorites.addedAt(5114) != null)
+        }
+        else -> error("Неизвестный шаг")
+    }
+}

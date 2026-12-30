@@ -13,7 +13,7 @@ import com.anipulse.app.data.PublicSupporterDto
 import com.anipulse.app.data.SettingsStore
 import com.anipulse.app.data.SupporterInfoDto
 import com.anipulse.app.data.SyncRepository
-import com.anipulse.app.data.db.ContinueHidden
+import com.anipulse.app.data.historyWrites
 import com.anipulse.app.data.db.ContinueHiddenDao
 import com.anipulse.app.data.localDataChanges
 import com.anipulse.app.data.db.EpisodeProgress
@@ -148,31 +148,21 @@ class HomeViewModel @Inject constructor(
 
     /** «Скрыть из подбора» на карточке ленты. */
     fun hideFromContinue(animeId: Long) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val ts = System.currentTimeMillis()
-            continueHiddenDao.get().hide(ContinueHidden(animeId, ts))
-            runCatching { syncRepository.get().pushHiddenContinue(animeId, ts) }
-        }
+        val now = System.currentTimeMillis()
+        historyWrites.enqueue(
+            scope = viewModelScope,
+            write = { revision -> syncRepository.get().setContinueHidden(animeId, now, revision) },
+            upload = { hiddenAt, revision -> syncRepository.get().pushHiddenContinue(animeId, hiddenAt, revision) },
+        )
     }
 
     /** Отмена скрытия — кнопка «Вернуть» в снекбаре. Поднимает updatedAt прогресса выше hiddenAt, чтобы синк не спрятал тайтл обратно. */
     fun unhideFromContinue(animeId: Long) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val hDao = continueHiddenDao.get()
-            val pDao = progressDao.get()
-            val prevHidden = runCatching {
-                hDao.allOnce().firstOrNull { it.animeId == animeId }?.hiddenAt
-            }.getOrNull() ?: 0L
-            hDao.unhide(animeId)
-            val latest = runCatching {
-                pDao.forAnime(animeId).maxByOrNull { it.updatedAt }
-            }.getOrNull()
-            if (latest != null) {
-                val bumped = latest.copy(updatedAt = maxOf(System.currentTimeMillis(), prevHidden + 1L))
-                pDao.upsert(bumped)
-                runCatching { syncRepository.get().pushProgress(bumped) }
-            }
-        }
+        historyWrites.enqueue(
+            scope = viewModelScope,
+            write = { revision -> syncRepository.get().restoreContinue(animeId, revision) },
+            upload = { saved, revision -> syncRepository.get().pushProgress(saved, revision) },
+        )
     }
 
     val gatewayApi: com.anipulse.app.data.GatewayApi

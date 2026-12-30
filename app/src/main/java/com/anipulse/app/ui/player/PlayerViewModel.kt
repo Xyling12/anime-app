@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.anipulse.app.data.AnimeRepository
 import com.anipulse.app.data.db.EpisodeProgress
+import com.anipulse.app.data.historyWrites
+import com.anipulse.app.data.localDataChanges
 import com.anipulse.app.data.db.ProgressDao
 import com.anipulse.app.data.video.Dub
 import com.anipulse.app.data.video.EpisodeStream
@@ -71,6 +73,7 @@ class PlayerViewModel @Inject constructor(
     private val downloadManager: com.anipulse.app.data.download.DownloadManager,
 ) : ViewModel() {
 
+    private val playbackAccount = localDataChanges.revisions.value.account
     private val animeId: Long = session.animeId.takeIf { it > 0L }
         ?: savedStateHandle.get<Long>("animeId")
         ?: 0L
@@ -570,36 +573,7 @@ class PlayerViewModel @Inject constructor(
         pushCloud: Boolean = true,
     ) {
         if (animeId == 0L || durationMs <= 0 || episode < 1) return
-        val s = _state.value
-        val dubKey = s.selectedDub?.title ?: s.selectedDub?.id
-        val title = s.title.ifBlank { session.title }
-        val posterId = session.posterId.takeIf { it > 0L } ?: animeId
-        val total = s.totalEpisodes.takeIf { it > 0 } ?: session.totalEpisodes
-        val dao = progressDao
-        val sync = syncRepository
-        val id = animeId
-        val safePos = positionMs.coerceIn(0L, durationMs)
-        persistScope.launch {
-            runCatching {
-                val existing = runCatching { dao.get(id, episode) }.getOrNull()
-                val watched = safePos >= durationMs * 0.80 || (existing?.watched == true)
-                val value = EpisodeProgress(
-                    animeId = id,
-                    episode = episode,
-                    positionMs = safePos,
-                    durationMs = durationMs,
-                    watched = watched,
-                    dubId = dubKey,
-                    title = title,
-                    posterId = posterId,
-                    totalEpisodes = total,
-                )
-                dao.upsert(value)
-                if (pushCloud) {
-                    sync.pushProgress(value)
-                }
-            }
-        }
+        persistPlayback(positionMs.coerceIn(0L, durationMs), durationMs, episode, finish = false, pushCloud = pushCloud)
     }
 
     /**
@@ -608,39 +582,29 @@ class PlayerViewModel @Inject constructor(
      */
     fun markWatched(positionMs: Long = 0L, durationMs: Long = 0L, episode: Int = _state.value.episode) {
         if (animeId == 0L || episode < 1) return
+        persistPlayback(positionMs.coerceAtLeast(0L), durationMs.coerceAtLeast(0L), episode, finish = true, pushCloud = true)
+    }
+
+    private fun persistPlayback(position: Long, duration: Long, episode: Int, finish: Boolean, pushCloud: Boolean) {
         val s = _state.value
-        val dubKey = s.selectedDub?.title ?: s.selectedDub?.id
-        val title = s.title.ifBlank { session.title }
-        val posterId = session.posterId.takeIf { it > 0L } ?: animeId
-        val total = s.totalEpisodes.takeIf { it > 0 } ?: session.totalEpisodes
-        val dao = progressDao
+        val value = EpisodeProgress(
+            animeId = animeId,
+            episode = episode,
+            positionMs = position,
+            durationMs = duration,
+            watched = finish || position >= duration * 0.80,
+            dubId = s.selectedDub?.title ?: s.selectedDub?.id,
+            title = s.title.ifBlank { session.title },
+            posterId = session.posterId.takeIf { it > 0L } ?: animeId,
+            totalEpisodes = s.totalEpisodes.takeIf { it > 0 } ?: session.totalEpisodes,
+        )
         val sync = syncRepository
-        val id = animeId
-        val safePos = positionMs.coerceAtLeast(0L)
-        persistScope.launch {
-            runCatching {
-                val existing = runCatching { dao.get(id, episode) }.getOrNull()
-                val resolvedDur = durationMs.takeIf { it > 0L } ?: (existing?.durationMs?.takeIf { it > 0L } ?: 0L)
-                val finalPos = when {
-                    resolvedDur > 0L -> resolvedDur
-                    safePos > 0L -> safePos
-                    else -> existing?.positionMs?.coerceAtLeast(0L) ?: 0L
-                }
-                val value = EpisodeProgress(
-                    animeId = id,
-                    episode = episode,
-                    positionMs = finalPos,
-                    durationMs = resolvedDur,
-                    watched = true,
-                    dubId = dubKey,
-                    title = title,
-                    posterId = posterId,
-                    totalEpisodes = total,
-                )
-                dao.upsert(value)
-                sync.pushProgress(value)
-            }
-        }
+        historyWrites.enqueue(
+            scope = persistScope,
+            account = playbackAccount,
+            write = { revision -> sync.savePlayback(revision, value, finish) },
+            upload = { saved, revision -> if (pushCloud) sync.pushProgress(saved, revision) },
+        )
     }
 
     fun selectDub(dub: Dub) {

@@ -2544,16 +2544,20 @@ async function handleSync(req, res) {
     const key = item.animeId + ':' + item.episode, old = entry.progress[key];
     const incomingTs = Number(item.updatedAt);
     const oldTs = Number(old?.updatedAt || 0);
-    const shouldApply = !old || incomingTs > oldTs || (
-      incomingTs === oldTs && !old.deleted && (
-        (item.watched && !old.watched) ||
-        (item.deleted && !old.deleted) ||
-        item.positionMs > Number(old.positionMs || 0)
-      )
-    );
+    const tied = !!old && incomingTs === oldTs && !old.deleted;
+    const shouldApply = !old || incomingTs > oldTs || (tied && (
+      item.deleted || (item.watched && !old.watched) || item.positionMs > Number(old.positionMs || 0)
+    ));
     if (shouldApply) {
-      const merged = { ...item, ranking: mergeEpisodeRanking(old, item, nowMs) };
-      if (isMainProfile && !isCredibleWatchedEpisode(old) && isCredibleWatchedEpisode(merged)) {
+      // Как на Android, при равном времени сохраняем дальнюю позицию вместе с её озвучкой.
+      // Рейтинг и серию дней считаем по исходному событию, без заимствованной отметки.
+      const combine = tied && !item.deleted;
+      const merged = {
+        ...(combine && old.positionMs > item.positionMs ? old : item),
+        watched: item.watched || (combine && old.watched === true),
+        ranking: mergeEpisodeRanking(old, item, nowMs),
+      };
+      if (isMainProfile && !isCredibleWatchedEpisode(old) && isCredibleWatchedEpisode(item)) {
         if (!entry.serverWatchDays.includes(serverTodayKey)) {
           entry.serverWatchDays.push(serverTodayKey);
           if (entry.serverWatchDays.length > 400) entry.serverWatchDays = entry.serverWatchDays.slice(-400);

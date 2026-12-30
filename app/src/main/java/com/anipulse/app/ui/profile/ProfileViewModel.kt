@@ -502,6 +502,11 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
+    private suspend fun saveSession(value: String): Boolean =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            settings.persistSession(value)
+        }
+
     private fun authCall(call: suspend () -> com.anipulse.app.data.AuthResponse) {
         _state.update { it.copy(authBusy = true, authError = null) }
         viewModelScope.launch {
@@ -510,7 +515,10 @@ class ProfileViewModel @Inject constructor(
             }
             if (resp.token != null) {
                 clearAccountPrefsIfSwitchingUser(resp.token)
-                settings.authToken = resp.token
+                if (!saveSession(resp.token)) {
+                    _state.update { it.copy(authBusy = false, authError = "Не удалось сохранить вход на устройстве") }
+                    return@launch
+                }
                 settings.authNick = resp.nick
                 settings.authEmail = resp.email
                 lastSyncedToken = resp.token
@@ -780,7 +788,11 @@ class ProfileViewModel @Inject constructor(
                         val token = poll.token
                         if (!token.isNullOrBlank()) {
                             clearAccountPrefsIfSwitchingUser(token)
-                            settings.authToken = token
+                            if (!saveSession(token)) {
+                                _state.update { it.copy(tvQrBusy = false, tvQrCode = null, tvQrUrl = null,
+                                    tvQrError = "Не удалось сохранить вход на телевизоре") }
+                                return@launch
+                            }
                             settings.authNick = poll.nick
                             settings.authEmail = poll.email
                             lastSyncedToken = token
@@ -920,7 +932,10 @@ class ProfileViewModel @Inject constructor(
                 if (!resp.ok || resp.token.isNullOrBlank() || resp.email.isNullOrBlank()) {
                     _state.update { it.copy(bindEmailBusy = false, bindEmailError = resp.error ?: "Не удалось привязать почту") }
                 } else {
-                    settings.authToken = resp.token
+                    if (!saveSession(resp.token)) {
+                        _state.update { it.copy(bindEmailBusy = false, bindEmailError = "Войдите снова, чтобы обновить сессию") }
+                        return@launch
+                    }
                     settings.authEmail = resp.email
                     lastSyncedToken = resp.token
                     sessionEventBus.clearSessionExpired()

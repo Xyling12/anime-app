@@ -19,6 +19,18 @@ internal const val DB_KEY = "db_passphrase"
 internal const val PENDING_REKEY = "pending_db_rekey"
 private const val KEY_REAUTH_NOTICE = "reauth_notice_pending"
 
+@SuppressLint("ApplySharedPref")
+internal fun writeConfirmedSession(store: SharedPreferences, value: String?): Boolean {
+    val saved = try {
+        store.edit().putString("auth_token", value).commit()
+    } catch (_: Exception) {
+        false
+    }
+    // Даже при отказе диска commit мог изменить значение в памяти.
+    if (!saved) runCatching { store.edit().remove("auth_token").commit() }
+    return saved
+}
+
 /**
  * Пользовательские настройки в EncryptedSharedPreferences: значения шифруются AES-256-GCM
  * ключом из Android Keystore, который не покидает аппаратное хранилище устройства.
@@ -160,7 +172,11 @@ class SettingsStore @Inject constructor(
     // Аккаунт AniPulse
     var authToken: String?
         get() = prefs.getString("auth_token", null)
-        set(v) = prefs.edit().putString("auth_token", v).apply()
+        set(v) { persistSession(v) }
+
+    // До возврата из входа запись должна пережить остановку процесса, в том числе на ТВ.
+    @Synchronized
+    internal fun persistSession(value: String?): Boolean = writeConfirmedSession(prefs, value)
 
     var authNick: String?
         get() = prefs.getString("auth_nick", null)

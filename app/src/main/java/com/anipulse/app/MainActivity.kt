@@ -522,7 +522,14 @@ class MainActivity : ComponentActivity() {
                     runCatching { downloadManager.get().cancelAllActiveDownloads() }
                 }
             }
-            settings.authToken = token
+            if (!settings.persistSession(token)) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    if (!isFinishing && !isDestroyed) {
+                        Toast.makeText(this@MainActivity, "Не удалось сохранить вход на устройстве", Toast.LENGTH_LONG).show()
+                    }
+                }
+                return@launch
+            }
             settings.authNick = nick
             settings.authEmail = me.email
             settings.avatarId = me.avatar

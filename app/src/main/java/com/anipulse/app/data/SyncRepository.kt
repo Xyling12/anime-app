@@ -77,6 +77,18 @@ class SyncRepository @Inject constructor(
         val owner = resolveCurrentUserId(token)
         val local = localScope()
         check(local.ownerId == 0L || local.ownerId == owner) { "Дождитесь синхронизации аккаунта" }
+        // Процесс мог завершиться между транзакцией Room и записью профиля в настройки.
+        // Восстанавливаем указатель только для того же подтверждённого владельца.
+        if (local.ownerId == owner && currentProfileId() != local.profileId) {
+            historyWrites.exclusive {
+                withContext(Dispatchers.IO + NonCancellable) {
+                    check(settings.authToken == token && deletions.scope() == local)
+                    settings.clearRecentSearches()
+                    localDataChanges.accountChanged()
+                    PlayerUiPrefs.setActiveProfileId(context, local.profileId)
+                }
+            }
+        }
         checkSession(token, local.profileId)
         val scope = local.copy(ownerId = owner)
         if (scope != deletions.scope()) deletions.selectScope(scope)
@@ -123,26 +135,33 @@ class SyncRepository @Inject constructor(
         val switching = local.ownerId != 0L && local.ownerId != owner
         val scope = SyncScope(owner, if (switching) "main" else local.profileId)
         check(settings.authToken == token) { "Сменился аккаунт" }
-        withContext(Dispatchers.IO + NonCancellable) {
-            if (switching) db.clearAllTables()
-            if (deletions.scope() != scope) deletions.selectScope(scope)
-            if (switching || currentProfileId() != scope.profileId) {
-                settings.clearRecentSearches()
-                PlayerUiPrefs.setActiveProfileId(context, scope.profileId)
-                localDataChanges.accountChanged()
+        historyWrites.exclusive {
+            withContext(Dispatchers.IO + NonCancellable) {
+                check(settings.authToken == token) { "Сменился аккаунт" }
+                if (switching) db.clearAllTables()
+                if (deletions.scope() != scope) deletions.selectScope(scope)
+                if (switching || currentProfileId() != scope.profileId) {
+                    settings.clearRecentSearches()
+                    localDataChanges.accountChanged()
+                    PlayerUiPrefs.setActiveProfileId(context, scope.profileId)
+                }
+                PlayerUiPrefs.setLastSyncOwnerUserId(context, owner)
             }
-            PlayerUiPrefs.setLastSyncOwnerUserId(context, owner)
         }
         checkSession(token, scope.profileId)
         flush(token, scope)
         apply(merge(token, snapshot(scope.profileId)))
     }
 
-    private suspend fun updateSlot(payload: suspend (String) -> SyncPayload?) {
+    private suspend fun updateSlot(
+        expected: LocalDataRevision? = null,
+        payload: suspend (String) -> SyncPayload?,
+    ) {
         val token = settings.authToken
         val account = localDataChanges.revisions.value.account
         mutex.withLock {
             if (account != localDataChanges.revisions.value.account || token != settings.authToken) return@withLock
+            if (expected != null && expected != localDataChanges.revisions.value) return@withLock
             val local = localScope()
             val owner = token?.substringBefore('.')?.toLongOrNull()?.takeIf { it > 0L }
             if (owner != null && local.ownerId != 0L && owner != local.ownerId) return@withLock
@@ -168,22 +187,39 @@ class SyncRepository @Inject constructor(
             val owner = token?.substringBefore('.')?.toLongOrNull()?.takeIf { it > 0L } ?: local.ownerId
             check(local.ownerId == 0L || owner == local.ownerId) { "Сменился аккаунт" }
             val scope = local.copy(ownerId = owner)
-            val queued = db.withTransaction {
-                val rows = delete(scope, System.currentTimeMillis()).filter { it.isSyncable() }
-                if (owner > 0L && rows.isNotEmpty()) {
-                    deletions.selectScope(scope)
-                    deletions.save(rows)
-                    true
-                } else false
+            val queued = historyWrites.exclusive {
+                check(account == localDataChanges.revisions.value.account && token == settings.authToken)
+                db.withTransaction {
+                    val rows = delete(scope, System.currentTimeMillis()).filter { it.isSyncable() }
+                    if (owner > 0L && rows.isNotEmpty()) {
+                        deletions.selectScope(scope)
+                        deletions.save(rows)
+                        true
+                    } else false
+                }.also { if (history) localDataChanges.historyChanged() }
             }
-            if (history) localDataChanges.historyChanged()
             if (token != null && queued && checkOwner(token) == scope) {
                 flush(token, scope)?.let { apply(it) }
             }
         }
     }
 
-    suspend fun pushProgress(value: EpisodeProgress) = updateSlot { profile ->
+    /** Вызывается внутри historyWrites. Чтение и запись одного тика атомарны
+     * относительно применения ответа с другого устройства. */
+    internal suspend fun savePlayback(
+        revision: LocalDataRevision,
+        value: EpisodeProgress,
+        finish: Boolean,
+    ): EpisodeProgress? = db.withTransaction {
+        if (revision != localDataChanges.revisions.value) return@withTransaction null
+        val existing = progressDao.get(value.animeId, value.episode)
+        val next = value.asPlaybackUpdate(existing, finish) ?: return@withTransaction null
+        progressDao.upsert(next)
+        check(revision == localDataChanges.revisions.value)
+        next
+    }
+
+    internal suspend fun pushProgress(value: EpisodeProgress, revision: LocalDataRevision) = updateSlot(revision) { profile ->
         if (progressDao.get(value.animeId, value.episode) != value) return@updateSlot null
         SyncPayload(profileId = profile, progress = listOf(value.toSynced()))
     }
@@ -203,7 +239,27 @@ class SyncRepository @Inject constructor(
         rows
     }
 
-    suspend fun pushHiddenContinue(animeId: Long, hiddenAt: Long) = updateSlot { profile ->
+    internal suspend fun setContinueHidden(animeId: Long, hiddenAt: Long, revision: LocalDataRevision) =
+        db.withTransaction {
+            check(revision == localDataChanges.revisions.value)
+            continueHiddenDao.hide(ContinueHidden(animeId, hiddenAt))
+            check(revision == localDataChanges.revisions.value)
+            hiddenAt
+        }
+
+    internal suspend fun restoreContinue(animeId: Long, revision: LocalDataRevision): EpisodeProgress? =
+        db.withTransaction {
+            check(revision == localDataChanges.revisions.value)
+            val previous = continueHiddenDao.hiddenAt(animeId) ?: return@withTransaction null
+            continueHiddenDao.unhide(animeId)
+            val latest = progressDao.forAnime(animeId).maxByOrNull { it.updatedAt }
+            val next = latest?.copy(updatedAt = maxOf(System.currentTimeMillis(), previous + 1L, latest.updatedAt))
+            if (next != null) progressDao.upsert(next)
+            check(revision == localDataChanges.revisions.value)
+            next
+        }
+
+    internal suspend fun pushHiddenContinue(animeId: Long, hiddenAt: Long, revision: LocalDataRevision) = updateSlot(revision) { profile ->
         if (continueHiddenDao.hiddenAt(animeId) != hiddenAt) return@updateSlot null
         SyncPayload(profileId = profile, hiddenContinue = mapOf(animeId.toString() to hiddenAt))
     }
@@ -222,10 +278,14 @@ class SyncRepository @Inject constructor(
     /** Очистка после явного выхода. При 401 сюда не попадаем. */
     suspend fun clearLocalData() = mutex.withLock {
         if (settings.authToken != null) return@withLock
-        withContext(Dispatchers.IO + NonCancellable) {
-            db.clearAllTables()
-            PlayerUiPrefs.setLastSyncOwnerUserId(context, 0L)
-            localDataChanges.accountChanged()
+        historyWrites.exclusive {
+            withContext(Dispatchers.IO + NonCancellable) {
+                if (settings.authToken == null) {
+                    db.clearAllTables()
+                    PlayerUiPrefs.setLastSyncOwnerUserId(context, 0L)
+                    localDataChanges.accountChanged()
+                }
+            }
         }
     }
 
@@ -275,24 +335,26 @@ class SyncRepository @Inject constructor(
         checkSession(token, prevId)
         // Даже при закрытии экрана заканчиваем уже начатую замену. Ошибка записи
         // откатывает прежние данные вместе с очисткой, профиль не переключается.
-        withContext(NonCancellable) {
-            db.withTransaction {
-                checkSession(token, prevId)
-                // Плеер может записать новую позицию в Room, пока запрос в сети.
-                check(snapshot(prevId) == before) { "Данные профиля изменились, повторите переключение" }
-                if (change.deletedSource) {
-                    deletions.remove(deletions.pending(scope.ownerId, scope.profileId))
+        withContext(Dispatchers.IO + NonCancellable) {
+            historyWrites.exclusive {
+                db.withTransaction {
+                    checkSession(token, prevId)
+                    // Плеер может записать новую позицию в Room, пока запрос в сети.
+                    check(snapshot(prevId) == before) { "Данные профиля изменились, повторите переключение" }
+                    if (change.deletedSource) {
+                        deletions.remove(deletions.pending(scope.ownerId, scope.profileId))
+                    }
+                    progressDao.deleteAll()
+                    favoriteDao.deleteAll()
+                    continueHiddenDao.deleteAll()
+                    apply(change.target)
+                    deletions.selectScope(scope.copy(profileId = targetProfileId))
+                    checkSession(token, prevId)
                 }
-                progressDao.deleteAll()
-                favoriteDao.deleteAll()
-                continueHiddenDao.deleteAll()
-                apply(change.target)
-                deletions.selectScope(scope.copy(profileId = targetProfileId))
-                checkSession(token, prevId)
+                settings.clearRecentSearches()
+                localDataChanges.accountChanged()
+                PlayerUiPrefs.setActiveProfileId(context, targetProfileId)
             }
-            settings.clearRecentSearches()
-            PlayerUiPrefs.setActiveProfileId(context, targetProfileId)
-            localDataChanges.accountChanged()
         }
     }
 
@@ -302,20 +364,18 @@ class SyncRepository @Inject constructor(
                 val existingProgress = progressDao.allOnce().associateBy { it.animeId to it.episode }
                 payload.progress.forEach { remote ->
                     val local = existingProgress[remote.animeId to remote.episode]
-                    if (shouldApplyRemote(remote.updatedAt, local?.updatedAt)) {
-                        if (remote.deleted) {
-                            if (local != null) progressDao.delete(remote.animeId, remote.episode)
-                        } else {
-                            val entity = remote.toEntity()
-                            val unchanged = local != null &&
-                                local.updatedAt == entity.updatedAt &&
-                                local.positionMs == entity.positionMs &&
-                                local.durationMs == entity.durationMs &&
-                                local.watched == entity.watched &&
-                                local.dubId == entity.dubId &&
-                                local.totalEpisodes == entity.totalEpisodes
-                            if (!unchanged) progressDao.upsert(entity)
-                        }
+                    val entity = remote.toEntity().resolveRemoteProgress(local, remote.deleted)
+                    if (entity == null) {
+                        if (local != null) progressDao.delete(remote.animeId, remote.episode)
+                    } else {
+                        val unchanged = local != null &&
+                            local.updatedAt == entity.updatedAt &&
+                            local.positionMs == entity.positionMs &&
+                            local.durationMs == entity.durationMs &&
+                            local.watched == entity.watched &&
+                            local.dubId == entity.dubId &&
+                            local.totalEpisodes == entity.totalEpisodes
+                        if (!unchanged) progressDao.upsert(entity)
                     }
                 }
             }
@@ -378,8 +438,6 @@ internal suspend fun <T> deleteAfterLeavingProfile(
     return remove()
 }
 
-internal fun shouldApplyRemote(remoteUpdatedAt: Long, localUpdatedAt: Long?): Boolean =
-    localUpdatedAt == null || remoteUpdatedAt >= localUpdatedAt
 
 private fun EpisodeProgress.toSynced() = SyncedProgress(
     animeId, episode, positionMs, durationMs, watched, dubId, title, posterId, totalEpisodes, updatedAt,
