@@ -1,9 +1,9 @@
 #!/bin/bash
 # ==============================================================================
-# Сверка боевых файлов с репозиторием (московский VPS + опционально NL-зеркало)
+# Сверка боевых файлов с репозиторием (московский VPS + опционально DE-зеркало)
 # ==============================================================================
-# Скрипт только ЧИТАЕТ: забирает содержимое удалённых файлов и сравнивает SHA-256
-# с репозиторием. Ничего не меняет ни на сервере, ни локально.
+# Только чтение. Код ботов сверяем по суммам, остальные файлы нормализуем
+# во временном каталоге. Без NL_HOST проверяется только Москва.
 #
 #   HOST=anipulsetv.ru ./server/deploy/check-deploy-drift.sh
 #   HOST=anipulsetv.ru NL_HOST=<nl-host> ./server/deploy/check-deploy-drift.sh
@@ -11,22 +11,10 @@
 # Коды выхода: 0 — расхождений нет, 1 — есть, 2 — не удалось проверить.
 # ==============================================================================
 
-set -uo pipefail
-
-HOST="${HOST:-anipulsetv.ru}"
-NL_HOST="${NL_HOST:-}"
-SSH_KEY="${SSH_KEY:-$HOME/.ssh/id_ed25519}"
-REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
-
 ssh_run_on() {
   local target_host="$1" cmd="$2"
-  ssh -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=20 "root@$target_host" "$cmd" 2>/dev/null
+  ssh -i "$SSH_KEY" -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 "root@$target_host" "$cmd" 2>/dev/null
 }
-
-drift=0
-checked=0
 
 red() { printf '\033[31m%s\033[0m\n' "$1"; }
 grn() { printf '\033[32m%s\033[0m\n' "$1"; }
@@ -58,11 +46,16 @@ compare_host() {
     return
   fi
 
-  local fetched="$TMP_DIR/${target_host}_$(echo "$remote" | tr '/' '_')"
-  ssh_run_on "$target_host" "cat '$remote'" > "$fetched"
-  if [ ! -s "$fetched" ]; then
-    yel "  [?]           $title — не удалось прочитать $remote на сервере"
+  local fetched="$TMP_DIR/file-$checked" rc=0
+  ssh_run_on "$target_host" "test -e '$remote' || exit 44; cat '$remote'" > "$fetched" || rc=$?
+  if [ "$rc" -eq 44 ]; then
+    red "  [РАСХОЖДЕНИЕ] На сервере отсутствует файл ($title)"
     drift=$((drift + 1))
+    return
+  fi
+  if [ "$rc" -ne 0 ] || [ ! -s "$fetched" ]; then
+    yel "  [?]           $title — не удалось прочитать $remote на сервере"
+    unverified=$((unverified + 1))
     return
   fi
 
@@ -73,8 +66,12 @@ compare_host() {
   fi
 
   local remote_sum local_sum
-  remote_sum=$(normalize "$fetched" "$mode" | sha256sum | cut -d' ' -f1)
-  local_sum=$(normalize "$REPO_DIR/$local_file" "$mode" | sha256sum | cut -d' ' -f1)
+  if ! remote_sum=$(normalize "$fetched" "$mode" | sha256sum | cut -d' ' -f1) ||
+     ! local_sum=$(normalize "$REPO_DIR/$local_file" "$mode" | sha256sum | cut -d' ' -f1); then
+    yel "  [?]           $title — не удалось вычислить контрольные суммы"
+    unverified=$((unverified + 1))
+    return
+  fi
 
   if [ "$remote_sum" = "$local_sum" ]; then
     grn "  [ок]          $title"
@@ -84,6 +81,58 @@ compare_host() {
     echo "                репо:   $local_file"
     drift=$((drift + 1))
   fi
+}
+
+# Только статические файлы поставки Q2. Не обходить дерево сервера и не
+# включать окружение, локальные конфиги, базы, журналы или каталоги данных.
+bot_files=(
+  requirements.txt
+  bot/main.py bot/db.py bot/history_keys.py bot/unsub_journal.py bot/plus_bridge.py
+  bot/handlers/callbacks.py bot/handlers/subscriptions.py
+  vk_bot/main.py vk_bot/client.py vk_bot/handlers.py vk_bot/keyboards.py vk_bot/store.py vk_bot/offline_check.py
+  shorts/content.py scripts/flush_pending_comments.py
+  scripts/local_bot_check.py scripts/local_vk_check.py
+  scripts/backup_bot_data.py deploy/anipulse-bot-backup-sync.sh
+)
+
+compare_bot_sources() {
+  local file local_path sum line
+  # Один запрос на весь список. Имена берём из локального списка, не из ответа.
+  if ! printf '%s\n' "${bot_files[@]}" | ssh_run_on "$NL_HOST" '
+    cd /opt/anipulse/AnimuPuls_TG || exit 1
+    while IFS= read -r file; do
+      if [ -f "$file" ] && [ ! -L "$file" ]; then
+        sha256sum --text -- "$file" || exit 1
+      else
+        printf "MISSING  %s\n" "$file"
+      fi
+    done' > "$TMP_DIR/bots.sha256"; then
+    red "  [?]           Не получены контрольные суммы кода ботов на DE"
+    unverified=$((unverified + 1))
+    return
+  fi
+  for file in "${bot_files[@]}"; do
+    checked=$((checked + 1))
+    local_path="$REPO_DIR/../AnimuPuls_TG/$file"
+    if ! IFS= read -r line || [[ "${line#*  }" != "$file" || ! "$line" =~ ^([0-9a-f]{64}|MISSING)[[:space:]]{2} ]]; then
+      red "  [?]           Неполный ответ при сверке кода ботов ($file)"
+      unverified=$((unverified + 1))
+      return
+    fi
+    if [[ "$line" == "MISSING  $file" ]]; then
+      red "  [РАСХОЖДЕНИЕ] На DE отсутствует обычный файл ботов ($file)"
+      drift=$((drift + 1))
+    elif [[ ! -f "$local_path" || -L "$local_path" ]] ||
+         ! sum=$(normalize "$local_path" exact | sha256sum | cut -d' ' -f1); then
+      yel "  [?]           Не проверен локальный файл ботов ($file)"
+      unverified=$((unverified + 1))
+    elif [[ "$line" == "$sum  $file" ]]; then
+      grn "  [ок]          Код ботов ($file)"
+    else
+      red "  [РАСХОЖДЕНИЕ] Код ботов ($file)"
+      drift=$((drift + 1))
+    fi
+  done < "$TMP_DIR/bots.sha256"
 }
 
 check_local_deploy_completeness() {
@@ -120,6 +169,24 @@ check_local_deploy_completeness() {
   fi
 }
 
+# При подключении из локальных тестов доступны только функции и список поставки.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then return 0; fi
+set -uo pipefail
+if (( $# > 1 )) || [[ $# == 1 && $1 != --local-only ]]; then
+  echo "Допустимый параметр: --local-only" >&2
+  exit 2
+fi
+
+HOST="${HOST:-anipulsetv.ru}"
+NL_HOST="${NL_HOST:-}"
+SSH_KEY="${SSH_KEY:-$HOME/.ssh/id_ed25519}"
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+TMP_DIR="$(mktemp -d)" || exit 2
+trap 'rm -rf "$TMP_DIR"' EXIT
+drift=0
+checked=0
+unverified=0
+
 echo "=============================================="
 echo " Сверка прода с репозиторием"
 echo " Время: $(date -Is)"
@@ -139,7 +206,7 @@ if [ "${1:-}" = "--local-only" ]; then
 fi
 
 if ! ssh_run_on "$HOST" 'echo ok' | grep -q ok; then
-  red "Нет доступа к основному серверу ($HOST) по ключу $SSH_KEY — проверить не удалось."
+  red "Нет доступа к основному серверу, проверить не удалось."
   exit 2
 fi
 
@@ -204,15 +271,20 @@ if [ -n "$NL_HOST" ]; then
   for unit in anipulse-vk-bot.service anipulse-bot-backup.service anipulse-bot-backup.timer anipulse-bot-backup-sync.service anipulse-bot-backup-sync.timer; do
     compare_host "$NL_HOST" "/etc/systemd/system/$unit" "../AnimuPuls_TG/deploy/$unit" "Службы ботов на DE ($unit)"
   done
-  for component in scripts/backup_bot_data.py bot/unsub_journal.py deploy/anipulse-bot-backup-sync.sh; do
-    compare_host "$NL_HOST" "/opt/anipulse/AnimuPuls_TG/$component" "../AnimuPuls_TG/$component" "Резервирование ботов ($component)"
-  done
+  compare_bot_sources
+else
+  yel "Узел DE пропущен (NL_HOST не задан). Проверена только Москва."
 fi
 
 echo ""
 echo "=============================================="
-echo " Проверено: $checked, расхождений: $drift"
+echo " Сравнений: $checked, расхождений: $drift, ошибок проверки: $unverified"
 echo "=============================================="
+
+if [ "$unverified" -gt 0 ]; then
+  red " Проверка неполная. Устраните ошибки и повторите сверку."
+  exit 2
+fi
 
 if [ "$drift" -gt 0 ]; then
   red " На сервере работает не то, что лежит в git."

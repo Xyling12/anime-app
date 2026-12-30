@@ -147,6 +147,8 @@ const {
 } = require('./account-deletion');
 
 const DATA_DIR = process.env.ANIPULSE_DATA_DIR || '/opt/anipulse';
+// До инициализации хранилищ, фоновых задач и открытия порта.
+if (require.main === module) require('./backup').assertRestoreComplete(DATA_DIR);
 const dataPath = (name) => pathModule.join(DATA_DIR, name);
 const DELETION_JOURNAL_FILE = resolveDeletionJournalFile(DATA_DIR);
 const SNAPSHOT_REVISION_FILE = dataPath('snapshot-revision.json');

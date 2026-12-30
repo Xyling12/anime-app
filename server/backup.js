@@ -292,8 +292,25 @@ function validateAndCollectBundleEntries(bundle, resolvedOut, modeLabel) {
   return { entriesToRestore, skipped };
 }
 
+// Для основного узла отсутствие хранилища не равно пустому хранилищу.
+// Неполные старые архивы доступны для разбора, но не проходят строгую проверку.
+function requireCoreStores(bundle, encrypted) {
+  if (!encrypted) throw new Error("Expected encrypted core backup");
+  const required = ["users.json", "sync.json", "donations.json"];
+  const missing = required.filter(name => !Object.hasOwn(bundle, name));
+  if (missing.length) throw new Error("Отсутствуют обязательные данные: " + missing.join(", "));
+  const record = value => value !== null && typeof value === "object" && !Array.isArray(value);
+  const sync = JSON.parse(bundle["sync.json"]);
+  const donations = JSON.parse(bundle["donations.json"]);
+  if (!record(sync?.users)) throw new Error("Invalid sync.json: expected users map");
+  if (!record(donations?.operations) || !Array.isArray(donations?.history)) {
+    throw new Error("Invalid donations.json: expected operations map and history array");
+  }
+}
+
 function verifyBackup(backupFile, options = {}) {
   const { bundle, encrypted, totalBytes } = readBackupBundle(backupFile, options);
+  if (options.requireCore) requireCoreStores(bundle, encrypted);
   const files = [];
   const skipped = [];
   for (const name of Object.keys(bundle)) {
@@ -400,10 +417,30 @@ function verifiedRestoreJournal(outDir, options, mode) {
 
 function readPauseFlag(outDir) {
   const file = path.join(outDir, "registration-paused.flag");
-  if (!fs.existsSync(file)) return { seqFloor: 0 };
-  const flag = JSON.parse(fs.readFileSync(file, "utf8"));
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return { seqFloor: 0 };
+  if (!stat.isFile()) throw new Error("Invalid registration pause file");
+  let flag;
+  try { flag = JSON.parse(fs.readFileSync(file, "utf8")); }
+  catch { throw new Error("Unreadable registration pause file"); }
   if (!Number.isSafeInteger(flag?.seqFloor) || flag.seqFloor < 0) throw new Error("Invalid registration pause seq floor");
+  if (Object.hasOwn(flag, "restoring") && typeof flag.restoring !== "boolean") {
+    throw new Error("Invalid registration pause restore status");
+  }
+  if (Object.hasOwn(flag, "journalTip")) {
+    try { parseDeletionTip(flag.journalTip); }
+    catch { throw new Error("Invalid registration pause journal tip"); }
+  }
   return flag;
+}
+
+// Обычная пауза блокирует лишь регистрации. До конца replay нельзя ни
+// обслуживать прежние сеансы, ни выдавать промежуточный набор за новый снимок.
+function assertRestoreComplete(dataDir) {
+  let flag;
+  try { flag = readPauseFlag(dataDir); }
+  catch { throw new Error("RESTORE_NOT_READY: invalid or unreadable registration pause file"); }
+  if (flag.restoring) throw new Error("RESTORE_NOT_READY: interrupted restore, repeat full restore before startup");
 }
 
 function computeBundleSeqFloor(bundle, journal, minSeqOpt = 0) {
@@ -497,6 +534,7 @@ function restoreBackup(backupFile, options = {}) {
 
   // 1. Валидируем ВЕСЬ архив в памяти ДО записи первого файла на диск.
   const { bundle, encrypted } = readBackupBundle(backupFile, options);
+  if (options.requireCore) requireCoreStores(bundle, encrypted);
   const { entriesToRestore, skipped } = validateAndCollectBundleEntries(bundle, resolvedOut, "restore");
   // Осмотр остаётся точной копией. При восстановлении не возвращаем данные
   // с истёкшим сроком даже из снимков до введения ограничений.
@@ -531,7 +569,14 @@ function restoreBackup(backupFile, options = {}) {
     throw new Error(`Invalid --min-seq value: ${options.minSeq}`);
   }
   const usersFile = path.join(resolvedOut, "users.json");
-  const oldSeq = fs.existsSync(usersFile) ? validateUsers(fs.readFileSync(usersFile, "utf8")).seq : 0;
+  const oldUsers = fs.existsSync(usersFile) ? validateUsers(fs.readFileSync(usersFile, "utf8")) : null;
+  const oldSeq = oldUsers?.seq ?? 0;
+  // После снятия паузы и утраты рабочего журнала эта метка остаётся
+  // независимой нижней границей для повторного восстановления поверх базы.
+  const priorEvent = oldUsers?.lastDeletionEventSeq ?? 0;
+  if (!Number.isSafeInteger(priorEvent) || priorEvent < 0 || priorEvent > journal.tipSeq) {
+    throw new Error("Deletion journal is older than existing users");
+  }
   const priorPause = readPauseFlag(resolvedOut);
   if (priorPause.journalTip) assertJournalExtends(journal, parseDeletionTip(priorPause.journalTip));
   const computedSeqFloor = Math.max(oldSeq, priorPause.seqFloor, computeBundleSeqFloor(bundle, journal, minSeqNum));
@@ -863,6 +908,7 @@ async function createBackup(options = {}) {
   }
 
   // Перед чтением снимка просим живой шлюз сбросить RAM-буферы на диск.
+  assertRestoreComplete(dataDir);
   await triggerPreBackupFlush(dataDir);
 
   const key = useEncryption ? loadEncryptionKey(keyFile) : null;
@@ -877,6 +923,7 @@ async function createBackup(options = {}) {
     dataDir, backupDir, deletionJournalFile: options.deletionJournalFile, key, useEncryption, timestamp,
   });
 
+  if (options.requireCore) requireCoreStores(bundle, useEncryption);
   const jsonStr = JSON.stringify(bundle);
   const compressed = zlib.gzipSync(Buffer.from(jsonStr, "utf8"));
   const output = useEncryption ? encryptBackup(compressed, key) : compressed;
@@ -1063,6 +1110,7 @@ async function backupAvatars(options = {}) {
   }
 
   ensureBackupDir(backupDir);
+  assertRestoreComplete(dataDir);
   const avatarsDir = path.join(dataDir, "avatars");
   if (!fs.lstatSync(avatarsDir, { throwIfNoEntry: false })?.isDirectory()) {
     throw new Error("Missing or invalid avatars directory");
@@ -1183,6 +1231,7 @@ function requireArgValue(args, index, flag) {
 if (require.main === module) {
   const USAGE = [
     "Usage:",
+    "  --require-core: require encrypted users, sync and donations for snapshot, --verify or --restore",
     "  node backup.js [--allow-unencrypted] [--key-file <path>] [--data-dir <dir>] [--backup-dir <dir>] [--deletion-journal <path>]",
     "  node backup.js --backup-avatars [--allow-unencrypted] [--key-file <path>] [--data-dir <dir>] [--backup-dir <dir>]",
     "  node backup.js --verify <archive> [--key-file <path>]",
@@ -1194,6 +1243,7 @@ if (require.main === module) {
 
   const args = process.argv.slice(2);
   let allowUnencrypted = false;
+  let requireCore = false;
   let backupAvatarsFlag = false;
   let verifyTarget = "";
   let inspectTarget = "";
@@ -1216,6 +1266,8 @@ if (require.main === module) {
       const arg = args[i];
       if (arg === "--allow-unencrypted") {
         allowUnencrypted = true;
+      } else if (arg === "--require-core") {
+        requireCore = true;
       } else if (arg === "--backup-avatars") {
         backupAvatarsFlag = true;
       } else if (arg === "--verify") {
@@ -1284,6 +1336,9 @@ if (require.main === module) {
     if (activeModes > 1) {
       throw new Error("Usage error: cannot combine multiple action flags");
     }
+    if (requireCore && (inspectTarget || restoreAvatarsTarget || backupAvatarsFlag || standaloneConfirmSeq || allowUnencrypted)) {
+      throw new Error("Usage error: --require-core is only for encrypted main snapshots");
+    }
     const needsOutDir = Boolean(inspectTarget || restoreTarget || restoreAvatarsTarget);
     if (outDir && !needsOutDir) {
       throw new Error("Usage error: --out-dir requires --inspect, --restore, or --restore-avatars");
@@ -1298,7 +1353,7 @@ if (require.main === module) {
 
   (async () => {
     if (verifyTarget) {
-      const res = verifyBackup(verifyTarget, { keyFile });
+      const res = verifyBackup(verifyTarget, { keyFile, requireCore });
       const skipNote = res.skipped.length ? `; skipped legacy: ${res.skipped.join(", ")}` : "";
       console.log(`[Backup] VERIFY OK: ${res.files.length} files (${res.files.join(", ")})${skipNote}`);
       return;
@@ -1311,7 +1366,7 @@ if (require.main === module) {
     }
     if (restoreTarget) {
       const res = restoreBackup(restoreTarget, {
-        keyFile,
+        keyFile, requireCore,
         outDir,
         deletionJournalFile,
         outDeletionJournalFile,
@@ -1351,7 +1406,7 @@ if (require.main === module) {
       console.log(`[Backup] CONFIRM SEQ OK: dataDir=${res.dataDir} seq=${res.seq} flagRemoved=${res.flagRemoved}`);
       return;
     }
-    await createBackup({ allowUnencrypted, keyFile, dataDir, backupDir, deletionJournalFile: deletionJournalFile || undefined });
+    await createBackup({ requireCore, allowUnencrypted, keyFile, dataDir, backupDir, deletionJournalFile: deletionJournalFile || undefined });
   })().catch((err) => {
     console.error("[Backup] Fatal error:", err && err.message ? err.message : err);
     process.exit(1);
@@ -1359,6 +1414,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  assertRestoreComplete,
   createBackup,
   backupAvatars,
   restoreAvatars,

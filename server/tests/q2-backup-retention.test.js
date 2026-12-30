@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { createBackup, backupAvatars } = require('../backup');
 const { appendDeletionJournalEntry } = require('../account-deletion');
 
@@ -106,6 +106,72 @@ function receive(dir, name, input) {
     },
   });
 }
+
+function receiveBot(dir, name, input) {
+  const digest = crypto.createHash('sha256').update(input).digest('hex');
+  const script = shellPath(path.resolve(__dirname, '../deploy/anipulse-bot-backup-recv.sh'));
+  return new Promise((resolve, reject) => {
+    const child = spawn(bash, [script], {
+      windowsHide: true, timeout: 30000,
+      env: {
+        ...process.env, ANIPULSE_BOT_BACKUP_RECV_DIR: shellPath(dir),
+        SSH_ORIGINAL_COMMAND: [name, Buffer.byteLength(input), digest].join(' '),
+      },
+    });
+    child.on('error', reject);
+    child.stdout.resume();
+    child.stderr.resume();
+    child.on('close', resolve);
+    child.stdin.end(input);
+  });
+}
+
+for (const [prefix, suffix] of [['anipulse-bots-', '.tar.gz.enc'], ['anipulse-bot-unsub-', '.jsonl.gz.enc']]) {
+  test('Q2: ротация по UTC и повторная доставка ' + prefix, {
+    skip: !bash && 'Нет Git Bash или Bash',
+  }, async t => {
+    const { backupDir, dataDir } = fixture(t);
+    const name = day => prefix + '2024-02-' + String(day).padStart(2, '0') + '_04-15-00' + suffix;
+    const target = day => path.join(backupDir, name(day));
+    for (let day = 1; day <= 14; day++) {
+      fs.writeFileSync(target(day), 'fixture');
+      const mtime = day === 1 ? 2_000_000_000 : 1_600_000_000 + day;
+      fs.utimesSync(target(day), mtime, mtime);
+    }
+    fs.writeFileSync(target(31), 'invalid date');
+    fs.linkSync(path.join(dataDir, 'users.json'), target(18));
+    fs.symlinkSync(dataDir, target(19), process.platform === 'win32' ? 'junction' : 'dir');
+    assert.equal(await receiveBot(backupDir, name(15), 'next'), 0);
+    assert.equal(fs.existsSync(target(1)), false);
+    for (let day = 2; day <= 14; day++) assert.equal(fs.readFileSync(target(day), 'utf8'), 'fixture');
+    const before = fs.readdirSync(backupDir);
+    const previous = fs.statSync(target(2)).mtimeMs;
+    assert.equal(await receiveBot(backupDir, name(2), 'fixture'), 0);
+    assert.equal(fs.statSync(target(2)).mtimeMs, previous);
+    for (const day of [1, 2, 18, 19, 30, 31]) {
+      assert.equal(await receiveBot(backupDir, name(day), 'conflict'), 1, 'day ' + day);
+    }
+    assert.deepEqual(fs.readdirSync(backupDir), before);
+    assert.equal(fs.readFileSync(target(2), 'utf8'), 'fixture');
+    assert.equal(fs.readFileSync(target(31), 'utf8'), 'invalid date');
+    assert.equal(fs.lstatSync(target(18)).nlink, 2);
+    assert.ok(fs.lstatSync(target(19)).isSymbolicLink());
+    assert.equal(await receiveBot(target(19), name(20), 'unsafe'), 1);
+    assert.equal(fs.existsSync(path.join(dataDir, name(20))), false);
+  });
+}
+
+test('Q2: одновременные конкурирующие доставки ботов не заменяют победивший файл', {
+  skip: !bash && 'Нет Git Bash или Bash',
+}, async t => {
+  const { backupDir } = fixture(t);
+  const name = 'anipulse-bots-2024-02-29_04-15-00-abcd.tar.gz.enc';
+  const contents = ['one', 'two'];
+  const results = await Promise.all(contents.map(data => receiveBot(backupDir, name, data)));
+  assert.equal(results.filter(code => code === 0).length, 1);
+  assert.equal(fs.readFileSync(path.join(backupDir, name), 'utf8'), contents[results.indexOf(0)]);
+  assert.deepEqual(fs.readdirSync(backupDir), [name]);
+});
 
 test('Q2: повторная доставка не меняет mtime, конфликт не повреждает исходный архив', {
   skip: !bash && 'Нет Git Bash или Bash',

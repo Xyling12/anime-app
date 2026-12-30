@@ -73,6 +73,10 @@ test('createBackup uses strict INCLUDED_DATA_FILES allowlist (includes jsonl, ex
     fs.writeFileSync(path.join(dataDir, 'random-temp.json'), '{"junk":true}');
     const { appendDeletionJournalEntry } = require('../account-deletion');
     for (const secretFile of EXCLUDED_FILES) {
+      if (secretFile === 'registration-paused.flag') {
+        fs.writeFileSync(path.join(dataDir, secretFile), JSON.stringify({ seqFloor: 1 }));
+        continue;
+      }
       if (secretFile === 'account-deletions.jsonl') {
         appendDeletionJournalEntry(path.join(dataDir, secretFile), { userId: 99, deletedAt: 1700000000000, seqFloor: 99, source: 'self_delete' });
       } else {

@@ -509,6 +509,10 @@ test('backup.js excludes secrets and symlinks and supports AES-256-GCM encryptio
     fs.writeFileSync(path.join(bData, 'sync.json'), '{"users":{}}');
     const { appendDeletionJournalEntry } = require('../account-deletion');
     for (const secretFile of EXCLUDED_FILES) {
+      if (secretFile === 'registration-paused.flag') {
+        fs.writeFileSync(path.join(bData, secretFile), JSON.stringify({ seqFloor: 1 }));
+        continue;
+      }
       if (secretFile === 'account-deletions.jsonl') {
         appendDeletionJournalEntry(path.join(bData, secretFile), { userId: 99, deletedAt: 1700000000000, seqFloor: 99, source: 'self_delete' });
       } else {

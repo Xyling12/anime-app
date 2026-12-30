@@ -33,6 +33,42 @@ function fixture(t) {
   };
 }
 
+test('DR: обязательное ядро — шифрование, история и операции поддержки до публикации и восстановления', async t => {
+  const { src, dest, root, usersFile } = fixture(t);
+  const strict = { ...src, requireCore: true };
+  const existing = await createBackup(src);
+  const before = fs.readdirSync(src.backupDir);
+  await assert.rejects(createBackup(strict), /sync\.json/);
+  assert.throws(() => verifyBackup(existing, strict), /sync\.json/);
+  assert.throws(() => restoreBackup(existing, { ...dest, requireCore: true }), /sync\.json/);
+  fs.writeFileSync(path.join(src.dataDir, 'sync.json'), '{"users":{}}');
+  await assert.rejects(createBackup(strict), /donations\.json/);
+  assert.deepEqual(fs.readdirSync(src.backupDir), before);
+  const bundle = {
+    'users.json': fs.readFileSync(usersFile, 'utf8'),
+    'sync.json': '{"users":{}}',
+    'donations.json': '{"operations":{},"history":[]}',
+  };
+  const plain = path.join(root, 'plain.json.gz');
+  fs.writeFileSync(plain, zlib.gzipSync(JSON.stringify(bundle)));
+  assert.throws(() => verifyBackup(plain, strict), /encrypted/);
+  const script = path.resolve(__dirname, '../backup.js');
+  const cli = file => require('node:child_process').spawnSync(process.execPath,
+    [script, '--verify', file, '--require-core', '--key-file', src.keyFile], { stdio: 'ignore' }).status;
+  assert.equal(cli(plain), 1);
+  assert.equal(cli(existing), 1);
+  for (const [file, value] of [['sync.json', '{"users":[]}'], ['donations.json', '{"operations":{},"history":null}']]) {
+    const bad = path.join(root, 'bad.enc');
+    const compressed = zlib.gzipSync(JSON.stringify({ ...bundle, [file]: value }));
+    fs.writeFileSync(bad, encryptBackup(compressed, fs.readFileSync(src.keyFile)));
+    assert.throws(() => verifyBackup(bad, strict), new RegExp(file));
+    assert.throws(() => restoreBackup(bad, { ...dest, requireCore: true }), new RegExp(file));
+  }
+  assert.equal(fs.existsSync(dest.outDir), false);
+  fs.writeFileSync(path.join(src.dataDir, 'donations.json'), bundle['donations.json']);
+  assert.equal(cli(await createBackup(strict)), 0);
+});
+
 test('DR: неполный снимок отклоняется до ротации, проверки и изменения данных', async (t) => {
   const { src, dest, root, usersFile } = fixture(t);
   for (let n = 0; n < 14; n++) await createBackup(src);

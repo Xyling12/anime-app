@@ -988,7 +988,7 @@ export async function runBackupRestoreDrill(options = {}) {
       if (extraAges) {
         const workingJournal = path.join(sandboxDir, 'account-deletions.jsonl');
         const restoreOptions = {
-          keyFile, outDir: sandboxDir, outDeletionJournalFile: workingJournal,
+          requireCore: true, keyFile, outDir: sandboxDir, outDeletionJournalFile: workingJournal,
           deletionJournalFile: options.deletionJournalFile, expectedDeletionTip: options.expectedDeletionTip,
         };
         restored = backup.restoreBackup(resolvedSource.archivePath, restoreOptions);
