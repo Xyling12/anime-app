@@ -67,14 +67,14 @@ journalctl -u anipulse-build-gc -u takertap-db-backup --since yesterday --no-pag
 Systemd-юнит [`anipulse-gateway.service`](anipulse-gateway.service) + drop-in [`anipulse-gateway.security.conf`](anipulse-gateway.security.conf), пользователь `anipulse`, порт `127.0.0.1:8090`, лимит памяти `MemoryMax=512M`, Node 20+.
 
 В `/opt/anipulse/` работают модули из `server/`:
-`gateway.js`, `account-deletion.js`, `proxy-security.js`, `analytics-store.js`, `playback-telemetry.js`, `anilibria-match.js`, `backup.js`, `bug-report-store.js`, `donate.js`, `donate-funnel.js`, `watch-party.js`, `wave3.js`, `hls-sign.js`, `kodik-check.js`, `kodik-decode.js`, `kodik-dubs.js`, `kodik-redirect.js`, `upstream-throttle.js`, `legal-pages.js`, `moderation-filters.js`, `tv-auth.js`, `upstream-http.js`, `stats-and-ranking.js` и манифест `app-version.json`.
+`gateway.js`, `account-deletion.js`, `proxy-security.js`, `analytics-store.js`, `playback-telemetry.js`, `anilibria-match.js`, `backup.js`, `bug-report-store.js`, `data-retention.js`, `donate.js`, `donate-funnel.js`, `watch-party.js`, `wave3.js`, `hls-sign.js`, `kodik-check.js`, `kodik-decode.js`, `kodik-dubs.js`, `kodik-redirect.js`, `upstream-throttle.js`, `legal-pages.js`, `moderation-filters.js`, `tv-auth.js`, `upstream-http.js`, `stats-and-ranking.js` и манифест `app-version.json`.
 
 Секреты лежат в `/opt/anipulse/` с правами `0600` вне git: `auth-secret`, `kodik-token`, `kodik-proxy`, `oauth.json`, `smtp.json`, `yoomoney-secret`, `edge-proxy-secret`, `tg-bridge-secret`.
 
 ### Выкладка модулей шлюза
 
 ```bash
-MODULES="gateway.js account-deletion.js proxy-security.js analytics-store.js playback-telemetry.js anilibria-match.js backup.js bug-report-store.js donate.js donate-funnel.js watch-party.js wave3.js hls-sign.js kodik-check.js kodik-decode.js kodik-dubs.js kodik-redirect.js upstream-throttle.js legal-pages.js moderation-filters.js tv-auth.js upstream-http.js stats-and-ranking.js"
+MODULES="gateway.js account-deletion.js proxy-security.js analytics-store.js playback-telemetry.js anilibria-match.js backup.js bug-report-store.js data-retention.js donate.js donate-funnel.js watch-party.js wave3.js hls-sign.js kodik-check.js kodik-decode.js kodik-dubs.js kodik-redirect.js upstream-throttle.js legal-pages.js moderation-filters.js tv-auth.js upstream-http.js stats-and-ranking.js"
 
 ssh root@anipulsetv.ru 'install -d -m 0755 /tmp/ap-stage'
 for f in $MODULES; do
@@ -109,6 +109,21 @@ curl -fsS -o /dev/null -w "%{http_code}\n" https://anipulsetv.ru/alapi/app-versi
   [`anipulse-backup.service`](anipulse-backup.service) + [`anipulse-backup.timer`](anipulse-backup.timer) (`03:40 UTC`).
 
 ---
+
+### Включение сроков хранения Q2
+
+1. Установить все 24 модуля и обновить обе конфигурации служб. Оставить `ANIPULSE_RETENTION_MODE=preview` или не задавать переменную. При старте и каждые 24 часа шлюз подсчитывает кандидатов. Действующие ротация по размеру и очистка старых жалоб при загрузке остаются. Новый режим не меняет сроки операций поддержки.
+2. От пользователя службы выполнить `node /opt/anipulse/data-retention.js --preview /opt/anipulse`. Проверить время системы, код выхода, счётчики и отсутствие ошибок за сутки. Числа `removed` в предварительном отчёте означают кандидатов. При ошибке даты, нехватке места или повреждении файла остановить переход. Сверить записи на закрытой копии без вывода строк в журнал. Платёжные счётчики разбираются отдельно.
+3. Подтвердить свежий зашифрованный снимок и журнал, доставку и пробное восстановление. Сверить состав публичных страниц. Редакции Q2 содержат сроки, поэтому до фактического применения и профильной проверки сохранить опубликованные тексты, включая обе страницы шлюза. Для технической выкладки до публикации отдельно подготовить комплект со старой редакцией и зафиксировать ожидаемые различия.
+4. В согласованное окно задать одинаковое локальное дополнение для `anipulse-gateway.service` и `anipulse-backup.service`. Не менять другие параметры служб. Проверить именно значение режима каждой службы без вывода прочих переменных. Ошибка в названии режима прервёт резервирование.
+
+   ```ini
+   [Service]
+   Environment=ANIPULSE_RETENTION_MODE=apply
+   ```
+
+5. Перечитать конфигурацию systemd и перезапустить шлюз, не запуская вторую копию. Сверить итог `[retention]`, повторный просмотр, доступность сайта и шлюза, следующий снимок и таймеры. Если запуск прерван, проверить каждое хранилище отдельно. Файлы заменяются по одному. Ошибка одной замены не откатывает уже завершённые. Для остановки новой очистки вернуть обе службы в `preview`. Не загружать прежний снимок поверх рабочих данных.
+6. Для ботов сначала обновить обработчики публикаций и резервного копирования, затем выполнить [проверку ботов](../../../AnimuPuls_TG/docs/BOT_RECOVERY.md). Управление `--apply-ttl` независимо от шлюза. Сверить отписки, коды и отсутствие повторной публикации. До и после выкладки сравнить файлы и конфигурацию обеих площадок.
 
 ## 3. Caddy на основном VPS (`anipulsetv.ru`)
 

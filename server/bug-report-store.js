@@ -83,31 +83,241 @@ function buildBugReportRecord({ text, contact = '', device = '', osVersion = '',
 }
 
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
+const MAX_ENTRIES = 2000;
+const DAY_MS = 86400_000;
+const REPORT_CATEGORIES = new Set(['user', 'OpenGL', 'Compose', 'Media3', 'SQLite', 'Network', 'unknown']);
 
-function recordBugReport(filePath, entry, { maxEntries = 2000 } = {}) {
+function statsPath(filePath) {
+  return filePath.replace(/\.jsonl$/, '') + '-stats.json';
+}
+
+function requireValid(value) {
+  if (!value) throw new Error('Invalid report retention data');
+}
+
+function readRegular(file) {
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return null;
+  requireValid(stat.isFile() && stat.nlink === 1);
+  return new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(file));
+}
+
+function parseStrict(raw) {
+  // Сообщение JSON.parse может содержать фрагмент обращения.
+  try { return JSON.parse(raw); } catch { throw new Error('Invalid report retention data'); }
+}
+
+function writePrivate(file, content) {
+  const temp = file + '.tmp.' + crypto.randomUUID();
+  const fd = fs.openSync(temp, 'wx', 0o600);
+  try {
+    try {
+      fs.writeFileSync(fd, content);
+      fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
+    fs.renameSync(temp, file);
+  } finally { fs.rmSync(temp, { force: true }); }
+}
+
+function isObject(obj) {
+  return obj !== null && typeof obj === 'object' && !Array.isArray(obj);
+}
+
+function validateStats(raw, today) {
+  if (raw === null) return { days: {}, archived: {} };
+  const data = parseStrict(raw);
+  requireValid(isObject(data) && Object.keys(data).length === 4 &&
+    Number.isSafeInteger(data.scanned) && Number.isSafeInteger(data.kept) &&
+    data.scanned >= data.kept && data.kept >= 0);
+  let live = 0;
+  for (const table of [data.days, data.archived]) {
+    requireValid(isObject(table));
+    for (const [day, counts] of Object.entries(table)) {
+      requireValid(/^\d{4}-\d\d-\d\d$/.test(day) && day <= today &&
+        reportDay(day + 'T00:00:00Z') === day && isObject(counts) && Object.keys(counts).length);
+      for (const [category, count] of Object.entries(counts)) {
+        requireValid(REPORT_CATEGORIES.has(category) && Number.isSafeInteger(count) && count > 0 &&
+          count <= data.days[day]?.[category]);
+        live += table === data.days ? count : -count;
+        requireValid(Number.isSafeInteger(live));
+      }
+    }
+  }
+  // При ротации только по объёму журнал может ещё содержать обращения
+  // за пределами календарного окна. В статистику они не попадают.
+  requireValid(live <= data.kept);
+  return data;
+}
+
+function countReport(table, day, category) {
+  const bin = table[day] ??= {};
+  bin[category] = (bin[category] || 0) + 1;
+  requireValid(Number.isSafeInteger(bin[category]));
+}
+
+function orderedCounts(table) {
+  return Object.fromEntries(Object.keys(table).sort().map(day => [
+    day, Object.fromEntries(Object.keys(table[day]).sort().map(category => [category, table[day][category]])),
+  ]));
+}
+
+function validateClock(nowMs) {
+  requireValid(Number.isSafeInteger(nowMs) && nowMs > 0 && nowMs < 253402300800000);
+}
+
+function parseReportLine(line, nowMs, enforceAge = true) {
+  const entry = parseStrict(line);
+  requireValid(isObject(entry) && typeof entry.ts === 'string' && reportDay(entry.ts) &&
+    typeof entry.text === 'string' && (entry.kind === undefined || ['crash', 'user'].includes(entry.kind)) &&
+    (entry.contact == null || typeof entry.contact === 'string') &&
+    (entry.userId == null || (Number.isSafeInteger(entry.userId) && entry.userId > 0)));
+  const timestamp = Date.parse(entry.ts);
+  requireValid(new Date(timestamp).toISOString() === entry.ts.replace(/(\d\d:\d\d:\d\d)Z$/, '$1.000Z') &&
+    timestamp <= nowMs);
+  const age = nowMs - timestamp;
+  const redact = enforceAge && age >= 30 * DAY_MS && (entry.userId != null || Boolean(entry.contact));
+  if (redact) {
+    entry.userId = null;
+    entry.contact = '';
+  }
+  return { entry, redact, expired: enforceAge && age >= 90 * DAY_MS };
+}
+
+// Снимок не зависит от того, успела ли пройти ежедневная очистка журнала.
+function filteredReportLog(rawString, nowMs = Date.now()) {
+  validateClock(nowMs);
+  requireValid(typeof rawString === 'string');
+  const output = [];
+  for (const line of rawString.replace(/^\uFEFF/, '').split('\n')) {
+    if (!line.trim()) continue;
+    const { entry, expired } = parseReportLine(line, nowMs);
+    if (!expired) output.push(JSON.stringify(entry) + '\n');
+  }
+  return output.join('');
+}
+
+// Единственный писатель — шлюз. При восстановлении он остановлен.
+// В archived учтены только уже выбывшие строки. Остальную часть days
+// пересчитываем из журнала, поэтому повторная проверка не увеличивает итог.
+function planReports(filePath, raw, nowMs, maxEntries, maxBytes, apply, enforceAge = true) {
+  validateClock(nowMs);
+  const now = new Date(nowMs);
+  const today = now.toISOString().slice(0, 10);
+  const oldest = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 11, 1)).toISOString().slice(0, 10);
+  const target = statsPath(filePath);
+  const stage = target + '.next';
+  const current = readRegular(target);
+  const next = readRegular(stage);
+  const lines = (raw || '').split('\n').filter(line => line.trim());
+  const scanned = lines.length;
+  let previous = validateStats(current, today);
+  // После прерывания между двумя rename длина журнала однозначно различает
+  // состояния. Стадия появляется только при строгом уменьшении числа строк.
+  let commitStage = false;
+  if (next !== null) {
+    const staged = validateStats(next, today);
+    requireValid(raw !== null && staged.scanned > staged.kept &&
+      (scanned === staged.scanned || scanned === staged.kept));
+    commitStage = scanned === staged.kept;
+    if (commitStage) previous = staged;
+  }
+  const archived = previous.archived;
+  let statsPurgedDays = 0;
+  for (const day of Object.keys(previous.days)) {
+    if (day < oldest) {
+      delete archived[day];
+      statsPurgedDays++;
+    }
+  }
+  const days = structuredClone(archived);
+  let removed = 0, rotated = 0, anonymized = 0, size = 0;
+  const kept = [];
+  // Отбираем последние принятые обращения в пределах обоих лимитов.
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const { entry, redact, expired } = parseReportLine(lines[i], nowMs, enforceAge);
+    const day = entry.ts.slice(0, 10);
+    if (day < oldest && expired) { removed++; continue; }
+    const category = (entry.kind || detectKind(entry.text)) === 'crash' ? crashCategory(entry.text).area : 'user';
+    if (day >= oldest) countReport(days, day, category);
+    if (expired) {
+      countReport(archived, day, category);
+      removed++;
+      continue;
+    }
+    const line = JSON.stringify(entry) + '\n';
+    size += Buffer.byteLength(line);
+    if (size > maxBytes || kept.length >= maxEntries) {
+      if (day >= oldest) countReport(archived, day, category);
+      rotated++;
+      continue;
+    }
+    kept.push(line);
+    if (redact) anonymized++;
+  }
+  const statsReports = Object.values(days).reduce((sum, bin) =>
+    sum + Object.values(bin).reduce((subtotal, n) => subtotal + n, 0), 0);
+  requireValid(Number.isSafeInteger(statsReports));
+  const statsDays = Object.keys(days).length;
+  if (apply) {
+    if (commitStage) fs.renameSync(stage, target);
+    else if (next !== null) fs.unlinkSync(stage);
+    const dropped = removed + rotated;
+    const inputCount = dropped || statsPurgedDays ? scanned : Math.max(scanned, previous.scanned || 0);
+    const output = JSON.stringify({
+      days: orderedCounts(days), archived: orderedCounts(archived), scanned: inputCount, kept: kept.length,
+    }) + '\n';
+    if (dropped) writePrivate(stage, output);
+    if (dropped || anonymized || (raw && Buffer.byteLength(raw) > maxBytes)) writePrivate(filePath, kept.reverse().join(''));
+    if (dropped) fs.renameSync(stage, target);
+    else if ((statsDays || current !== null || commitStage) && output !== (commitStage ? next : current)) writePrivate(target, output);
+  }
+  return { scanned, removed, anonymized, rotated, statsDays, statsPurgedDays, statsReports };
+}
+
+function maintainReports(filePath, { nowMs = Date.now(), apply = false } = {}) {
+  requireValid(typeof apply === 'boolean');
+  return planReports(filePath, readRegular(filePath), nowMs, MAX_ENTRIES, MAX_FILE_BYTES, apply);
+}
+
+// Метаданные одного рабочего журнала без текстов и контактов. После замены
+// файла очисткой или отзывом аккаунта проверяем число строк заново.
+let appendIndex;
+
+function reportFileStat(filePath) {
+  const stat = fs.lstatSync(filePath, { throwIfNoEntry: false });
+  if (!stat) return null;
+  requireValid(stat.isFile() && stat.nlink === 1);
+  return stat;
+}
+
+function recordBugReport(filePath, entry, { maxEntries = MAX_ENTRIES } = {}) {
   const dir = path.dirname(filePath);
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const line = JSON.stringify(entry) + '\n';
-  fs.appendFileSync(filePath, line, { encoding: 'utf8', mode: 0o600 });
-
-  // Периодическая авторотация и жёсткий лимит размера файла (4 МБ)
-  try {
-    const stat = fs.statSync(filePath);
-    if (stat.size > MAX_FILE_BYTES || stat.size > maxEntries * 1024) {
-      const lines = fs.readFileSync(filePath, 'utf8').split('\n').filter(Boolean);
-      if (stat.size > MAX_FILE_BYTES || lines.length > maxEntries + 200) {
-        const keptLines = lines.slice(-maxEntries);
-        let kept = keptLines.join('\n') + (keptLines.length ? '\n' : '');
-        while (Buffer.byteLength(kept, 'utf8') > MAX_FILE_BYTES && keptLines.length > 1) {
-          keptLines.shift();
-          kept = keptLines.join('\n') + '\n';
-        }
-        const tmp = filePath + '.tmp.' + process.pid;
-        fs.writeFileSync(tmp, kept, { encoding: 'utf8', mode: 0o600 });
-        fs.renameSync(tmp, filePath);
-      }
-    }
-  } catch (_) {}
+  const bytes = Buffer.byteLength(line);
+  requireValid(Number.isSafeInteger(maxEntries) && maxEntries > 0 && bytes <= MAX_FILE_BYTES);
+  const stat = reportFileStat(filePath);
+  const pending = fs.lstatSync(statsPath(filePath) + '.next', { throwIfNoEntry: false });
+  let count = 0, separator = '', raw;
+  if (stat && appendIndex?.filePath === filePath && stat.ino === appendIndex.stat.ino &&
+      stat.size === appendIndex.stat.size && stat.mtimeMs === appendIndex.stat.mtimeMs) {
+    count = appendIndex.count;
+  } else if (stat) {
+    raw = readRegular(filePath);
+    count = raw.split('\n').filter(Boolean).length;
+    if (raw && !raw.endsWith('\n')) separator = '\n';
+  }
+  // Как раньше, для штатного лимита оставляем запас между ротациями.
+  const threshold = maxEntries === MAX_ENTRIES ? MAX_ENTRIES + 200 : maxEntries;
+  if (pending || count >= threshold || (stat?.size || 0) + bytes + separator.length > MAX_FILE_BYTES) {
+    const payload = raw ?? readRegular(filePath);
+    const contentLimit = MAX_FILE_BYTES - bytes - separator.length;
+    const result = planReports(filePath, payload, Date.now(), maxEntries - 1, contentLimit, true, false);
+    count = result.scanned - result.rotated;
+    if (result.rotated || (payload && Buffer.byteLength(payload) > contentLimit)) separator = '';
+  }
+  fs.appendFileSync(filePath, separator + line, { encoding: 'utf8', mode: 0o600 });
+  appendIndex = { filePath, stat: reportFileStat(filePath), count: count + 1 };
   return entry;
 }
 
@@ -135,9 +345,7 @@ function anonymizeUser(filePath, userId) {
     }
   }
   if (changed > 0) {
-    const tmp = filePath + '.tmp.' + process.pid;
-    fs.writeFileSync(tmp, outLines.join('\n') + '\n', { encoding: 'utf8', mode: 0o600 });
-    fs.renameSync(tmp, filePath);
+    writePrivate(filePath, outLines.join('\n') + '\n');
   }
   return changed;
 }
@@ -295,6 +503,8 @@ module.exports = {
   normalizeReportText,
   computeFingerprint,
   buildBugReportRecord,
+  filteredReportLog,
+  maintainReports,
   recordBugReport,
   anonymizeUser,
   loadBugReports,

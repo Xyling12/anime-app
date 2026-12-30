@@ -1333,17 +1333,19 @@ if (isMain) {
     const opts = parseCliArgs(process.argv.slice(2));
     if (opts.help) {
       console.log(USAGE);
-      process.exit(0);
+      return;
     }
     if (!opts.source) {
       console.error(`Ошибка: требуется --source.\n${USAGE}`);
-      process.exit(1);
+      process.exitCode = 1;
+      return;
     }
     const result = await runBackupRestoreDrill(opts);
     console.log(opts.json ? JSON.stringify(result, null, 2) : formatDrillReportText(result));
-    process.exit(result.ok ? 0 : 1);
+    // Дождаться полной записи JSON в канал даже при медленном чтении отчёта.
+    process.exitCode = result.ok ? 0 : 1;
   })().catch((err) => {
     console.error(`[ops-backup-drill] Ошибка: ${err && err.message ? err.message : err}`);
-    process.exit(1);
+    process.exitCode = 1;
   });
 }

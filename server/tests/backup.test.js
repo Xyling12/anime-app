@@ -62,9 +62,11 @@ test('createBackup uses strict INCLUDED_DATA_FILES allowlist (includes jsonl, ex
   try {
     fs.writeFileSync(path.join(dataDir, 'users.json'), JSON.stringify({ seq: 1, users: [{ id: 1, nick: 'Alice' }] }));
     fs.writeFileSync(path.join(dataDir, 'announcements.json'), JSON.stringify({ active: null, history: [] }));
-    fs.writeFileSync(path.join(dataDir, 'bug-reports.jsonl'), '{"id":"b1","text":"crash"}\n');
-    fs.writeFileSync(path.join(dataDir, 'admin-audit.jsonl'), '{"ts":1,"action":"ban"}\n');
-    fs.writeFileSync(path.join(dataDir, 'admin-audit.jsonl.1'), '{"ts":0,"action":"old_ban"}\n');
+    const currentBug = JSON.stringify({ id: 'b1', text: 'crash', ts: new Date().toISOString() });
+    fs.writeFileSync(path.join(dataDir, 'bug-reports.jsonl'), currentBug + '\n');
+    fs.writeFileSync(path.join(dataDir, 'admin-audit.jsonl'), JSON.stringify({ ts: Date.now(), action: 'ban' }) + '\n');
+    const previousAudit = JSON.stringify({ ts: Date.now() - 86400000, action: 'old_ban' });
+    fs.writeFileSync(path.join(dataDir, 'admin-audit.jsonl.1'), previousAudit + '\n');
     // Файлы, которых НЕ должно быть в бэкапе
     fs.writeFileSync(path.join(dataDir, 'package.json'), '{"name":"server"}');
     fs.writeFileSync(path.join(dataDir, 'app-version.json'), '{"versionCode":41}');
@@ -116,11 +118,11 @@ test('createBackup uses strict INCLUDED_DATA_FILES allowlist (includes jsonl, ex
     );
     assert.equal(
       fs.readFileSync(path.join(restoreDir, 'bug-reports.jsonl'), 'utf8').trim(),
-      '{"id":"b1","text":"crash"}',
+      currentBug,
     );
     assert.equal(
       fs.readFileSync(path.join(restoreDir, 'admin-audit.jsonl.1'), 'utf8').trim(),
-      '{"ts":0,"action":"old_ban"}',
+      previousAudit,
     );
     assert.equal(fs.existsSync(path.join(restoreDir, 'package.json')), false);
   } finally {
@@ -185,7 +187,7 @@ test('verifyBackup and restoreBackup safely skip legacy metadata files while sti
 
     const legacyBundle = {
       'users.json': JSON.stringify({ seq: 1, users: [{ id: 1, nick: 'LegacyUser' }] }),
-      'bug-reports.jsonl': '{"id":"b1","text":"old"}\n',
+      'bug-reports.jsonl': JSON.stringify({ id: 'b1', text: 'old', ts: new Date().toISOString() }) + '\n',
       'package.json': '{"name":"anipulse-server"}',
       'package-lock.json': '{"lockfileVersion":3}',
       'app-version.json': '{"versionCode":40}',
@@ -204,7 +206,7 @@ test('verifyBackup and restoreBackup safely skip legacy metadata files while sti
     assert.deepEqual(restored.restoredFiles.slice().sort(), ['bug-reports.jsonl', 'users.json']);
     assert.deepEqual(restored.skipped.slice().sort(), [...LEGACY_SKIPPABLE_FILES].sort());
     assert.equal(JSON.parse(fs.readFileSync(path.join(outDir, 'users.json'), 'utf8')).users[0].nick, 'LegacyUser');
-    assert.equal(fs.readFileSync(path.join(outDir, 'bug-reports.jsonl'), 'utf8').trim(), '{"id":"b1","text":"old"}');
+    assert.equal(fs.readFileSync(path.join(outDir, 'bug-reports.jsonl'), 'utf8').trim(), legacyBundle['bug-reports.jsonl'].trim());
     for (const skippedName of LEGACY_SKIPPABLE_FILES) {
       assert.equal(fs.existsSync(path.join(outDir, skippedName)), false, `${skippedName} must not be restored`);
     }

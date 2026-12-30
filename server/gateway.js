@@ -2390,22 +2390,30 @@ function saveJson(f, obj) {
   fs.renameSync(f + '.tmp', f);
   _roJsonCache.delete(f);
 }
-const REPORT_RETENTION_MS = 3 * 365 * 24 * 60 * 60 * 1000;
+const retention = require('./data-retention');
 function loadReports() {
-  const all = loadJson(REPORTS_FILE, { seq: 0, items: [] });
-  const cutoff = Date.now() - REPORT_RETENTION_MS;
-  const retained = (all.items || []).filter(report => !Number(report.createdAt) || Number(report.createdAt) >= cutoff);
-  if (retained.length !== (all.items || []).length) {
-    all.items = retained;
+  const all = retention.readComplaints(DATA_DIR);
+  const { kept, counts } = retention.retainedComplaints(all.items, Date.now());
+  if (counts.removed && !counts.undated) {
+    all.items = kept;
     saveJson(REPORTS_FILE, all);
   }
   return all;
 }
 if (require.main === module) {
-  try { loadReports(); } catch (e) { console.error('report retention cleanup failed:', e.message); }
-  setInterval(() => {
-    try { loadReports(); } catch (e) { console.error('report retention cleanup failed:', e.message); }
-  }, 24 * 60 * 60 * 1000).unref();
+  function dailyRetention() {
+    // Здесь нет параллельного писателя. Сохраняем прежний цикл очистки жалоб
+    // и независимо от него проверяем операторские журналы и диагностику.
+    const mode = process.env.ANIPULSE_RETENTION_MODE || 'preview';
+    const result = retention.runDaily(DATA_DIR, mode);
+    if (result?.mode === 'apply') {
+      _roJsonCache.delete(REPORTS_FILE);
+    } else if (result?.mode === 'preview' && !result.undated) {
+      try { loadReports(); } catch { console.error('[retention] Проверка жалоб не завершена'); }
+    }
+  }
+  dailyRetention();
+  setInterval(dailyRetention, 24 * 60 * 60 * 1000).unref();
 }
 function authUser(req) {
   const { token } = extractAuthToken(req);
@@ -3951,8 +3959,8 @@ async function handleAdmin(req, res) {
     const decisionName = String((b && b.action) || '');
     const decision = decisions[decisionName];
     if (!decision) return jsonRes(res, 400, { error: 'Неизвестное решение по жалобе' });
-    const all = loadReports();
-    const report = all.items.find(x => x.id === Number(b && b.id));
+    let all = loadReports();
+    let report = all.items.find(x => x.id === Number(b && b.id));
     if (!report) return jsonRes(res, 404, { error: 'Жалоба не найдена' });
     if (report.status !== 'open') {
       if (report.action?.name === decisionName && report.action?.state === 'done') {
@@ -3998,6 +4006,9 @@ async function handleAdmin(req, res) {
     }
     if (decision.remove) removed = await removeReportedContent(report);
 
+    all = loadReports();
+    report = retention.pendingComplaint(all, report);
+    if (!report) return jsonRes(res, 409, { error: 'Жалоба изменилась. Обновите список' });
     report.status = decision.status;
     report.resolvedAt = Date.now();
     report.resolvedBy = user.nick;

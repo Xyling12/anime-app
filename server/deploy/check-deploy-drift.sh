@@ -155,6 +155,7 @@ compare_host "$HOST" /opt/anipulse/playback-telemetry.js server/playback-telemet
 compare_host "$HOST" /opt/anipulse/anilibria-match.js   server/anilibria-match.js                         "Индекс AniLiberty 1080p (anilibria-match.js)"
 compare_host "$HOST" /opt/anipulse/backup.js            server/backup.js                                  "Резервное копирование (backup.js)"
 compare_host "$HOST" /opt/anipulse/bug-report-store.js  server/bug-report-store.js                        "Хранилище баг-репортов (bug-report-store.js)"
+compare_host "$HOST" /opt/anipulse/data-retention.js    server/data-retention.js                          "Сроки хранения (data-retention.js)"
 compare_host "$HOST" /opt/anipulse/donate.js            server/donate.js                                  "Контур меценатов ЮMoney (donate.js)"
 compare_host "$HOST" /opt/anipulse/donate-funnel.js     server/donate-funnel.js                           "Воронка поддержки (donate-funnel.js)"
 compare_host "$HOST" /opt/anipulse/watch-party.js       server/watch-party.js                             "Комнаты «Смотреть вместе» (watch-party.js)"

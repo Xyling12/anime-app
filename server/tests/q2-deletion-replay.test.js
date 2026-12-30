@@ -815,9 +815,9 @@ test('Q2-B3 live race: delete-account under SYNC_FLUSH_DELAY_MS=60000 with paral
 // =============================================================================
 // КП-5 ч.1 (Q2-B6): Отдельный поток аватаров с replay удалений,
 // сохранение старых чатов (410 API, условная запись при existsSync),
-// admin-audit.jsonl.1 без TTL автоочистки
+// Журналы администратора при восстановлении ограничены 30 сутками.
 // =============================================================================
-test('КП-5 ч.1 (Q2-B6): avatars stream respects deletion journal replay, chats stay preserved without creating empty files, and admin-audit.jsonl(.1) keeps old entries without TTL', async () => {
+test('КП-5 ч.1 (Q2-B6): avatars stream respects deletion journal replay, chats stay preserved and old admin audit entries expire', async () => {
   const root = mkTmp('anipulse-kp5-');
   const liveDir = path.join(root, 'live');
   const backupDir = path.join(root, 'backups');
@@ -929,9 +929,9 @@ test('КП-5 ч.1 (Q2-B6): avatars stream respects deletion journal replay, chat
   assert.equal(fs.readFileSync(path.join(restoreDir, 'avatars', '2.img'), 'utf8'), 'beta-avatar-bin');
   assert.equal(fs.readFileSync(path.join(restoreDir, 'avatars', 'banner_2.img'), 'utf8'), 'beta-banner-bin');
 
-  // 4. Старые записи admin-audit.jsonl и admin-audit.jsonl.1 сохранены целиком (без TTL!)
-  assert.match(fs.readFileSync(path.join(restoreDir, 'admin-audit.jsonl'), 'utf8'), /old_current/);
-  assert.match(fs.readFileSync(path.join(restoreDir, 'admin-audit.jsonl.1'), 'utf8'), /old_rotated/);
+  // 4. Старые данные не возвращаются ни из текущего файла, ни из предыдущей части.
+  assert.equal(fs.readFileSync(path.join(restoreDir, 'admin-audit.jsonl'), 'utf8'), '');
+  assert.equal(fs.readFileSync(path.join(restoreDir, 'admin-audit.jsonl.1'), 'utf8'), '');
 
   // 5. Старые чаты сохранены в восстановленном каталоге, а API отдаёт 410
   assert.equal(fs.existsSync(path.join(restoreDir, 'chat.json')), true);

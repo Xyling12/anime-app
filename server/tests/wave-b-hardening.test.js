@@ -451,7 +451,13 @@ test('WB-7 & WB-8: legal pages & Yandex TV docs reflect v1.2.7 + 152-FZ disclosu
     assert.match(privDoc, /localStorage/);
     assert.match(privDoc, /Хранители AniPulse/);
     assert.match(privDoc, /username и настройки уведомлений \(фильтр озвучки\)/);
-    assert.match(privDoc, /ротация при превышении 2 000 записей или 4 МБ/);
+    assert.match(privDoc, /Отчёты об ошибках храним до 90 дней с момента получения/);
+    assert.match(privDoc, /Через 30 дней удаляем контакт для ответа и связь отчёта с аккаунтом/);
+    assert.match(privDoc, /Журнал действий администраторов храним до 30 дней с момента события/);
+    assert.match(privDoc, /Жалобы храним до 1 095 дней с момента создания жалобы/);
+    assert.match(privDoc, /Сводную статистику обращений без идентификаторов храним не более 12 месяцев/);
+    assert.match(privDoc, /Служебную историю ботов храним до 90 дней.*новых анонсах.*до 180 дней/);
+    assert.doesNotMatch(privDoc, /ротация при превышении 2 000 записей|3 лет после (?:удаления|разрыва) связи/);
   }
 
   const sandboxSrc = fs.readFileSync(path.join(root, 'scripts', 'qa-sandbox-gateway.mjs'), 'utf8');

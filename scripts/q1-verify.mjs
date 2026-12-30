@@ -110,6 +110,12 @@ export function buildQ1Plan(opts = {}) {
       cmd: [process.execPath, '--test', 'server/tests/q2-deletion-replay.test.js',
         'server/tests/backup-integrity.test.js', 'server/tests/q2-recovery-delivery.test.js'],
     },
+    {
+      name: 'q2-retention-and-notices',
+      cwd: appRoot,
+      cmd: [process.execPath, '--test', 'scripts/q2-legal.test.mjs',
+        'server/tests/q2-data-retention.test.js', 'server/tests/q2-report-retention.test.js'],
+    },
     ...(opts.includeServerAll
       ? [
           {

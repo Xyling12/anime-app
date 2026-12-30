@@ -110,12 +110,12 @@ before(async () => {
     seq: 2,
     items: [
       {
-        id: 1, reporterId: 1, reporterNick: 'Alice', type: 'chat', targetId: '2',
+        id: 1, createdAt: Date.now(), reporterId: 1, reporterNick: 'Alice', type: 'chat', targetId: '2',
         targetUserId: 2, targetNick: 'Bob', snapshot: { id: 2, userId: 2, nick: 'Bob', text: 'evidence' },
         status: 'open',
       },
       {
-        id: 2, reporterId: 2, reporterNick: 'Bob', type: 'profile', targetId: 'Alice',
+        id: 2, createdAt: Date.now(), reporterId: 2, reporterNick: 'Bob', type: 'profile', targetId: 'Alice',
         targetUserId: 1, targetNick: 'Alice',
         snapshot: { userId: 1, nick: 'Alice', from: 'Alice', to: 'Bob', text: 'retained moderation evidence' },
         resolvedBy: 'Alice', status: 'resolved',

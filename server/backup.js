@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
+const { archiveContent } = require("./data-retention");
 const zlib = require("node:zlib");
 
 const {
@@ -233,7 +234,7 @@ function readBackupBundle(backupFile, { keyFile } = {}) {
   } else {
     compressed = raw;
   }
-  const jsonStr = zlib.gunzipSync(compressed).toString("utf8");
+  const jsonStr = new TextDecoder("utf-8", { fatal: true }).decode(zlib.gunzipSync(compressed));
   const bundle = JSON.parse(jsonStr);
   if (!bundle || typeof bundle !== "object" || Array.isArray(bundle)) {
     throw new Error("Backup bundle must be a JSON object");
@@ -317,6 +318,8 @@ function verifyBackup(backupFile, options = {}) {
         if (trimmed) JSON.parse(trimmed);
       }
     }
+    // Снимок с непроверяемой датой нельзя признать пригодным для восстановления.
+    archiveContent(name, content, Date.now());
     files.push(name);
   }
   validateUsers(bundle["users.json"]);
@@ -495,6 +498,12 @@ function restoreBackup(backupFile, options = {}) {
   // 1. Валидируем ВЕСЬ архив в памяти ДО записи первого файла на диск.
   const { bundle, encrypted } = readBackupBundle(backupFile, options);
   const { entriesToRestore, skipped } = validateAndCollectBundleEntries(bundle, resolvedOut, "restore");
+  // Осмотр остаётся точной копией. При восстановлении не возвращаем данные
+  // с истёкшим сроком даже из снимков до введения ограничений.
+  const restoredAt = Date.now();
+  for (const entry of entriesToRestore) {
+    entry[1] = archiveContent(entry[0], entry[1], restoredAt);
+  }
 
   // 2. Fail-closed STOP-gate по журналу удалений ДО создания outDir.
   const { journal, target } = verifiedRestoreJournal(resolvedOut, options, "DR");
@@ -821,8 +830,9 @@ function collectSnapshot(dataDir, journalOptions) {
       const fullPath = path.join(dataDir, file);
       const stat = fs.lstatSync(fullPath, { throwIfNoEntry: false });
       if (!stat) continue;
-      if (!stat.isFile()) throw new Error("Expected regular data file: " + file);
-      bundle[file] = fs.readFileSync(fullPath, "utf8");
+      if (!stat.isFile() || stat.nlink !== 1) throw new Error("Expected regular data file: " + file);
+      const raw = new TextDecoder("utf-8", { fatal: true }).decode(fs.readFileSync(fullPath));
+      bundle[file] = journalOptions.applyRetention ? archiveContent(file, raw, Date.now()) : raw;
     }
     const journalSnapshot = prepareDeletionJournal(journalOptions);
     const after = readSnapshotRevision(dataDir);
@@ -840,6 +850,8 @@ async function createBackup(options = {}) {
   const keyFile = options.keyFile !== undefined ? options.keyFile : process.env.ANIPULSE_BACKUP_KEY_FILE;
   const allowUnencrypted = Boolean(options.allowUnencrypted);
 
+  const retentionMode = options.retentionMode ?? process.env.ANIPULSE_RETENTION_MODE ?? "preview";
+  if (!["preview", "apply"].includes(retentionMode)) throw new Error("invalid_retention_mode");
   const useEncryption = Boolean(keyFile);
   if (!useEncryption && !allowUnencrypted) {
     throw new Error("ANIPULSE_BACKUP_KEY_FILE is required (pass allowUnencrypted or --allow-unencrypted to create plaintext backup)");
@@ -861,6 +873,7 @@ async function createBackup(options = {}) {
   console.log(`[Backup] Starting backup from ${dataDir} to ${backupFile}...`);
 
   const { bundle, journalSnapshot } = collectSnapshot(dataDir, {
+    applyRetention: retentionMode === "apply",
     dataDir, backupDir, deletionJournalFile: options.deletionJournalFile, key, useEncryption, timestamp,
   });
 
