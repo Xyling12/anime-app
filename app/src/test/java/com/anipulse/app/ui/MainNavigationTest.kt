@@ -1,10 +1,24 @@
 package com.anipulse.app.ui
 
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MainNavigationTest {
+    @Test
+    fun temporaryStorageTakesPriorityOverExpiredSessionOnRootTabsOnly() {
+        for (route in listOf("home", "catalog", "schedule", "library", "profile")) {
+            assertEquals(RootNotice.TEMPORARY, rootNotice(route, temporary = true, sessionExpired = true))
+            assertEquals(RootNotice.TEMPORARY, rootNotice(route, temporary = true, sessionExpired = false))
+            assertEquals(RootNotice.EXPIRED, rootNotice(route, temporary = false, sessionExpired = true))
+            assertEquals(RootNotice.NONE, rootNotice(route, temporary = false, sessionExpired = false))
+        }
+        for (route in listOf("player", "title/{animeId}", null)) {
+            assertEquals(RootNotice.NONE, rootNotice(route, temporary = true, sessionExpired = true))
+        }
+    }
+
     @Test
     fun mainNavigationStaysVisibleOnAllScreensExceptPlayer() {
         val visibleRoutes = listOf(

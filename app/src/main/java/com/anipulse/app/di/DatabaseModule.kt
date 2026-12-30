@@ -92,13 +92,28 @@ object DatabaseModule {
         @ApplicationContext context: Context,
         settings: com.anipulse.app.data.SettingsStore,
     ): AppDatabase {
-        val passphrase = settings.databasePassphrase
-        return AppDatabase.build(
-            context = context,
-            passphrase = passphrase,
-            migrations = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5),
-            pendingRekeyFromPassphrase = settings.consumePendingRekeyPassphrase(),
-        )
+        val passphrase = settings.keyForDatabase(context)
+        if (passphrase != null) {
+            val database = try {
+                val previous = settings.pendingRekey()
+                val opened = AppDatabase.build(
+                    context = context,
+                    passphrase = passphrase,
+                    migrations = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5),
+                    pendingRekeyFromPassphrase = previous,
+                )
+                if (previous != null) runCatching { settings.finishRekey() }
+                opened
+            } catch (_: Exception) {
+                null
+            } catch (_: LinkageError) {
+                // На устройстве не удалось загрузить SQLCipher. Файлы оставляем до нового запуска.
+                null
+            }
+            if (database != null) return database
+        }
+        settings.useTemporaryStorage()
+        return AppDatabase.temporary(context)
     }
 
     @Provides

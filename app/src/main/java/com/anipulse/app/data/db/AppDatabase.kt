@@ -5,7 +5,7 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
-import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 const val DATABASE_NAME = "anipulse.db"
 
@@ -39,15 +39,33 @@ abstract class AppDatabase : RoomDatabase() {
             passphrase: String,
             migrations: Array<Migration>,
             pendingRekeyFromPassphrase: String? = null,
+            databaseName: String = DATABASE_NAME,
         ): AppDatabase {
             System.loadLibrary("sqlcipher")
-            DatabaseMigration.rekeyIfNeeded(context, DATABASE_NAME, pendingRekeyFromPassphrase, passphrase)
-            DatabaseMigration.migratePlaintextIfNeeded(context, DATABASE_NAME, passphrase)
-            return Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, DATABASE_NAME)
-                .openHelperFactory(SupportOpenHelperFactory(passphrase.toByteArray(Charsets.UTF_8)))
+            DatabaseMigration.rekeyIfNeeded(context, databaseName, pendingRekeyFromPassphrase, passphrase)
+            DatabaseMigration.migratePlaintextIfNeeded(context, databaseName, passphrase)
+            val db = Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, databaseName)
+                .openHelperFactory(DatabaseMigration.safeOpenHelperFactory(passphrase))
                 .addMigrations(*migrations)
                 .build()
+            // build() только создаёт объект. До снятия метки переноса проверяем SQLCipher и схему Room.
+            try {
+                db.openHelper.writableDatabase
+                return db
+            } catch (failure: Exception) {
+                runCatching { db.close() }
+                throw failure
+            }
         }
+
+        internal fun temporary(context: Context): AppDatabase =
+            Room.inMemoryDatabaseBuilder(context.applicationContext, AppDatabase::class.java)
+                .addCallback(object : Callback() {
+                    override fun onOpen(db: SupportSQLiteDatabase) {
+                        db.execSQL("PRAGMA temp_store=MEMORY")
+                    }
+                })
+                .build()
 
         /**
          * Для компонентов без внедрения зависимостей (BroadcastReceiver виджета).

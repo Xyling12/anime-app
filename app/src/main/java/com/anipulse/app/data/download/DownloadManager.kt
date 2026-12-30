@@ -11,6 +11,8 @@ import androidx.work.WorkManager
 import androidx.work.WorkQuery
 import androidx.work.await
 import androidx.work.workDataOf
+import com.anipulse.app.data.StorageHealth
+import com.anipulse.app.data.db.AppDatabase
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -83,6 +85,8 @@ class DownloadManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val client: OkHttpClient,
     private val settings: com.anipulse.app.data.SettingsStore,
+    // Singleton Hilt открывает настройки и базу до чтения индекса, в том числе при холодном старте воркера.
+    @Suppress("UNUSED_PARAMETER") database: AppDatabase,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -108,18 +112,23 @@ class DownloadManager @Inject constructor(
         .dns(publicOnlyDns)
         .build()
 
-    private val prefs = context.getSharedPreferences("anipulse_downloads", Context.MODE_PRIVATE)
+    private val prefs by lazy { context.getSharedPreferences("anipulse_downloads", Context.MODE_PRIVATE) }
     private val _events = MutableSharedFlow<DownloadEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<DownloadEvent> = _events.asSharedFlow()
 
-    private val _downloadedList = MutableStateFlow<List<DownloadedItem>>(loadFromPrefs())
+    private val _downloadedList = MutableStateFlow<List<DownloadedItem>>(
+        if (StorageHealth.temporary.value) emptyList() else loadFromPrefs(),
+    )
     val downloadedList: StateFlow<List<DownloadedItem>> = _downloadedList.asStateFlow()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val workManager by lazy { WorkManager.getInstance(context) }
 
     /** Серии в очереди и в работе. null — скачивание ещё не началось. */
-    val activeDownloads by lazy {
+    val activeDownloads: StateFlow<Map<Pair<Long, Int>, Int?>> by lazy {
+        if (StorageHealth.temporary.value) {
+            return@lazy MutableStateFlow<Map<Pair<Long, Int>, Int?>>(emptyMap()).asStateFlow()
+        }
         val query = WorkQuery.fromStates(listOf(WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING, WorkInfo.State.BLOCKED))
         workManager.getWorkInfosFlow(query).map { jobs ->
             buildMap {
@@ -140,7 +149,7 @@ class DownloadManager @Inject constructor(
     private val concurrencySemaphore = Semaphore(MAX_CONCURRENT_DOWNLOADS)
 
     init {
-        scope.launch { pruneBroken() }
+        if (!StorageHealth.temporary.value) scope.launch { pruneBroken() }
     }
 
     private fun loadFromPrefs(): List<DownloadedItem> {
@@ -163,6 +172,7 @@ class DownloadManager @Inject constructor(
     fun isDownloaded(animeId: Long, episode: Int): Boolean = getLocalFile(animeId, episode) != null
 
     fun getLocalFile(animeId: Long, episode: Int): File? {
+        if (StorageHealth.temporary.value) return null
         val item = _downloadedList.value.find { it.animeId == animeId && it.episode == episode } ?: return null
         val rootCanonical = runCatching { downloadsDir.canonicalPath }.getOrNull() ?: return null
         val file = runCatching { File(downloadsDir, item.fileName).canonicalFile }.getOrNull() ?: return null
@@ -181,6 +191,7 @@ class DownloadManager @Inject constructor(
     }
 
     private fun pruneBroken() = synchronized(listLock) {
+        if (StorageHealth.temporary.value) return@synchronized
         val current = loadFromPrefs()
         val valid = current.filter { isPlayable(File(downloadsDir, it.fileName)) }
         if (valid.size != current.size) {
@@ -208,6 +219,10 @@ class DownloadManager @Inject constructor(
         targetQuality: Int = 0,
         preferFullHd: Boolean = false,
     ) {
+        if (StorageHealth.temporary.value) {
+            reportError(animeId, episode, "Во временном режиме загрузки приостановлены")
+            return
+        }
         if (streamUrl.isNotBlank()) {
             try {
                 HlsPlaylist.requireHttpsUrl(streamUrl)
@@ -262,11 +277,13 @@ class DownloadManager @Inject constructor(
 
     /** Отменить активную или поставленную в очередь загрузку серии. */
     fun cancelDownload(animeId: Long, episode: Int) {
+        if (StorageHealth.temporary.value) return
         runCatching { workManager.cancelUniqueWork(workName(animeId, episode)) }
     }
 
     /** Отменить все активные и запланированные фоновые загрузки (например, при выходе из аккаунта). */
     fun cancelAllActiveDownloads() {
+        if (StorageHealth.temporary.value) return
         runCatching { workManager.cancelAllWorkByTag(EpisodeDownloadWorker.TAG_DOWNLOAD_ALL) }
         val activeKeys = activeDownloads.value.keys.toSet()
         activeKeys.forEach { (animeId, episode) -> cancelDownload(animeId, episode) }
@@ -283,6 +300,7 @@ class DownloadManager @Inject constructor(
         resolveStreamUrl: (suspend (forceRefresh: Boolean) -> String?)? = null,
         onProgressPercent: suspend (Int) -> Unit,
     ): Boolean {
+        if (StorageHealth.temporary.value) return false
         val key = animeId to episode
         inProgress.add(key)
         return try {
@@ -706,6 +724,7 @@ class DownloadManager @Inject constructor(
     }
 
     fun deleteDownload(animeId: Long, episode: Int) {
+        if (StorageHealth.temporary.value) return
         cancelDownload(animeId, episode)
         synchronized(listLock) {
             val current = loadFromPrefs()
@@ -717,7 +736,7 @@ class DownloadManager @Inject constructor(
 
     /** Массовое удаление выбранных загрузок за одну запись метаданных. */
     fun deleteDownloads(keys: Set<Pair<Long, Int>>): Int {
-        if (keys.isEmpty()) return 0
+        if (StorageHealth.temporary.value || keys.isEmpty()) return 0
         keys.forEach { (animeId, episode) -> cancelDownload(animeId, episode) }
         return synchronized(listLock) {
             val current = loadFromPrefs()
@@ -730,6 +749,7 @@ class DownloadManager @Inject constructor(
 
     /** Полная очистка офлайн-хранилища. */
     fun deleteAllDownloads(): Int {
+        if (StorageHealth.temporary.value) return 0
         cancelAllActiveDownloads()
         val currentKeys = _downloadedList.value.map { it.animeId to it.episode }.toSet()
         currentKeys.forEach { (animeId, episode) -> cancelDownload(animeId, episode) }

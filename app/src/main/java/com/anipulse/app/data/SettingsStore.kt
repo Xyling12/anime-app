@@ -3,10 +3,11 @@ package com.anipulse.app.data
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
-import android.util.Log
+import android.util.Base64
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
-import com.anipulse.app.BuildConfig
+import com.anipulse.app.data.db.DATABASE_NAME
+import com.anipulse.app.data.db.DatabaseMigration
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.security.GeneralSecurityException
 import javax.inject.Inject
@@ -14,7 +15,8 @@ import javax.inject.Singleton
 
 private const val PREFS_FILE_NAME = "anipulse_settings"
 private const val ENCRYPTED_PREFS_FILE_NAME = "anipulse_settings_secure"
-private const val TAG = "SettingsStore"
+internal const val DB_KEY = "db_passphrase"
+internal const val PENDING_REKEY = "pending_db_rekey"
 private const val KEY_REAUTH_NOTICE = "reauth_notice_pending"
 
 /**
@@ -29,72 +31,73 @@ private const val KEY_REAUTH_NOTICE = "reauth_notice_pending"
 class SettingsStore @Inject constructor(
     @ApplicationContext context: Context,
 ) {
-    private val prefs: SharedPreferences
-    private val isEncrypted: Boolean
-
-    // При откате на обычные SharedPreferences чувствительные данные держим только в памяти.
     @Volatile
-    private var memoryAuthToken: String? = null
+    private var prefs: SharedPreferences = openPreferences(context)
 
-    @Volatile
-    private var memoryAuthEmail: String? = null
-
-    @Volatile
-    private var memoryDbPassphrase: String? = null
-
-    @Volatile
-    private var pendingRekeyFromPassphrase: String? = null
-
-    fun consumePendingRekeyPassphrase(): String? {
-        val value = pendingRekeyFromPassphrase
-        pendingRekeyFromPassphrase = null
-        return value
+    @Synchronized
+    internal fun useTemporaryStorage() {
+        if (prefs !is SessionPreferences) prefs = SessionPreferences()
+        StorageHealth.markTemporary()
     }
 
-    init {
-        val opened = openPreferences(context)
-        prefs = opened.first
-        isEncrypted = opened.second
+    private fun openPreferences(context: Context): SharedPreferences {
+        if (StorageHealth.temporary.value) return SessionPreferences()
+        return try {
+            val encrypted = createEncrypted(context)
+            // Проверяем чтение до переноса и до любых записей. Не заменяем недоступный набор ключей.
+            encrypted.all
+            migratePlaintextPreferences(context, encrypted)
+            encrypted
+        } catch (_: Exception) {
+            StorageHealth.markTemporary()
+            SessionPreferences()
+        }
     }
 
-    private fun openPreferences(context: Context): Pair<SharedPreferences, Boolean> {
-        runCatching { createEncrypted(context) }
-            .onSuccess { encrypted ->
-                migratePlaintextPreferences(context, encrypted)
-                return encrypted to true
-            }
-            .onFailure { if (BuildConfig.DEBUG) Log.w(TAG, "Не удалось открыть шифрованное хранилище, пересоздаю", it) }
+    /** Запускать только при открытии постоянной базы. При ошибке commit не используем
+     * изменённую, но не подтверждённую диском копию SharedPreferences в памяти. */
+    @Synchronized
+    internal fun keyForDatabase(context: Context): String? {
+        if (prefs is SessionPreferences || StorageHealth.temporary.value) return null
+        return try {
+            requireDatabaseKey(
+                prefs,
+                mayCreate = { DatabaseMigration.canCreateKey(context, DATABASE_NAME) },
+                generate = {
+                    val random = ByteArray(32)
+                    try {
+                        java.security.SecureRandom().nextBytes(random)
+                        Base64.encodeToString(random, Base64.NO_WRAP)
+                    } finally {
+                        random.fill(0)
+                    }
+                },
+            )
+        } catch (_: Exception) {
+            useTemporaryStorage()
+            null
+        }
+    }
 
-        // Вторая попытка: удаляем мастер-ключ из AndroidKeyStore, повреждённый файл и создаём заново.
-        runCatching {
-            runCatching {
-                val keyStore = java.security.KeyStore.getInstance("AndroidKeyStore")
-                keyStore.load(null)
-                if (keyStore.containsAlias(MasterKey.DEFAULT_MASTER_KEY_ALIAS)) {
-                    keyStore.deleteEntry(MasterKey.DEFAULT_MASTER_KEY_ALIAS)
-                }
-            }
-            context.deleteSharedPreferences(ENCRYPTED_PREFS_FILE_NAME)
-            createEncrypted(context)
-        }.onSuccess {
-            migratePlaintextPreferences(context, it)
-            return it to true
-        }.onFailure { if (BuildConfig.DEBUG) Log.e(TAG, "Шифрованное хранилище недоступно, работаю без него", it) }
+    internal fun pendingRekey(): String? = prefs.getString(PENDING_REKEY, null)
 
-        val fallback = context.getSharedPreferences(PREFS_FILE_NAME, Context.MODE_PRIVATE)
-        // Чувствительные данные в незашифрованном виде не храним ни при каких условиях.
-        val hadToken = !fallback.getString("auth_token", null).isNullOrBlank()
-        val editor = fallback.edit()
-            .remove("auth_token")
-            .remove("auth_email")
-            .remove("db_passphrase")
-        if (hadToken) editor.putBoolean(KEY_REAUTH_NOTICE, true)
-        editor.apply()
-        return fallback to false
+    @SuppressLint("ApplySharedPref")
+    internal fun finishRekey() {
+        // При неудаче удаления метки следующий запуск проверит уже обновлённую базу.
+        prefs.edit().remove(PENDING_REKEY).commit()
     }
 
     @Throws(GeneralSecurityException::class)
     private fun createEncrypted(context: Context): SharedPreferences {
+        // При пропаже системного ключа нельзя дать библиотеке создать замену под тем же именем.
+        val existing = context.getSharedPreferences(ENCRYPTED_PREFS_FILE_NAME, Context.MODE_PRIVATE)
+        val file = java.io.File(context.applicationInfo.dataDir, "shared_prefs/$ENCRYPTED_PREFS_FILE_NAME.xml")
+        if (file.exists() || java.io.File("${file.path}.bak").exists() || existing.all.isNotEmpty()) {
+            val store = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            check(store.containsAlias(MasterKey.DEFAULT_MASTER_KEY_ALIAS))
+            check(existing.contains("__androidx_security_crypto_encrypted_prefs_key_keyset__"))
+            check(existing.contains("__androidx_security_crypto_encrypted_prefs_value_keyset__"))
+        }
         val masterKey = MasterKey.Builder(context)
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
             .build()
@@ -116,33 +119,9 @@ class SettingsStore @Inject constructor(
     private fun migratePlaintextPreferences(context: Context, target: SharedPreferences) {
         val legacy = context.getSharedPreferences(PREFS_FILE_NAME, Context.MODE_PRIVATE)
         if (legacy.all.isEmpty()) return
-        runCatching {
-            val legacyDbPassphrase = legacy.getString("db_passphrase", null)?.takeIf { it.isNotBlank() }
-            if (legacyDbPassphrase != null) {
-                pendingRekeyFromPassphrase = legacyDbPassphrase
-            }
-            val editor = target.edit()
-            for ((key, value) in legacy.all) {
-                if (key == "auth_token" || key == "auth_email" || key == "db_passphrase") continue
-                when (value) {
-                    is Boolean -> editor.putBoolean(key, value)
-                    is Int -> editor.putInt(key, value)
-                    is Long -> editor.putLong(key, value)
-                    is Float -> editor.putFloat(key, value)
-                    is String -> editor.putString(key, value)
-                    is Set<*> -> editor.putStringSet(key, value.filterIsInstance<String>().toSet())
-                }
-            }
-            // Если токен был, пользователь окажется разлогинен без всякого действия со своей
-            // стороны — это выглядит как поломка. Ставим отметку, чтобы объяснить причину
-            // при первом запуске (диалог в MainActivity).
-            if (!legacy.getString("auth_token", null).isNullOrBlank()) {
-                editor.putBoolean(KEY_REAUTH_NOTICE, true)
-            }
-            editor.commit()
-            context.deleteSharedPreferences(PREFS_FILE_NAME)
-            if (BuildConfig.DEBUG) Log.i(TAG, "Настройки перенесены в шифрованное хранилище")
-        }.onFailure { if (BuildConfig.DEBUG) Log.w(TAG, "Перенос настроек не удался", it) }
+        migrateSettings(legacy, target)
+        // Только после подтверждения записи, включая прежний ключ в зашифрованном виде.
+        check(context.deleteSharedPreferences(PREFS_FILE_NAME))
     }
 
     var autoSkipOpening: Boolean
@@ -180,53 +159,16 @@ class SettingsStore @Inject constructor(
 
     // Аккаунт AniPulse
     var authToken: String?
-        get() = if (isEncrypted) prefs.getString("auth_token", null) else memoryAuthToken
-        set(v) {
-            if (isEncrypted) {
-                prefs.edit().putString("auth_token", v).apply()
-            } else {
-                memoryAuthToken = v
-                prefs.edit().remove("auth_token").apply()
-            }
-        }
+        get() = prefs.getString("auth_token", null)
+        set(v) = prefs.edit().putString("auth_token", v).apply()
 
     var authNick: String?
         get() = prefs.getString("auth_nick", null)
         set(v) = prefs.edit().putString("auth_nick", v).apply()
 
     var authEmail: String?
-        get() = if (isEncrypted) prefs.getString("auth_email", null) else memoryAuthEmail
-        set(v) {
-            if (isEncrypted) {
-                prefs.edit().putString("auth_email", v).apply()
-            } else {
-                memoryAuthEmail = v
-                prefs.edit().remove("auth_email").apply()
-            }
-        }
-
-    val databasePassphrase: String
-        @Synchronized
-        @SuppressLint("ApplySharedPref")
-        get() {
-            if (!isEncrypted) {
-                memoryDbPassphrase?.let { return it }
-                val random = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
-                val generated = android.util.Base64.encodeToString(random, android.util.Base64.NO_WRAP)
-                random.fill(0)
-                memoryDbPassphrase = generated
-                prefs.edit().remove("db_passphrase").apply()
-                return generated
-            }
-            prefs.getString("db_passphrase", null)?.let { return it }
-            val random = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
-            val generated = android.util.Base64.encodeToString(random, android.util.Base64.NO_WRAP)
-            random.fill(0)
-            prefs.edit()
-                .putString("db_passphrase", generated)
-                .commit() // именно commit: если процесс упадёт до записи, база станет нечитаемой
-            return generated
-        }
+        get() = prefs.getString("auth_email", null)
+        set(v) = prefs.edit().putString("auth_email", v).apply()
 
     /**
      * Нужно ли объяснить пользователю, почему он оказался разлогинен после обновления.
@@ -242,6 +184,7 @@ class SettingsStore @Inject constructor(
         set(v) = prefs.edit().putLong("pending_oauth_at_ms", v).apply()
 
     /** Состояние уведомлений о вышедших сериях в шифрованном хранилище. */
+    @set:Synchronized
     var notifyStateJson: String?
         get() = prefs.getString("notify_state_json", null)
         set(v) {
@@ -249,11 +192,22 @@ class SettingsStore @Inject constructor(
             else prefs.edit().putString("notify_state_json", v).apply()
         }
 
+    /** Удалять прежнее состояние уведомлений можно лишь после подтверждённой записи. */
+    @SuppressLint("ApplySharedPref")
+    @Synchronized
+    internal fun persistNotifyState(json: String): Boolean {
+        if (StorageHealth.temporary.value || prefs is SessionPreferences) return false
+        return try {
+            prefs.edit().putString("notify_state_json", json).commit()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     /** Полный сброс данных аккаунта на устройстве. Настройки просмотра не трогаем. */
     @SuppressLint("ApplySharedPref")
-    fun clearAuth() {
-        memoryAuthToken = null
-        memoryAuthEmail = null
+    @Synchronized
+    fun clearAuth(): Boolean = try {
         prefs.edit()
             .remove("auth_token")
             .remove("auth_nick")
@@ -266,6 +220,9 @@ class SettingsStore @Inject constructor(
             .remove("recent_searches")
             .remove("chat_notify_mode")
             .commit()
+    } catch (_: Exception) {
+        // База уже могла быть открыта. Не меняем тип хранилища посреди сеанса.
+        false
     }
 
     /** Админ-роль (кэш из /auth/me; управляет пунктами модерации в UI). */
@@ -345,4 +302,46 @@ class SettingsStore @Inject constructor(
     fun clearRecentSearches() {
         recentSearches = emptyList()
     }
+}
+
+@SuppressLint("ApplySharedPref")
+internal fun requireDatabaseKey(
+    encrypted: SharedPreferences,
+    mayCreate: () -> Boolean,
+    generate: () -> String,
+): String {
+    encrypted.getString(DB_KEY, null)?.let {
+        check(it.isNotBlank())
+        return it
+    }
+    check(!encrypted.getString(PENDING_REKEY, null).isNullOrBlank() || mayCreate())
+    val generated = generate()
+    check(encrypted.edit().putString(DB_KEY, generated).commit())
+    return generated
+}
+
+@SuppressLint("ApplySharedPref")
+internal fun migrateSettings(legacy: SharedPreferences, encrypted: SharedPreferences) {
+    val editor = encrypted.edit()
+    val old = legacy.getString(DB_KEY, null)?.takeIf { it.isNotBlank() }
+    if (old != null) {
+        val pending = encrypted.getString(PENDING_REKEY, null)
+        check(pending == null || pending == old)
+        editor.putString(PENDING_REKEY, old)
+    }
+    for ((key, value) in legacy.all) {
+        if (key in setOf("auth_token", "auth_email", DB_KEY, PENDING_REKEY) || encrypted.contains(key)) continue
+        when (value) {
+            is Boolean -> editor.putBoolean(key, value)
+            is Int -> editor.putInt(key, value)
+            is Long -> editor.putLong(key, value)
+            is Float -> editor.putFloat(key, value)
+            is String -> editor.putString(key, value)
+            is Set<*> -> editor.putStringSet(key, value.filterIsInstance<String>().toSet())
+        }
+    }
+    if (!legacy.getString("auth_token", null).isNullOrBlank()) {
+        editor.putBoolean(KEY_REAUTH_NOTICE, true)
+    }
+    check(editor.commit())
 }

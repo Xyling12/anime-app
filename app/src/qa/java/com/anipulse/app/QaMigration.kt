@@ -18,12 +18,33 @@ import java.util.UUID
 
 /** Реальная миграция Room и SQLCipher в отдельной временной базе, без доступа к БД приложения. */
 class QaMigration : Instrumentation() {
-    override fun onCreate(arguments: Bundle?) = start()
+    private var coldProbe: String? = null
+
+    override fun onCreate(arguments: Bundle?) {
+        coldProbe = arguments?.getString("coldProbe")
+        start()
+    }
 
     override fun onStart() {
-        val result = runCatching { runBlocking { verifyMigration() } }
+        val result = runCatching {
+            runBlocking {
+                coldProbe?.let {
+                    verifyColdStorage(targetContext, it)
+                    return@runBlocking
+                }
+                verifyMigration()
+                verifyStorageRecovery(targetContext)
+                verifyRollbackRecovery(targetContext)
+                verifyTemporaryStorage(targetContext)
+            }
+        }
         finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
             putString("migration", result.exceptionOrNull()?.javaClass?.simpleName ?: "PASS")
+            result.exceptionOrNull()?.let { error ->
+                val location = error.stackTrace.firstOrNull { it.className.startsWith("com.anipulse.app.") }
+                putString("location", location?.let { "${it.fileName}:${it.lineNumber}" } ?: "none")
+                putString("cause", error.cause?.javaClass?.simpleName ?: "none")
+            }
         })
     }
 

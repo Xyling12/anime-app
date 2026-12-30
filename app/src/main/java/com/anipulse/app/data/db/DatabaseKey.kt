@@ -1,21 +1,74 @@
 package com.anipulse.app.data.db
 
 import android.content.Context
-import android.database.sqlite.SQLiteDiskIOException
-import android.database.sqlite.SQLiteException
-import android.database.sqlite.SQLiteFullException
-import android.util.Log
-import com.anipulse.app.BuildConfig
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import net.zetetic.database.DatabaseErrorHandler
 import net.zetetic.database.sqlcipher.SQLiteDatabase
+import net.zetetic.database.sqlcipher.SQLiteOpenHelper
+import java.io.DataInputStream
+import java.io.File
+import java.io.IOException
+import java.nio.channels.FileChannel
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
+import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.BasicFileAttributes
 
-private const val TAG = "DatabaseKey"
 private val PASSPHRASE_REGEX = Regex("^[A-Za-z0-9+/=]{16,128}$")
 
-/**
- * Перевод существующей открытой базы под шифрование SQLCipher и восстановление
- * при рассинхроне ключа (например, после сброса Android Keystore).
- */
+/** Вызывается до открытия единственного экземпляра Room, без параллельных писателей. */
 object DatabaseMigration {
+    // Обработчик по умолчанию в SQLCipher удаляет файлы и повторяет открытие.
+    // Исключение прерывает и этот повтор, и создание пустой БД на месте испорченной.
+    private val preserveOriginal = DatabaseErrorHandler {
+        throw IllegalStateException("Не удалось проверить целостность базы")
+    }
+
+    internal fun canCreateKey(context: Context, databaseName: String): Boolean {
+        val original = context.getDatabasePath(databaseName)
+        return when (DatabaseFiles.inspect(original)) {
+            DatabaseFiles.Kind.ABSENT -> true
+            DatabaseFiles.Kind.ENCRYPTED -> false
+            DatabaseFiles.Kind.PLAINTEXT -> {
+                // Настройки могут запросить первый ключ раньше инициализации Room.
+                try {
+                    System.loadLibrary("sqlcipher")
+                } catch (_: LinkageError) {
+                    throw IllegalStateException("Нет доступа к библиотеке базы")
+                }
+                verifyReadable(original, "")
+                true
+            }
+        }
+    }
+
+    /** В SQLCipher 4.6.1 штатная SupportOpenHelperFactory передаёт null вместо
+     * DatabaseErrorHandler. Сохраняем те же параметры и все обратные вызовы Room. */
+    internal fun safeOpenHelperFactory(passphrase: String): SupportSQLiteOpenHelper.Factory {
+        require(passphrase.isNotBlank()) { "Отсутствует ключ базы" }
+        return object : SupportSQLiteOpenHelper.Factory {
+            override fun create(configuration: SupportSQLiteOpenHelper.Configuration): SupportSQLiteOpenHelper {
+                val callback = configuration.callback
+                return object : SQLiteOpenHelper(
+                    configuration.context, configuration.name, passphrase.toByteArray(Charsets.UTF_8),
+                    null, callback.version, 0, preserveOriginal, null, false,
+                ) {
+                    override fun onConfigure(db: SQLiteDatabase) = callback.onConfigure(db)
+                    override fun onCreate(db: SQLiteDatabase) = callback.onCreate(db)
+                    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) =
+                        callback.onUpgrade(db, oldVersion, newVersion)
+                    override fun onDowngrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) =
+                        callback.onDowngrade(db, oldVersion, newVersion)
+                    override fun onOpen(db: SQLiteDatabase) = callback.onOpen(db)
+                    override fun onBeforeDelete(db: SQLiteDatabase) {
+                        throw IllegalStateException("Автоматическое удаление базы запрещено")
+                    }
+                }
+            }
+        }
+    }
 
     fun rekeyIfNeeded(
         context: Context,
@@ -24,122 +77,218 @@ object DatabaseMigration {
         newPassphrase: String,
     ) {
         if (oldPassphrase.isNullOrBlank() || oldPassphrase == newPassphrase) return
-        require(PASSPHRASE_REGEX.matches(newPassphrase)) { "Некорректный формат пароля базы" }
-        val dbFile = context.getDatabasePath(databaseName)
-        if (!dbFile.exists() || isPlaintext(dbFile)) return
+        require(PASSPHRASE_REGEX.matches(newPassphrase)) { "Некорректный формат ключа базы" }
+        val original = context.getDatabasePath(databaseName)
+        if (DatabaseFiles.inspect(original) != DatabaseFiles.Kind.ENCRYPTED) return
 
-        runCatching {
-            SQLiteDatabase.openDatabase(
-                dbFile.absolutePath,
-                oldPassphrase,
-                null,
-                SQLiteDatabase.OPEN_READWRITE,
-                null,
-            ).use { db ->
-                db.execSQL("PRAGMA rekey = '$newPassphrase'")
-            }
-            if (BuildConfig.DEBUG) Log.i(TAG, "Ключ зашифрованной базы обновлён")
-        }.onFailure { e ->
-            if (BuildConfig.DEBUG) Log.e(TAG, "Не удалось перешифровать базу новым ключом", e)
+        // Процесс мог завершиться между атомарной заменой и подтверждением в настройках.
+        try {
+            verifyReadable(original, newPassphrase)
+            syncParent(original)
+            return
+        } catch (_: android.database.sqlite.SQLiteException) {
+            // До любых изменений проверяем старый ключ на чтение.
+        } catch (_: IllegalStateException) {
+            // При NOTADB обработчик повреждения тоже может прервать открытие.
         }
+        migrate(original, oldPassphrase, newPassphrase)
     }
 
     fun migratePlaintextIfNeeded(context: Context, databaseName: String, passphrase: String) {
-        val dbFile = context.getDatabasePath(databaseName)
-        if (!dbFile.exists()) return
+        require(passphrase.isNotBlank()) { "Отсутствует ключ базы" }
+        val original = context.getDatabasePath(databaseName)
+        when (DatabaseFiles.inspect(original)) {
+            DatabaseFiles.Kind.ABSENT -> return
+            DatabaseFiles.Kind.ENCRYPTED -> verifyReadable(original, passphrase)
+            DatabaseFiles.Kind.PLAINTEXT -> migrate(original, "", passphrase)
+        }
+    }
 
-        if (!isPlaintext(dbFile)) {
-            verifyEncryptedOrReset(context, databaseName, passphrase)
+    // Включение локализованных сортировок создаёт android_metadata ещё до
+    // sqlcipher_export, мешая импорту одноимённой таблицы из исходной базы.
+    private fun open(file: File, passphrase: String, flags: Int): SQLiteDatabase =
+        SQLiteDatabase.openDatabase(
+            file.absolutePath, passphrase.toByteArray(Charsets.UTF_8), null,
+            flags or SQLiteDatabase.NO_LOCALIZED_COLLATORS, preserveOriginal, null,
+        )
+
+    private fun verifyReadable(file: File, passphrase: String) {
+        DatabaseFiles.verifyWithRollback(file) { candidate, recover ->
+            val flags = if (recover) SQLiteDatabase.OPEN_READWRITE else SQLiteDatabase.OPEN_READONLY
+            open(candidate, passphrase, flags).use { db ->
+                if (recover) {
+                    // При откате до пустого файла ключ ещё нельзя считать подтверждённым.
+                    snapshot(db).also { check(it.rows.isNotEmpty()) { "Не удалось подтвердить схему базы" } }
+                } else {
+                    db.rawQuery("SELECT count(*) FROM sqlite_master", null).use { check(it.moveToFirst()) }
+                    null
+                }
+            }
+        }
+    }
+
+    private data class Snapshot(val version: Int, val rows: Map<String, Long>)
+
+    private fun snapshot(db: SQLiteDatabase): Snapshot {
+        db.rawQuery("PRAGMA integrity_check", null).use {
+            check(it.moveToFirst() && it.getString(0) == "ok" && !it.moveToNext()) {
+                "База не прошла проверку целостности"
+            }
+        }
+        val names = mutableListOf<String>()
+        db.rawQuery(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*' AND name!='android_metadata'",
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) names += cursor.getString(0)
+        }
+        return Snapshot(db.version, names.associateWith { name ->
+            val quoted = name.replace("\"", "\"\"")
+            db.rawQuery("SELECT count(*) FROM \"$quoted\"", null).use {
+                check(it.moveToFirst())
+                it.getLong(0)
+            }
+        })
+    }
+
+    /** Перенос WAL выполняет сама SQLite. При занятой базе не трогаем файлы журналов. */
+    private fun checkpoint(db: SQLiteDatabase) {
+        db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use {
+            check(it.moveToFirst() && it.getInt(0) == 0 && it.getInt(1) == it.getInt(2)) {
+                "Не удалось завершить запись журнала базы"
+            }
+        }
+    }
+
+    private fun migrate(original: File, oldPassphrase: String, newPassphrase: String) {
+        verifyReadable(original, oldPassphrase)
+        val before = open(original, oldPassphrase, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            checkpoint(db)
+            snapshot(db)
+        }
+        DatabaseFiles.replaceVerified(original) { staged ->
+            if (oldPassphrase.isEmpty()) {
+                open(staged, newPassphrase, SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.CREATE_IF_NECESSARY).use { db ->
+                    db.execSQL("ATTACH DATABASE ? AS plaintext KEY ''", arrayOf(original.absolutePath))
+                    db.rawQuery("SELECT sqlcipher_export('main', 'plaintext')", null).use { check(it.moveToFirst()) }
+                    db.execSQL("DETACH DATABASE plaintext")
+                    db.version = before.version
+                    checkpoint(db)
+                }
+            } else {
+                // SQLCipher меняет ключ только у копии. Ключ не попадает в текст SQL.
+                original.inputStream().use { input -> staged.outputStream().use { output -> input.copyTo(output) } }
+                open(staged, oldPassphrase, SQLiteDatabase.OPEN_READWRITE).use { db ->
+                    db.changePassword(newPassphrase.toByteArray(Charsets.UTF_8))
+                    checkpoint(db)
+                }
+            }
+            open(staged, newPassphrase, SQLiteDatabase.OPEN_READONLY).use { db ->
+                check(snapshot(db) == before) { "Не все данные перенесены" }
+            }
+        }
+        syncParent(original)
+    }
+
+    // До снятия отметки о переносе фиксируем и саму запись каталога после rename.
+    private fun syncParent(file: File) {
+        val dir = android.system.Os.open(
+            checkNotNull(file.parent),
+            android.system.OsConstants.O_RDONLY,
+            0,
+        )
+        try {
+            android.system.Os.fsync(dir)
+        } finally {
+            android.system.Os.close(dir)
+        }
+    }
+}
+
+/** Файловые инварианты миграции. Не удаляем исходный файл, его WAL, SHM или журнал. */
+internal object DatabaseFiles {
+    enum class Kind { ABSENT, PLAINTEXT, ENCRYPTED }
+
+    private val signature = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
+    private val suffixes = listOf("-wal", "-shm", "-journal")
+
+    private fun attributes(file: File): BasicFileAttributes? = try {
+        Files.readAttributes(file.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+            .also { if (!it.isRegularFile) throw IOException("Некорректный тип файла базы") }
+    } catch (_: NoSuchFileException) {
+        null
+    }
+
+    private fun sidecars(file: File) = suffixes.map { File(file.parentFile, file.name + it) }
+
+    private data class Stamp(val size: Long, val modified: java.nio.file.attribute.FileTime, val key: Any?)
+
+    private fun stamp(file: File) = attributes(file)?.let { Stamp(it.size(), it.lastModifiedTime(), it.fileKey()) }
+
+    /**
+     * После аварии в режиме TRUNCATE чтение может завершиться SQLITE_READONLY_ROLLBACK.
+     * SQLite начинает откат до чтения схемы. Сначала даём ей проверить ключ и восстановить
+     * приватную копию. Журнал оригинала может обработать только сама SQLite после проверки.
+     */
+    fun <T> verifyWithRollback(original: File, verify: (File, Boolean) -> T) {
+        val journal = File(original.path + "-journal")
+        if ((attributes(journal)?.size() ?: 0L) == 0L) {
+            verify(original, false)
             return
         }
-
-        val encrypted = context.getDatabasePath("anipulse_migrating.db")
-        deleteDbFiles(context, "anipulse_migrating.db")
-
-        val migrated = runCatching {
-            val schemaVersion = SQLiteDatabase
-                .openDatabase(dbFile.absolutePath, "", null, SQLiteDatabase.OPEN_READONLY, null)
-                .use { it.version }
-
-            SQLiteDatabase.openDatabase(
-                encrypted.absolutePath,
-                passphrase,
-                null,
-                SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.CREATE_IF_NECESSARY,
-                null,
-            ).use { db ->
-                db.execSQL("ATTACH DATABASE ? AS plaintext KEY ''", arrayOf(dbFile.absolutePath))
-                db.rawQuery("SELECT sqlcipher_export('main', 'plaintext')", null).use { it.moveToFirst() }
-                db.execSQL("DETACH DATABASE plaintext")
-                db.execSQL("PRAGMA user_version = $schemaVersion")
+        // SHM содержит индекс и блокировки процесса. SQLite сама воссоздаст его из WAL.
+        val files = listOf(original, journal, File(original.path + "-wal"))
+        val before = files.associateWith(::stamp)
+        check(before[original] != null && (before[journal]?.size ?: 0L) > 0L)
+        val folder = Files.createTempDirectory(original.parentFile!!.toPath(), ".anipulse-recovery-")
+        val candidate = folder.resolve(original.name).toFile()
+        val expected = try {
+            for ((file, state) in before) {
+                if (state != null) Files.copy(file.toPath(), folder.resolve(file.name))
             }
-
-            // Атомарная подмена на POSIX/Android: renameTo перезаписывает целевой файл
-            // без окна, когда старой базы уже нет, а новой ещё нет.
-            if (!encrypted.renameTo(dbFile)) {
-                check(dbFile.delete()) { "не удалось удалить открытую базу" }
-                check(encrypted.renameTo(dbFile)) { "не удалось переименовать зашифрованную базу" }
-            }
-            deleteSidecarFiles(context, databaseName)
-            deleteSidecarFiles(context, "anipulse_migrating.db")
-            if (BuildConfig.DEBUG) Log.i(TAG, "База переведена под шифрование")
-        }.onFailure { if (BuildConfig.DEBUG) Log.e(TAG, "Перенос содержимого не удался", it) }.isSuccess
-
-        if (migrated) return
-
-        if (BuildConfig.DEBUG) Log.e(TAG, "Миграция не удалась, база пересоздаётся пустой")
-        deleteDbFiles(context, "anipulse_migrating.db")
-        deleteDbFiles(context, databaseName)
-    }
-
-    /**
-     * Если Android Keystore сбросился, SettingsStore сгенерирует новый db_passphrase,
-     * а старый зашифрованный файл останется от прежнего ключа. Проверяем чтение до
-     * запуска Room и при несовпадении ключа пересоздаём базу пустой вместо вечного краша.
-     */
-    private fun verifyEncryptedOrReset(context: Context, databaseName: String, passphrase: String) {
-        val dbFile = context.getDatabasePath(databaseName)
-        try {
-            SQLiteDatabase.openDatabase(
-                dbFile.absolutePath,
-                passphrase,
-                null,
-                SQLiteDatabase.OPEN_READONLY,
-                null,
-            ).use { db ->
-                db.rawQuery("SELECT count(*) FROM sqlite_master", null).use { it.moveToFirst() }
-            }
-        } catch (e: SQLiteDiskIOException) {
-            if (BuildConfig.DEBUG) Log.w(TAG, "Временная ошибка ввода-вывода при проверке базы", e)
-        } catch (e: SQLiteFullException) {
-            if (BuildConfig.DEBUG) Log.w(TAG, "Недостаточно места на диске при проверке базы", e)
-        } catch (e: SQLiteException) {
-            if (BuildConfig.DEBUG) Log.e(TAG, "Зашифрованная база не открывается текущим ключом, пересоздаю пустой", e)
-            deleteDbFiles(context, databaseName)
+            verify(candidate, true)
+        } finally {
+            (sidecars(candidate) + candidate).forEach { it.delete() }
+            folder.toFile().delete()
         }
+        check(files.associateWith(::stamp) == before) { "База изменилась во время проверки журнала" }
+        val actual = verify(original, true)
+        check(actual == expected) { "Откат журнала не прошёл проверку" }
     }
 
-    private fun deleteSidecarFiles(context: Context, name: String) {
-        context.getDatabasePath("$name-wal").delete()
-        context.getDatabasePath("$name-shm").delete()
-        context.getDatabasePath("$name-journal").delete()
-    }
-
-    private fun deleteDbFiles(context: Context, name: String) {
-        context.getDatabasePath(name).delete()
-        deleteSidecarFiles(context, name)
-    }
-
-    /**
-     * Открытая база SQLite начинается с сигнатуры «SQLite format 3\0»; SQLCipher шифрует
-     * файл целиком вместе с заголовком, поэтому её отсутствие и означает шифрование.
-     */
-    private fun isPlaintext(file: java.io.File): Boolean = runCatching {
-        val signature = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
+    fun inspect(file: File): Kind {
+        if (attributes(file) == null) {
+            check(sidecars(file).all { attributes(it) == null }) { "Найден журнал без основной базы" }
+            return Kind.ABSENT
+        }
         val header = ByteArray(signature.size)
-        file.inputStream().use { stream ->
-            if (stream.read(header) != header.size) return false
+        DataInputStream(file.inputStream()).use { it.readFully(header) }
+        return if (header.contentEquals(signature)) Kind.PLAINTEXT else Kind.ENCRYPTED
+    }
+
+    private fun requireCheckpointed(file: File) {
+        check(sidecars(file).all { (attributes(it)?.size() ?: 0L) == 0L }) {
+            "Остался незавершённый журнал базы"
         }
-        header.contentEquals(signature)
-    }.getOrDefault(false)
+    }
+
+    fun replaceVerified(original: File, prepareAndVerify: (File) -> Unit) {
+        val before = checkNotNull(stamp(original))
+        requireCheckpointed(original)
+        val staged = Files.createTempFile(original.parentFile!!.toPath(), ".anipulse-", ".db").toFile()
+        try {
+            prepareAndVerify(staged)
+            check(inspect(staged) == Kind.ENCRYPTED) { "Не получена зашифрованная база" }
+            requireCheckpointed(staged)
+            FileChannel.open(staged.toPath(), StandardOpenOption.WRITE).use { it.force(true) }
+            check(before == stamp(original)) { "База изменилась во время переноса" }
+            requireCheckpointed(original)
+            // Без удаления и запасного неатомарного копирования при ошибке rename.
+            Files.move(staged.toPath(), original.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            // Только созданные текущей попыткой временные файлы.
+            (sidecars(staged) + staged).forEach { it.delete() }
+        }
+    }
+
 }

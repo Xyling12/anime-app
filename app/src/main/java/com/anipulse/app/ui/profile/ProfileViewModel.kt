@@ -394,15 +394,19 @@ class ProfileViewModel @Inject constructor(
             settings.avatarId = 0
             settings.authAdmin = false
             com.anipulse.app.data.PlayerUiPrefs.clearAccountScopedData(context)
-            com.anipulse.app.notify.NotifyWorker.syncSchedule(context, false)
-            runCatching { context.deleteSharedPreferences("anipulse_notify_state") }
+            if (!com.anipulse.app.data.StorageHealth.temporary.value) {
+                com.anipulse.app.notify.NotifyWorker.syncSchedule(context, false)
+                runCatching { context.deleteSharedPreferences("anipulse_notify_state") }
+            }
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
-                runCatching { okHttpClient.cache?.evictAll() }
                 runCatching { coil.Coil.imageLoader(context).memoryCache?.clear() }
-                runCatching { coil.Coil.imageLoader(context).diskCache?.clear() }
-                runCatching { videoCache.clear() }
-                runCatching { com.anipulse.app.data.CrashReporter.clearPendingCrash(context) }
-                runCatching { downloadManager.cancelAllActiveDownloads() }
+                if (!com.anipulse.app.data.StorageHealth.temporary.value) {
+                    runCatching { okHttpClient.cache?.evictAll() }
+                    runCatching { coil.Coil.imageLoader(context).diskCache?.clear() }
+                    runCatching { videoCache.clear() }
+                    runCatching { com.anipulse.app.data.CrashReporter.clearPendingCrash(context) }
+                    runCatching { downloadManager.cancelAllActiveDownloads() }
+                }
                 runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(context) }
             }
         }
@@ -563,11 +567,13 @@ class ProfileViewModel @Inject constructor(
         tvQrPollJob?.cancel()
         tvQrPollJob = null
         rankings.cancel()
-        settings.clearAuth()
+        val logoutSaved = settings.clearAuth()
         sessionEventBus.clearSessionExpired()
         com.anipulse.app.data.PlayerUiPrefs.clearAccountScopedData(context)
-        com.anipulse.app.notify.NotifyWorker.syncSchedule(context, false)
-        runCatching { context.deleteSharedPreferences("anipulse_notify_state") }
+        if (!com.anipulse.app.data.StorageHealth.temporary.value) {
+            com.anipulse.app.notify.NotifyWorker.syncSchedule(context, false)
+            runCatching { context.deleteSharedPreferences("anipulse_notify_state") }
+        }
         runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(context) }
         notifyAuthChanged()
 
@@ -575,17 +581,19 @@ class ProfileViewModel @Inject constructor(
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
             runCatching { syncRepository.clearLocalData() }
             if (settings.authToken != null) return@launch
-            runCatching { okHttpClient.cache?.evictAll() }
             runCatching { coil.Coil.imageLoader(context).memoryCache?.clear() }
-            runCatching { coil.Coil.imageLoader(context).diskCache?.clear() }
-            runCatching { videoCache.clear() }
-            if (settings.authToken != null) return@launch
-            runCatching { com.anipulse.app.data.CrashReporter.clearPendingCrash(context) }
-            runCatching {
-                if (deleteDownloads) {
-                    downloadManager.deleteAllDownloads()
-                } else {
-                    downloadManager.cancelAllActiveDownloads()
+            if (!com.anipulse.app.data.StorageHealth.temporary.value) {
+                runCatching { okHttpClient.cache?.evictAll() }
+                runCatching { coil.Coil.imageLoader(context).diskCache?.clear() }
+                runCatching { videoCache.clear() }
+                if (settings.authToken != null) return@launch
+                runCatching { com.anipulse.app.data.CrashReporter.clearPendingCrash(context) }
+                runCatching {
+                    if (deleteDownloads) {
+                        downloadManager.deleteAllDownloads()
+                    } else {
+                        downloadManager.cancelAllActiveDownloads()
+                    }
                 }
             }
             runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(context) }
@@ -596,7 +604,12 @@ class ProfileViewModel @Inject constructor(
                 runCatching { gateway.logout("Bearer $oldToken") }
             }
         }
-        _state.update { it.resetAccountState() }
+        _state.update {
+            val guest = it.resetAccountState()
+            if (logoutSaved) guest else guest.copy(
+                authError = "Не удалось сохранить выход на устройстве. После перезапуска аккаунт может открыться снова. Освободите место и повторите выход.",
+            )
+        }
     }
 
     fun refreshAnalytics() {

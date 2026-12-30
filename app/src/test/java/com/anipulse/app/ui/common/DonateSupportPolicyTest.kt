@@ -9,6 +9,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
+// Проверяем точный адрес независимо от реализации Api. В изолированной QA-сборке
+// даже ссылки оплаты должны оставаться на локальном стенде.
+internal val expectedSupportOrigin = when (BuildConfig.APPLICATION_ID) {
+    "com.anipulse.app.qa" -> "https://localhost:18443"
+    "com.anipulse.app" -> "https://anipulsetv.ru"
+    else -> error("Неизвестный пакет приложения")
+}
+
 class DonateSupportPolicyTest {
 
     @Test
@@ -179,10 +187,10 @@ class DonateSupportPolicyTest {
         // В Direct (enableOta = true): ТВ QR несёт явный src=tv даже для гостя без uid.
         val guestTvQr = buildAllowedTvSupportQrUrl(enableOta = true, amountRub = 499, userId = 0L, plan = "plus3m")
         assertNotNull(guestTvQr)
-        assertEquals("https://anipulsetv.ru/support?sum=499&plan=plus3m&src=tv", guestTvQr)
+        assertEquals("$expectedSupportOrigin/support?sum=499&plan=plus3m&src=tv", guestTvQr)
 
         val authedTvQr = buildAllowedTvSupportQrUrl(enableOta = true, amountRub = 199, userId = 77L, plan = "plus1m")
-        assertEquals("https://anipulsetv.ru/support?sum=199&plan=plus1m&src=tv&uid=77", authedTvQr)
+        assertEquals("$expectedSupportOrigin/support?sum=199&plan=plus1m&src=tv&uid=77", authedTvQr)
 
         // Direct checkout URL пробрасывает src, pl, intent, vid, sel по контракту server/donate-funnel.js.
         val payUrl = buildAllowedYooMoneyQuickpayUrl(
@@ -198,7 +206,7 @@ class DonateSupportPolicyTest {
             selectionSource = "preset",
         )
         assertEquals(
-            "https://anipulsetv.ru/alapi/donate/pay?sum=199&type=AC&plan=plus1m&uid=42&src=android_direct&pl=dialog&intent=i_a1b2c3d4e5f6&vid=av_0123456789abcdef01234567&sel=preset",
+            "$expectedSupportOrigin/alapi/donate/pay?sum=199&type=AC&plan=plus1m&uid=42&src=android_direct&pl=dialog&intent=i_a1b2c3d4e5f6&vid=av_0123456789abcdef01234567&sel=preset",
             payUrl,
         )
 

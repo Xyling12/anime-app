@@ -62,7 +62,9 @@ internal fun LibraryDownloadsTab(
     if (downloads.isEmpty()) {
         Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
             Text(
-                "Нет скачанных серий.\nВы можете скачать любую серию на странице аниме для просмотра без интернета.",
+                if (com.anipulse.app.data.StorageHealth.temporary.value)
+                    "Загрузки приостановлены. Во временном режиме сохранённые серии недоступны."
+                else "Нет скачанных серий.\nВы можете скачать любую серию на странице аниме для просмотра без интернета.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )

@@ -20,6 +20,10 @@ import com.anipulse.app.MainActivity
 import com.anipulse.app.R
 import com.anipulse.app.data.Api
 import com.anipulse.app.data.SettingsStore
+import com.anipulse.app.data.StorageHealth
+import com.anipulse.app.data.db.AppDatabase
+import com.anipulse.app.data.localDataChanges
+import com.anipulse.app.data.runPersistentWork
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -30,10 +34,49 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+
+/** Одинаковые подписки после повторного входа не делают прежний сетевой ответ актуальным. */
+internal class NotificationSession(
+    private val currentAccount: () -> Long,
+    private val currentSession: () -> String?,
+) {
+    private val account = currentAccount()
+    private val session = currentSession()
+
+    fun isCurrent() = currentAccount() == account && currentSession() == session
+
+    companion object {
+        fun capture(settings: SettingsStore) = NotificationSession(
+            currentAccount = { localDataChanges.revisions.value.account },
+            currentSession = { settings.authToken },
+        )
+    }
+}
+
+/** После неудачного commit() в памяти Android может остаться неподтверждённое значение.
+ * Пока существует старый файл, повторно подтверждаем запись на диск перед его удалением. */
+internal fun migrateEpisodeState(
+    encrypted: String?,
+    legacy: String?,
+    persist: (String) -> Boolean,
+    removeLegacy: () -> Unit,
+): String? {
+    // Повреждённая строка не должна блокировать все последующие запуски.
+    // Без пригодного снимка первая успешная проверка заполнит состояние без рассылки.
+    val state = listOfNotNull(encrypted, legacy).firstOrNull {
+        runCatching { Json.parseToJsonElement(it) is JsonObject }.getOrDefault(false)
+    } ?: return null
+    if (legacy == null) return state
+    check(persist(state)) { "Состояние уведомлений не сохранено" }
+    removeLegacy()
+    return state
+}
 
 /**
  * Фоновые уведомления о новых сериях подписанных онгоингов из «Моё» (~раз в 30 мин).
@@ -53,6 +96,10 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             runCatching { WorkManager.getInstance(ctx).cancelUniqueWork(WORK_NAME) }
             return@withContext Result.failure()
         }
+        runPersistentWork(initialize = { AppDatabase.getInstance(ctx) }) { checkNotifications(ctx) }
+    }
+
+    private suspend fun checkNotifications(ctx: Context): Result {
         val entryPoint = EntryPointAccessors.fromApplication(ctx, NotifyEntryPoint::class.java)
         val settings = entryPoint.settingsStore()
         val http = entryPoint.okHttpClient().newBuilder()
@@ -63,16 +110,16 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         ensureChannels(ctx)
         val canPost = Build.VERSION.SDK_INT < 33 ||
             ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-        if (!canPost) return@withContext Result.success()
+        if (!canPost) return Result.success()
 
         try {
             checkNewEpisodes(ctx, settings, http)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
-        } catch (_: Throwable) {
-            // Повторим на следующем периодическом запуске WorkManager.
+        } catch (_: Exception) {
+            return Result.retry()
         }
-        Result.success()
+        return Result.success()
     }
 
     // --- Новые серии тайтлов из «Моё» ---
@@ -81,19 +128,22 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         settings: SettingsStore,
         http: OkHttpClient,
     ) {
-        val rawState = settings.notifyStateJson ?: run {
-            val legacy = ctx.getSharedPreferences("anipulse_notify_state", Context.MODE_PRIVATE)
-            val legacyJson = legacy.getString("episodes_state", null)
-            if (!legacyJson.isNullOrBlank()) {
-                settings.notifyStateJson = legacyJson
-            }
-            legacyJson
-        }
-        ctx.deleteSharedPreferences("anipulse_notify_state")
-
-        val subscribed = settings.episodeNotifyIds.take(30)
+        val session = NotificationSession.capture(settings)
+        val allSubscriptions = settings.episodeNotifyIds
+        fun stillCurrent() = session.isCurrent() && allSubscriptions == settings.episodeNotifyIds
+        val subscribed = allSubscriptions.take(30)
         if (subscribed.isEmpty()) return
-        val state = runCatching { JSONObject(rawState ?: "{}") }.getOrElse { JSONObject() }
+        val legacy = ctx.getSharedPreferences("anipulse_notify_state", Context.MODE_PRIVATE)
+        val rawState = synchronized(settings) {
+            if (!stillCurrent()) return
+            migrateEpisodeState(
+                encrypted = settings.notifyStateJson,
+                legacy = legacy.getString("episodes_state", null),
+                persist = settings::persistNotifyState,
+                removeLegacy = { ctx.deleteSharedPreferences("anipulse_notify_state") },
+            )
+        }
+        val state = JSONObject(rawState ?: "{}")
         var changed = false
 
         val fetched = mutableListOf<Pair<String, JSONObject?>?>()
@@ -117,6 +167,7 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             val status = obj.optString("status")
             val prev = state.optInt(animeId, -1)
             if (prev in 0 until aired && status == "ongoing") {
+                if (!stillCurrent()) return
                 val title = obj.optString("russian").ifBlank { obj.optString("name") }
                 val animeIdLong = animeId.toLongOrNull() ?: 0L
                 notify(
@@ -133,7 +184,13 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 changed = true
             }
         }
-        if (changed) settings.notifyStateJson = state.toString()
+        if (changed) synchronized(settings) {
+            if (!stillCurrent()) return
+            check(settings.persistNotifyState(state.toString()))
+            if (rawState == null && legacy.contains("episodes_state")) {
+                ctx.deleteSharedPreferences("anipulse_notify_state")
+            }
+        }
     }
 
     private fun httpGet(client: OkHttpClient, url: String): String? = runCatching {
@@ -187,6 +244,12 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
 
         /** Планирует фоновую проверку серий только при наличии подписок (иначе отменяет задачу ради батареи). */
         fun syncSchedule(ctx: Context, hasSubscriptions: Boolean) {
+            if (StorageHealth.temporary.value) return
+            // На холодном старте AnimeLibApp синхронизирует расписание в фоновом потоке
+            // ещё до создания UI. Пустое временное состояние не должно отменять задание.
+            if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+                if (runCatching { AppDatabase.getInstance(ctx) }.isFailure || StorageHealth.temporary.value) return
+            }
             val wm = WorkManager.getInstance(ctx.applicationContext)
             if (!hasSubscriptions) {
                 runCatching { wm.cancelUniqueWork(WORK_NAME) }

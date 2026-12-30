@@ -161,6 +161,8 @@ class TitleViewModel @Inject constructor(
     }
 
     fun refreshAuthState() {
+        val subscribed = animeId.toString() in settings.episodeNotifyIds
+        _state.update { it.copy(episodeNotifyEnabled = subscribed) }
         val loggedIn = settings.authToken != null
         val nick = settings.authNick
         val admin = settings.authAdmin
@@ -286,6 +288,7 @@ class TitleViewModel @Inject constructor(
     }
 
     fun toggleEpisodeNotification() {
+        if (com.anipulse.app.data.StorageHealth.temporary.value) return
         val enabled = settings.toggleEpisodeNotify(animeId)
         com.anipulse.app.notify.NotifyWorker.syncSchedule(context, settings.episodeNotifyIds.isNotEmpty())
         _state.update { it.copy(episodeNotifyEnabled = enabled) }

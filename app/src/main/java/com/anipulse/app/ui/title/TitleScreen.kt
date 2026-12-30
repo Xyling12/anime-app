@@ -277,7 +277,13 @@ fun TitleScreen(
                 modifier = contentWidth,
                 onBack = onBack,
                 onBackToHome = onBackToHome,
-                onToggleNotify = viewModel::toggleEpisodeNotification,
+                onToggleNotify = {
+                    if (com.anipulse.app.data.StorageHealth.temporary.value) {
+                        Toast.makeText(toastContext, "Во временном режиме подписки приостановлены", Toast.LENGTH_LONG).show()
+                    } else {
+                        viewModel.toggleEpisodeNotification()
+                    }
+                },
                 onToggleFavorite = viewModel::toggleFavorite,
                 onPlayResume = { ep ->
                     viewModel.prepareSession(ep, startOver = false)

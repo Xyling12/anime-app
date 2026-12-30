@@ -25,6 +25,7 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.anipulse.app.data.runPersistentWork
 
 /**
  * Фоновая загрузка серии под управлением WorkManager Foreground Service,
@@ -54,6 +55,13 @@ class EpisodeDownloadWorker(
             return Result.failure()
         }
 
+        val entry = EntryPointAccessors.fromApplication(applicationContext, DownloadEntryPoint::class.java)
+        return runPersistentWork(initialize = { withContext(Dispatchers.IO) { entry.downloadManager() } }) { manager ->
+            download(entry, manager)
+        }
+    }
+
+    private suspend fun download(entry: DownloadEntryPoint, manager: DownloadManager): Result {
         val animeId = inputData.getLong(KEY_ANIME_ID, -1L)
         val episode = inputData.getInt(KEY_EPISODE, -1)
         val title = inputData.getString(KEY_TITLE).orEmpty()
@@ -74,8 +82,6 @@ class EpisodeDownloadWorker(
         }
 
         ensureChannel(applicationContext)
-        val entry = EntryPointAccessors.fromApplication(applicationContext, DownloadEntryPoint::class.java)
-        val manager = entry.downloadManager()
         val repo = entry.animeRepository()
 
         val resolver: (suspend (Boolean) -> String?)? = if (parsedSource != null && dubRef.isNotBlank()) {

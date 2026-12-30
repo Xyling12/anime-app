@@ -22,6 +22,9 @@ import com.anipulse.app.data.AppIntegrity
 import com.anipulse.app.data.PlayerUiPrefs
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import com.anipulse.app.data.SettingsStore
+import com.anipulse.app.data.StorageHealth
+import com.anipulse.app.data.db.AppDatabase
+import com.anipulse.app.data.runPersistentWork
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -56,12 +59,17 @@ class AnnouncementWorker(
             runCatching { WorkManager.getInstance(ctx).cancelUniqueWork(WORK_NAME) }
             return@withContext Result.failure()
         }
+        runPersistentWork(initialize = { AppDatabase.getInstance(ctx) }) { checkAnnouncement(ctx) }
+    }
+
+    private fun checkAnnouncement(ctx: Context): Result {
         val canPost = Build.VERSION.SDK_INT < 33 ||
             ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-        if (!canPost) return@withContext Result.success()
+        if (!canPost) return Result.success()
 
         val entry = EntryPointAccessors.fromApplication(ctx, AnnouncementEntryPoint::class.java)
         val settings = entry.settingsStore()
+        val session = NotificationSession.capture(settings)
         val http = entry.okHttpClient().newBuilder()
             .cache(null)
             .followRedirects(false)
@@ -87,6 +95,7 @@ class AnnouncementWorker(
                 val body = ann.optString("body").trim()
                 val sendPush = ann.optBoolean("sendPush", false)
                 if (id.isEmpty() || title.isEmpty() || !sendPush) return@use
+                if (!session.isCurrent()) return@use
                 if (id == PlayerUiPrefs.getDismissedAnnouncementId(ctx)) return@use
                 if (id == PlayerUiPrefs.getLastPushedAnnouncementId(ctx)) return@use
 
@@ -95,7 +104,7 @@ class AnnouncementWorker(
                 PlayerUiPrefs.markAnnouncementPushed(ctx, id)
             }
         }
-        Result.success()
+        return Result.success()
     }
 
     private fun ensureChannel(ctx: Context) {
@@ -141,7 +150,7 @@ class AnnouncementWorker(
 
         /** Планирует фоновую проверку объявлений раз в 3 часа (только при наличии сети и заряде батареи). */
         fun ensureScheduled(ctx: Context) {
-            if (!AppIntegrity.isSignatureValid(ctx)) return
+            if (!AppIntegrity.isSignatureValid(ctx) || StorageHealth.temporary.value) return
             runCatching {
                 val req = PeriodicWorkRequestBuilder<AnnouncementWorker>(3, TimeUnit.HOURS)
                     .setConstraints(

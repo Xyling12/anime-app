@@ -72,6 +72,15 @@ internal fun EpisodeDownloadsDialog(
     onDelete: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    if (com.anipulse.app.data.StorageHealth.temporary.value) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Загрузки приостановлены") },
+            text = { Text("Во временном режиме сохранённые серии недоступны. Разблокируйте устройство и полностью перезапустите AniPulse. Очередь загрузок сохранена.") },
+            confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
+        )
+        return
+    }
     val startEpisode = remember { initialEpisode }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = startEpisode - 1)
     val isTv = rememberIsTv()

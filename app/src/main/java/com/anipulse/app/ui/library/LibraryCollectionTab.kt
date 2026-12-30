@@ -84,7 +84,9 @@ internal fun LibrarySubscriptionsTab(
         }
         subscriptions.isEmpty() -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
             Text(
-                "Нажмите колокольчик у выходящего аниме",
+                if (com.anipulse.app.data.StorageHealth.temporary.value)
+                    "Уведомления о сериях приостановлены. Во временном режиме подписки недоступны."
+                else "Нажмите колокольчик у выходящего аниме",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )

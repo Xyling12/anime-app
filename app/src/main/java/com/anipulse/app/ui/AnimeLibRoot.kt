@@ -6,6 +6,10 @@ import com.anipulse.app.ui.common.tvOverscanSafe
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -41,10 +45,13 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.VideoLibrary
@@ -71,6 +78,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -107,6 +115,55 @@ private val tabs = listOf(
 private val mainTabRoutes = tabs.mapTo(HashSet()) { it.route }
 
 internal fun isMainTabRoute(route: String?): Boolean = route != null && route in mainTabRoutes
+
+internal enum class RootNotice { TEMPORARY, EXPIRED, NONE }
+
+internal fun rootNotice(route: String?, temporary: Boolean, sessionExpired: Boolean): RootNotice = when {
+    !isMainTabRoute(route) -> RootNotice.NONE
+    temporary -> RootNotice.TEMPORARY
+    sessionExpired -> RootNotice.EXPIRED
+    else -> RootNotice.NONE
+}
+
+@Composable
+private fun TemporaryStorageBanner(expanded: Boolean, onToggle: () -> Unit) {
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .tvFocusHighlight(shape, scaleFocused = 1f)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.errorContainer)
+            .clickable(
+                role = Role.Button,
+                onClickLabel = if (expanded) "Свернуть предупреждение" else "Подробнее о временном режиме",
+                onClick = onToggle,
+            )
+            .semantics {
+                liveRegion = LiveRegionMode.Polite
+                stateDescription = if (expanded) "Развёрнуто" else "Свёрнуто"
+            }
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val color = MaterialTheme.colorScheme.onErrorContainer
+        Column(Modifier.weight(1f)) {
+            Text("Временный режим", color = color, style = MaterialTheme.typography.titleSmall)
+            if (expanded) {
+                Text(
+                    "Новый прогресс и изменения в «Моём» хранятся до закрытия приложения. " +
+                        "Исходные файлы сохранены. Разблокируйте устройство и полностью перезапустите AniPulse. " +
+                        "Не очищайте данные приложения.",
+                    color = color,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+        Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, tint = color)
+    }
+}
 
 internal fun shouldShowMainNavigation(route: String?): Boolean = route != "player"
 
@@ -269,6 +326,11 @@ fun AnimeLibRoot(
 
         val announcement by menuViewModel.activeAnnouncement.collectAsState()
         val sessionExpired by menuViewModel.sessionExpired.collectAsState()
+        val temporary by com.anipulse.app.data.StorageHealth.temporary.collectAsState()
+        val notice = rootNotice(currentTab?.route, temporary, sessionExpired)
+        val config = LocalConfiguration.current
+        val compact = config.screenHeightDp < 480 || config.fontScale > 1.4f
+        var storageExpanded by remember(temporary, compact) { mutableStateOf(!compact) }
         val adaptive = com.anipulse.app.ui.common.rememberAdaptiveLayout()
         val isPlayerRoute = currentDestination?.route == "player"
 
@@ -454,7 +516,9 @@ fun AnimeLibRoot(
                 .padding(contentPadding)
                 .then(if (hasBottomNavOnNested) Modifier.consumeWindowInsets(contentPadding) else Modifier),
         ) {
-            if (currentTab != null && sessionExpired) {
+            if (notice == RootNotice.TEMPORARY) {
+                TemporaryStorageBanner(storageExpanded) { storageExpanded = !storageExpanded }
+            } else if (notice == RootNotice.EXPIRED) {
                 SessionExpiredBanner(
                     onSignIn = {
                         menuViewModel.dismissSessionExpired()
@@ -464,7 +528,7 @@ fun AnimeLibRoot(
                     onDismiss = { menuViewModel.dismissSessionExpired() },
                 )
             }
-            if (currentTab?.route == "home") {
+            if (!temporary && currentTab?.route == "home") {
                 announcement?.let { ann ->
                     AnnouncementBanner(
                         ann = ann,

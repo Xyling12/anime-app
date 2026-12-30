@@ -504,19 +504,23 @@ class MainActivity : ComponentActivity() {
         if (switchingAccount) {
             settings.clearAuth()
             com.anipulse.app.data.PlayerUiPrefs.clearAccountScopedData(appCtx)
-            com.anipulse.app.notify.NotifyWorker.syncSchedule(appCtx, false)
-            runCatching { appCtx.deleteSharedPreferences("anipulse_notify_state") }
+            if (!com.anipulse.app.data.StorageHealth.temporary.value) {
+                com.anipulse.app.notify.NotifyWorker.syncSchedule(appCtx, false)
+                runCatching { appCtx.deleteSharedPreferences("anipulse_notify_state") }
+            }
         }
 
         OAUTH_COMMIT_SCOPE.launch(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
             if (switchingAccount) {
                 runCatching { syncRepository.get().clearLocalData() }
-                runCatching { okHttpClient.get().cache?.evictAll() }
                 runCatching { coil.Coil.imageLoader(appCtx).memoryCache?.clear() }
-                runCatching { coil.Coil.imageLoader(appCtx).diskCache?.clear() }
-                runCatching { videoCache.get().clear() }
-                runCatching { com.anipulse.app.data.CrashReporter.clearPendingCrash(appCtx) }
-                runCatching { downloadManager.get().cancelAllActiveDownloads() }
+                if (!com.anipulse.app.data.StorageHealth.temporary.value) {
+                    runCatching { okHttpClient.get().cache?.evictAll() }
+                    runCatching { coil.Coil.imageLoader(appCtx).diskCache?.clear() }
+                    runCatching { videoCache.get().clear() }
+                    runCatching { com.anipulse.app.data.CrashReporter.clearPendingCrash(appCtx) }
+                    runCatching { downloadManager.get().cancelAllActiveDownloads() }
+                }
             }
             settings.authToken = token
             settings.authNick = nick

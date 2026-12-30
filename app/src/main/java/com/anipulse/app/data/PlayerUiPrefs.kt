@@ -47,8 +47,11 @@ object PlayerUiPrefs {
         activeProfileIdFlow.value = safe
     }
 
-    private fun prefs(context: Context) =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val session by lazy { SessionPreferences() }
+
+    private fun prefs(context: Context): android.content.SharedPreferences =
+        if (StorageHealth.temporary.value) session
+        else context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun getAccentTheme(context: Context): String {
         val v = prefs(context).getString(KEY_ACCENT_THEME, "default").orEmpty().ifBlank { "default" }
