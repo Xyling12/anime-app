@@ -63,6 +63,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -79,6 +83,8 @@ import com.anipulse.app.data.shikimori.posterFor
 import com.anipulse.app.data.shikimori.posterPreviewOf
 import com.anipulse.app.ui.common.WidthClass
 import com.anipulse.app.ui.common.rememberAdaptiveLayout
+import com.anipulse.app.ui.common.ScreenPollingEffect
+import com.anipulse.app.ui.common.rememberIsTv
 import com.anipulse.app.ui.common.rememberPosterPreferFull
 import com.anipulse.app.ui.common.rememberPosterRequest
 import kotlinx.coroutines.flow.collectLatest
@@ -96,6 +102,19 @@ fun CatalogScreen(
     val preferFull = rememberPosterPreferFull(adaptive.widthClass != WidthClass.COMPACT)
     var showSearchSuggestions by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
+    val isTv = rememberIsTv()
+    var openedId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var restoreId by remember { mutableStateOf<Long?>(null) }
+    val posterFocus = remember { FocusRequester() }
+    if (isTv) {
+        // Запрашиваем фокус только при возврате из карточки, после перехода навигации.
+        ScreenPollingEffect { active ->
+            if (active && openedId != null) {
+                restoreId = openedId
+                openedId = null
+            }
+        }
+    }
     LaunchedEffect(initialGenreId) {
         if (initialGenreId != null && initialGenreId > 0L) {
             viewModel.selectSingleGenre(initialGenreId)
@@ -497,6 +516,25 @@ fun CatalogScreen(
                     }
                 }
                 val uniqueItems = remember(state.items) { state.items.distinctBy { it.id } }
+                LaunchedEffect(restoreId, uniqueItems) {
+                    val id = restoreId ?: return@LaunchedEffect
+                    val index = uniqueItems.indexOfFirst { it.id == id }
+                    if (index >= 0) {
+                        // Номер строки мог измениться после обновления списка.
+                        if (gridState.layoutInfo.visibleItemsInfo.none { it.key == id }) {
+                            gridState.scrollToItem(index)
+                        }
+                        withFrameNanos { }
+                        if (gridState.layoutInfo.visibleItemsInfo.any { it.key == id }) {
+                            try {
+                                posterFocus.requestFocus()
+                            } catch (_: IllegalStateException) {
+                                // Карточку уже убрали из композиции при уходе со страницы.
+                            }
+                        }
+                    }
+                    restoreId = null
+                }
                 LazyVerticalGrid(
                     state = gridState,
                     columns = GridCells.Adaptive(155.dp),
@@ -509,8 +547,10 @@ fun CatalogScreen(
                             anime = anime,
                             pulseRating = state.pulseRatings[anime.id],
                             preferFull = preferFull,
+                            modifier = if (anime.id == restoreId) Modifier.focusRequester(posterFocus) else Modifier,
                             onClick = {
                                 if (state.searchQuery.isNotBlank()) viewModel.commitRecentSearch()
+                                if (isTv) openedId = anime.id
                                 onTitleClick(anime.id)
                             },
                         )
@@ -553,9 +593,10 @@ fun PosterCard(
     onClick: () -> Unit,
     pulseRating: Double? = null,
     preferFull: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .tvFocusHighlight(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick),

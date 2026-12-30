@@ -46,6 +46,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import com.anipulse.app.ui.common.ScreenPollingEffect
+import com.anipulse.app.ui.common.rememberIsTv
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -206,12 +212,35 @@ internal fun TitleHeaderSection(
                         val seconds = position / 1000
                         val seek = if (seconds > 0) " с %d:%02d".format(seconds / 60, seconds % 60) else ""
                         val shape = RoundedCornerShape(10.dp)
+                        val isTv = rememberIsTv()
+                        val playFocus = remember { FocusRequester() }
+                        var openedPlayer by rememberSaveable(animeId) { mutableStateOf(false) }
+                        if (isTv) {
+                            var restorePlay by remember { mutableStateOf(false) }
+                            ScreenPollingEffect { active ->
+                                if (active && openedPlayer) {
+                                    openedPlayer = false
+                                    restorePlay = true
+                                }
+                            }
+                            LaunchedEffect(restorePlay) {
+                                if (restorePlay) {
+                                    withFrameNanos { }
+                                    playFocus.requestFocus()
+                                    restorePlay = false
+                                }
+                            }
+                        }
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .tvFocusHighlight(shape)
                                 .clip(shape)
-                                .clickable { onPlayResume(episode) },
+                                .focusRequester(playFocus)
+                                .clickable {
+                                    if (isTv) openedPlayer = true
+                                    onPlayResume(episode)
+                                },
                             color = MaterialTheme.colorScheme.primaryContainer,
                             contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                             shape = shape,
