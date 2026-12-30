@@ -224,10 +224,16 @@ www.xn--c1acbe2apap.com {
 }
 
 xn--c1acbe2apap.com {
-	import security_headers
 	encode zstd gzip
 	header {
-		X-Frame-Options "SAMEORIGIN"
+		defer
+		?Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+		?X-Content-Type-Options "nosniff"
+		?X-Frame-Options "SAMEORIGIN"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		?Permissions-Policy "camera=(), microphone=(), geolocation=(self)"
+		-Server
+		-X-Powered-By
 	}
 	import block_sensitive
 	reverse_proxy 127.0.0.1:8101
@@ -241,8 +247,17 @@ www.xn----ftbdbf8asar.online {
 }
 
 xn----ftbdbf8asar.online {
-	import security_headers
 	encode zstd gzip
+	header {
+		defer
+		?Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+		?X-Content-Type-Options "nosniff"
+		?X-Frame-Options "SAMEORIGIN"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		?Permissions-Policy "camera=(), microphone=(), geolocation=(self)"
+		-Server
+		-X-Powered-By
+	}
 	import block_sensitive
 	reverse_proxy 127.0.0.1:8102
 }
@@ -255,9 +270,10 @@ www.maclencat.ru {
 }
 
 maclencat.ru {
+	encode zstd gzip
 	import security_headers
 	header {
-		Content-Security-Policy "default-src 'self'; frame-src 'self' https://vk.com https://*.vk.com https://mc.yandex.ru https://mc.yandex.com https://mc.yandex.by https://mc.yandex.kz blob:; script-src 'self' 'unsafe-inline' https://mc.yandex.ru https://mc.yandex.com https://mc.yandex.by https://mc.yandex.kz https://yastatic.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self' https://mc.yandex.ru https://mc.yandex.com https://mc.yandex.by https://mc.yandex.kz wss://mc.yandex.ru wss://mc.yandex.com; frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'"
+		Content-Security-Policy "default-src 'self'; frame-src 'self' https://vk.com https://*.vk.com https://mc.yandex.ru https://mc.yandex.com https://mc.yandex.by https://mc.yandex.kz blob:; child-src 'self' https://vk.com https://*.vk.com https://mc.yandex.ru https://mc.yandex.com https://mc.yandex.by https://mc.yandex.kz blob:; worker-src 'self' blob:; script-src 'self' 'unsafe-inline' https://mc.yandex.ru https://mc.yandex.com https://mc.yandex.by https://mc.yandex.kz https://yastatic.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self' https://mc.yandex.ru https://mc.yandex.com https://mc.yandex.by https://mc.yandex.kz wss://mc.yandex.ru wss://mc.yandex.com; frame-ancestors 'self' https://metrika.yandex.ru https://metrika.yandex.by https://metrika.yandex.kz https://metrika.yandex.com https://metrika.yandex.com.tr https://webvisor.com https://*.webvisor.com; base-uri 'self'; form-action 'self'; object-src 'none'"
 	}
 	reverse_proxy 127.0.0.1:8103
 }
@@ -266,10 +282,15 @@ maclencat.ru {
 # 6. TakerTap Mini App (app.xn--c1acbe2apap.com)
 # ------------------------------------------------------------------------------
 app.xn--c1acbe2apap.com {
-	import security_headers
 	import block_sensitive
 	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
 		X-Frame-Options "ALLOWALL"
+		-Server
+		-X-Powered-By
 	}
 	reverse_proxy 127.0.0.1:8080 {
 		flush_interval -1
@@ -412,6 +433,133 @@ mosttaxi.ru {
 		}
 		reverse_proxy 127.0.0.1:8104 {
 			header_up X-Real-IP {remote_host}
+		}
+	}
+}
+
+http://www.abonentcontrol.ru {
+	header -Server
+	redir https://abonentcontrol.ru{uri} permanent
+}
+
+www.abonentcontrol.ru {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		-Server
+	}
+	redir https://abonentcontrol.ru{uri} permanent
+}
+
+abonentcontrol.ru {
+	import block_sensitive
+	encode zstd gzip
+	log {
+		output file /var/log/caddy/abonentcontrol-access.log {
+			roll_size 10mb
+			roll_keep 5
+		}
+	}
+
+	@secret_uri path /m/* /api/master/* /reset-password/*
+	log_skip @secret_uri
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(self)"
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://mc.yandex.ru https://mc.yandex.com https://yastatic.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://mc.yandex.ru https://mc.yandex.com; font-src 'self' data:; connect-src 'self' https://mc.yandex.ru https://mc.yandex.com wss://mc.yandex.ru wss://mc.yandex.com; worker-src 'self' blob:; child-src 'self' blob: https://mc.yandex.ru https://mc.yandex.com; frame-src 'self' blob: https://mc.yandex.ru https://mc.yandex.com; manifest-src 'self'; frame-ancestors 'self' https://metrika.yandex.ru https://metrica.yandex.ru https://metrica.yandex.com https://*.webvisor.com; base-uri 'self'; form-action 'self'; object-src 'none'"
+		-Server
+		-Via
+		-X-Powered-By
+	}
+
+	@private_app path /app /app/* /login /login/* /register /register/* /forgot-password /forgot-password/* /reset-password /reset-password/* /api/*
+	header @private_app {
+		defer
+		X-Frame-Options "DENY"
+		Cache-Control "private, no-store, max-age=0"
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
+	}
+
+	@reset_path path /reset-password /reset-password/*
+	header @reset_path {
+		defer
+		Referrer-Policy "no-referrer"
+		Cache-Control "no-store"
+	}
+
+	@master_api path /api/master/*
+	header @master_api {
+		defer
+		Referrer-Policy "no-referrer"
+		Cache-Control "no-store"
+	}
+
+	@master_path path /m /m/*
+	header @master_path {
+		defer
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Cache-Control "no-store"
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
+	}
+
+	@master_sw path /sw-master.js /manifest-master.webmanifest
+	header @master_sw {
+		defer
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; connect-src 'self'; worker-src 'self'; object-src 'none'"
+	}
+
+	@next_static path /_next/static/*
+	header @next_static {
+		defer
+		?Cache-Control "public, max-age=31536000, immutable"
+	}
+
+	handle /api/internal/* {
+		respond "Not Found" 404
+	}
+
+	handle /api/early-access {
+		request_body {
+			max_size 16KB
+		}
+		reverse_proxy 127.0.0.1:8105 {
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Host {host}
+		}
+	}
+
+	handle /api/app/bank/* {
+		request_body {
+			max_size 6MB
+		}
+		reverse_proxy 127.0.0.1:8105 {
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Host {host}
+		}
+	}
+
+	handle /api/app/import {
+		request_body {
+			max_size 3MB
+		}
+		reverse_proxy 127.0.0.1:8105 {
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Host {host}
+		}
+	}
+
+	handle {
+		request_body {
+			max_size 1MB
+		}
+		reverse_proxy 127.0.0.1:8105 {
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Host {host}
 		}
 	}
 }

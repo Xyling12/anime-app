@@ -165,6 +165,9 @@ before(async () => {
       ...process.env,
       ANIPULSE_DATA_DIR: dataDir,
       ANIPULSE_PORT: String(port),
+      // Проверка модерации ниже требует фактического удаления просроченной записи.
+      // Сохранность файла без разрешения на очистку проверяет q2-data-retention.
+      ANIPULSE_RETENTION_MODE: 'apply',
       KODIK_TOKEN: 'test-token',
     },
     stdio: ['ignore', 'pipe', 'pipe'],

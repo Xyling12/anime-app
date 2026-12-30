@@ -28,12 +28,15 @@ function fixture(t) {
   return { root, dir, read, write, snapshot };
 }
 
-test('Q2: запущенный шлюз без флага оставляет журнал, apply чистит его до начала обслуживания', async t => {
+test('Q2: шлюз сохраняет журнал и жалобы в preview, apply очищает их до начала обслуживания', async t => {
   const { buildIsolatedGatewayEnv, verifyOutboundIsolation } = await import('../../scripts/ops-backup-drill.mjs');
   const log = lines([{ ts: Date.now() - 31 * DAY }, { ts: Date.now() }]);
+  const recent = { id: 2, createdAt: Date.now() };
+  const reports = { seq: 2, items: [{ id: 1, createdAt: Date.now() - 1096 * DAY }, recent] };
   const start = async mode => {
     const { dir, root, write, read } = fixture(t);
     write(audits[0], log);
+    write('reports.json', reports);
     const server = require('node:net').createServer();
     await new Promise((resolve, reject) => server.once('error', reject).listen(0, 'localhost', resolve));
     const port = server.address().port;
@@ -58,9 +61,11 @@ test('Q2: запущенный шлюз без флага оставляет ж�
       });
       assert.ok(output.includes('"mode":"' + (mode || 'preview') + '"'));
     } finally { await stopChildAndCleanup(child); }
+    assert.deepEqual(JSON.parse(read('reports.json')), mode === 'apply' ? { seq: 2, items: [recent] } : reports);
     return read(audits[0]);
   };
   assert.equal(await start(), log);
+  assert.equal(await start('preview'), log);
   assert.equal(await start('apply'), log.slice(log.indexOf('\n') + 1));
 });
 

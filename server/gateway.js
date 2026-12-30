@@ -2396,7 +2396,7 @@ const retention = require('./data-retention');
 function loadReports() {
   const all = retention.readComplaints(DATA_DIR);
   const { kept, counts } = retention.retainedComplaints(all.items, Date.now());
-  if (counts.removed && !counts.undated) {
+  if (process.env.ANIPULSE_RETENTION_MODE === 'apply' && counts.removed && !counts.undated) {
     all.items = kept;
     saveJson(REPORTS_FILE, all);
   }
