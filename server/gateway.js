@@ -2476,12 +2476,21 @@ function syncResponse(entry) {
     hiddenContinue: entry.hiddenContinue || {},
   };
 }
+// Старые клиенты не указывают профиль. Явный ID нельзя заменять основным
+// даже при конфликте между телом запроса и несколькими параметрами URL.
+function requestedSyncSlot(user, parsedUrl, body) {
+  const ids = parsedUrl.searchParams.getAll('profileId');
+  if (body?.profileId != null) ids.push(body.profileId);
+  if (ids.some(id => typeof id !== 'string')) return null;
+  const slot = resolveSyncSlotKey(user, ids.find(Boolean));
+  return ids.every(id => !id || id === slot.profileId) ? slot : null;
+}
+
 async function handleSync(req, res) {
   const user = authUser(req);
   if (!user) return jsonRes(res, 401, { error: 'auth' });
   const parsedUrl = new URL(req.url, 'http://local');
-  const resolveEntry = (targetUser, store, requestedPid) => {
-    const { profileId, slotKey } = resolveSyncSlotKey(targetUser, requestedPid);
+  const resolveEntry = (store, { profileId, slotKey }) => {
     store.users = store.users || {};
     const e = store.users[slotKey] || { progress: {}, favorites: {}, hiddenContinue: {} };
     e.progress = e.progress || {}; e.favorites = e.favorites || {};
@@ -2491,9 +2500,9 @@ async function handleSync(req, res) {
   if (req.method === 'GET') {
     const liveUser = loadUsersReadOnly()._byId.get(user.id);
     if (!liveUser) return jsonRes(res, 401, { error: 'auth' });
-    const requested = parsedUrl.searchParams.get('profileId');
-    const { profileId, entry } = resolveEntry(liveUser, loadJson(SYNC_FILE, { users: {} }), requested);
-    if (requested && profileId !== requested) return jsonRes(res, 409, { error: 'profile_not_found' });
+    const slot = requestedSyncSlot(liveUser, parsedUrl);
+    if (!slot) return jsonRes(res, 409, { error: 'profile_not_found' });
+    const { profileId, entry } = resolveEntry(loadJson(SYNC_FILE, { users: {} }), slot);
     return jsonRes(res, 200, { ...syncResponse(entry), profileId });
   }
   if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
@@ -2506,10 +2515,8 @@ async function handleSync(req, res) {
   const liveUser = loadUsersReadOnly()._byId.get(user.id);
   if (!liveUser) return jsonRes(res, 401, { error: 'auth' });
   // При записи нельзя подменять удалённый профиль основным, даже для старой вкладки.
-  const requestedPid = (body && body.profileId) || parsedUrl.searchParams.get('profileId');
-  if (requestedPid && resolveSyncSlotKey(liveUser, requestedPid).profileId !== requestedPid) {
-    return jsonRes(res, 409, { error: 'profile_not_found' });
-  }
+  const slot = requestedSyncSlot(liveUser, parsedUrl, body);
+  if (!slot) return jsonRes(res, 409, { error: 'profile_not_found' });
   // Старые клиенты не умеют делить запросы. До общего предела в 2 МиБ
   // обрабатываем весь их пакет, затем оставляем свежие записи штатной обрезкой.
   if (body?.batchVersion === 1 && ((Array.isArray(body.progress) && body.progress.length > 5000) ||
@@ -2520,11 +2527,7 @@ async function handleSync(req, res) {
   // Снапшот берём ПОСЛЕ await: взятый до него затирал бы записи параллельных
   // синхронизаций других аккаунтов целиком (lost update по всему файлу).
   const all = loadJson(SYNC_FILE, { users: {} });
-  const { profileId, slotKey, entry } = resolveEntry(
-    liveUser,
-    all,
-    requestedPid,
-  );
+  const { profileId, slotKey, entry } = resolveEntry(all, slot);
   const isMainProfile = profileId === 'main';
   const nowMs = Date.now();
   if (nowMs - (entry.rankingSamplesPrunedAt || 0) >= DAY_MS) {
@@ -4696,6 +4699,11 @@ async function handleImportShikimori(req, res) {
     return jsonRes(res, 400, { error: 'Укажите корректный ник на Shikimori (от 2 до 40 символов)' });
   }
   const includeHold = Boolean(b && b.includeHold);
+  const parsedUrl = new URL(req.url, 'http://local');
+  if (deletingUserIds.has(user.id)) return jsonRes(res, 409, { error: 'account_deleting' });
+  const beforeImport = loadUsersReadOnly()._byId.get(user.id);
+  if (!beforeImport || isBanned(beforeImport)) return jsonRes(res, 401, { error: 'Не авторизован' });
+  if (!requestedSyncSlot(beforeImport, parsedUrl, b)) return jsonRes(res, 409, { error: 'profile_not_found' });
 
   let shikiUser;
   try {
@@ -4744,7 +4752,9 @@ async function handleImportShikimori(req, res) {
   if (deletingUserIds.has(user.id)) return jsonRes(res, 409, { error: 'account_deleting' });
   const liveUser = loadUsersReadOnly()._byId.get(user.id);
   if (!liveUser || isBanned(liveUser)) return jsonRes(res, 401, { error: 'Не авторизован' });
-  const { profileId, slotKey } = resolveSyncSlotKey(liveUser, b && b.profileId);
+  const slot = requestedSyncSlot(liveUser, parsedUrl, b);
+  if (!slot) return jsonRes(res, 409, { error: 'profile_not_found' });
+  const { profileId, slotKey } = slot;
   const isMainProfile = profileId === 'main';
   const all = loadJson(SYNC_FILE, { users: {} });
   all.users = all.users || {};
@@ -4828,7 +4838,9 @@ async function handleMoments(req, res) {
       return jsonRes(res, 429, { error: 'rate limit' });
     }
     const filterAnimeId = Number(parsedUrl.searchParams.get('animeId') || '0');
-    const { profileId, slotKey } = resolveSyncSlotKey(fullUser, parsedUrl.searchParams.get('profileId'));
+    const slot = requestedSyncSlot(fullUser, parsedUrl);
+    if (!slot) return jsonRes(res, 409, { error: 'profile_not_found' });
+    const { profileId, slotKey } = slot;
     const all = loadJson(SYNC_FILE, { users: {} });
     const list = Array.isArray(all.users?.[slotKey]?.moments) ? all.users[slotKey].moments : [];
     const filtered = Number.isSafeInteger(filterAnimeId) && filterAnimeId > 0
@@ -4861,7 +4873,9 @@ async function handleMoments(req, res) {
     if (!Number.isSafeInteger(timeSec) || timeSec < 0 || timeSec > 86400) {
       return jsonRes(res, 400, { error: 'Некорректный таймкод' });
     }
-    const { profileId, slotKey } = resolveSyncSlotKey(liveUser, (b && b.profileId) || parsedUrl.searchParams.get('profileId'));
+    const slot = requestedSyncSlot(liveUser, parsedUrl, b);
+    if (!slot) return jsonRes(res, 409, { error: 'profile_not_found' });
+    const { profileId, slotKey } = slot;
     const moment = {
       id: crypto.randomBytes(6).toString('hex'),
       animeId,
@@ -4889,7 +4903,14 @@ async function handleMoments(req, res) {
       return jsonRes(res, 429, { error: 'Не так быстро' });
     }
     const idParam = String(parsedUrl.searchParams.get('id') || '').trim();
-    const b = idParam ? null : await readBody(req, 4096);
+    // ID момента может прийти в URL, а ID профиля в теле того же запроса.
+    const raw = await readRawBody(req, 4096);
+    if (req._bodyTooLarge) return jsonRes(res, 413, { error: 'payload too large' });
+    if (raw == null) return jsonRes(res, 400, { error: 'Некорректный запрос' });
+    let b;
+    if (raw.trim()) {
+      try { b = JSON.parse(raw); } catch { return jsonRes(res, 400, { error: 'Некорректный запрос' }); }
+    }
     if (deletingUserIds.has(user.id)) return jsonRes(res, 409, { error: 'account_deleting' });
     const targetId = idParam || String(b && b.id || '').trim();
     if (!/^[a-f0-9]{6,24}$/.test(targetId)) {
@@ -4897,7 +4918,9 @@ async function handleMoments(req, res) {
     }
     const liveUser = loadUsersReadOnly()._byId.get(user.id);
     if (!liveUser) return jsonRes(res, 401, { error: 'Не авторизован' });
-    const { profileId, slotKey } = resolveSyncSlotKey(liveUser, parsedUrl.searchParams.get('profileId') || (b && b.profileId));
+    const slot = requestedSyncSlot(liveUser, parsedUrl, b);
+    if (!slot) return jsonRes(res, 409, { error: 'profile_not_found' });
+    const { profileId, slotKey } = slot;
     const all = loadJson(SYNC_FILE, { users: {} });
     const entry = all.users && all.users[slotKey];
     if (entry && Array.isArray(entry.moments)) {
@@ -5834,7 +5857,9 @@ async function handleProfileAnalytics(req, res) {
   const fullUser = loadUsersReadOnly()._byId.get(user.id);
   if (!fullUser) return jsonRes(res, 401, { error: 'auth' });
   const sup = supporterPublicInfo(fullUser);
-  const { profileId, slotKey } = resolveSyncSlotKey(fullUser, parsedUrl.searchParams.get('profileId'));
+  const slot = requestedSyncSlot(fullUser, parsedUrl);
+  if (!slot) return jsonRes(res, 409, { error: 'profile_not_found' });
+  const { profileId, slotKey } = slot;
   const syncDb = loadJson(SYNC_FILE, { users: {} });
   const entry = (syncDb.users && syncDb.users[slotKey]) || { progress: {}, favorites: {} };
   const stats = calculateUserStats(user.id, entry, { period: 'all' });
@@ -5854,8 +5879,11 @@ async function handleProfileExport(req, res) {
     return jsonRes(res, 429, { error: 'Слишком много экспортов, подождите пару минут' });
   }
   const parsedUrl = new URL(req.url, 'http://local');
-  const fullUser = loadUsersReadOnly()._byId.get(user.id) || user;
-  const { profileId, slotKey } = resolveSyncSlotKey(fullUser, parsedUrl.searchParams.get('profileId'));
+  const fullUser = loadUsersReadOnly()._byId.get(user.id);
+  if (!fullUser) return jsonRes(res, 401, { error: 'auth' });
+  const slot = requestedSyncSlot(fullUser, parsedUrl);
+  if (!slot) return jsonRes(res, 409, { error: 'profile_not_found' });
+  const { profileId, slotKey } = slot;
   const syncDb = loadJson(SYNC_FILE, { users: {} });
   const entry = (syncDb.users && syncDb.users[slotKey]) || { progress: {}, favorites: {}, moments: [] };
   const favorites = Object.values(entry.favorites || {}).filter(f => f && !f.deleted && f.status !== 'none');

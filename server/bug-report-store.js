@@ -168,115 +168,98 @@ function loadBugReports(filePath, { sinceDays = 30, nowMs = Date.now() } = {}) {
   return out;
 }
 
-function summarizeBugReports(filePath, { sinceDays = 30, maxCrashes = 15, maxUsers = 25, nowMs = Date.now() } = {}) {
+// Сводка доступна дежурным и попадает в отчёты. Никаких свободных полей из журнала,
+// даже для старых записей, где идентификатор группы и версия могли быть произвольными.
+function reportVersion(value) {
+  const match = /^(\d{1,3}\.\d{1,3}\.\d{1,3})(?: *\((\d{1,5})\))?$/.exec(value);
+  if (!match) return 'unknown';
+  return match[1] + (match[2] ? ' (' + match[2] + ')' : '');
+}
+
+function reportDay(value) {
+  if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(value)) return '';
+  const time = Date.parse(value);
+  return Number.isFinite(time) ? new Date(time).toISOString().slice(0, 10) : '';
+}
+
+const KNOWN_CAUSES = new Set([
+  'IllegalStateException', 'IllegalArgumentException', 'NullPointerException',
+  'IndexOutOfBoundsException', 'ArrayIndexOutOfBoundsException', 'ClassCastException',
+  'OutOfMemoryError', 'StackOverflowError', 'UnsatisfiedLinkError', 'NoSuchMethodError',
+  'NoClassDefFoundError', 'SecurityException', 'IOException', 'SocketTimeoutException',
+  'UnknownHostException', 'SSLHandshakeException', 'SQLiteException', 'SQLiteFullException',
+  'SQLiteDatabaseCorruptException', 'PlaybackException', 'ExoPlaybackException',
+  'DecoderInitializationException', 'DecoderException', 'CodecException', 'RuntimeException',
+  'ConcurrentModificationException', 'ActivityNotFoundException', 'TransactionTooLargeException',
+]);
+
+function crashCategory(text) {
+  const lines = crashLines(text);
+  // При вложенных исключениях берём последнюю известную причину.
+  let cause = /\bANR\b/.test(text) ? 'ANR' : 'unknown';
+  for (const line of lines) {
+    const name = /^(?:Caused by:\s*)?(?:[\w.$]+[.$])?(\w+(?:Exception|Error))\b/.exec(line)?.[1];
+    if (KNOWN_CAUSES.has(name)) cause = name;
+  }
+  let area = 'unknown';
+  if (/android\.opengl\.|GLSurfaceView|\bEGL\b|No config chosen/i.test(text)) area = 'OpenGL';
+  else if (/androidx\.compose\.|Placement happened before lookahead|Key .* was already used/i.test(text)) area = 'Compose';
+  else if (/androidx\.media3\.|exoplayer|MediaCodec/i.test(text)) area = 'Media3';
+  else if (/androidx\.room\.|sqlite/i.test(text)) area = 'SQLite';
+  else if (/okhttp|java\.net\.|javax\.net\./i.test(text)) area = 'Network';
+  return { cause, area };
+}
+
+function summarizeBugReports(filePath, { sinceDays = 30, maxCrashes = 15, nowMs = Date.now() } = {}) {
   const items = loadBugReports(filePath, { sinceDays, nowMs });
   const byVersionMap = new Map();
   const crashGroups = new Map();
-  const userReports = [];
   let crashesCount = 0;
-
   for (const it of items) {
     const text = typeof it.text === 'string' ? it.text : '';
     const kind = it.kind === 'crash' || it.kind === 'user' ? it.kind : detectKind(text);
-    const ts = typeof it.ts === 'string' ? it.ts : '';
-    const rawAppVersion = typeof it.appVersion === 'string' ? it.appVersion : '';
-    const device = typeof it.device === 'string' ? it.device : '';
-    const osVersion = typeof it.osVersion === 'string' ? it.osVersion : '';
-    const contact = typeof it.contact === 'string' ? it.contact : '';
+    const raw = typeof it.appVersion === 'string' ? it.appVersion : '';
+    const version = reportVersion(kind === 'crash' ? extractAppVersion(raw, text) : raw);
+    byVersionMap.set(version, (byVersionMap.get(version) || 0) + 1);
+    if (kind !== 'crash') continue;
 
-    const version = kind === 'crash' ? extractAppVersion(rawAppVersion, text) : rawAppVersion;
-    const v = version || 'unknown';
-    if (v !== '__proto__' && v !== 'constructor' && v !== 'prototype') {
-      byVersionMap.set(v, (byVersionMap.get(v) || 0) + 1);
+    crashesCount++;
+    const day = typeof it.ts === 'string' ? reportDay(it.ts) : '';
+    const key = text ? computeFingerprint('crash', text) : 'crash:unknown';
+    let group = crashGroups.get(key);
+    if (!group) {
+      group = { fingerprint: key, ...crashCategory(text), count: 0, versions: new Set(), latestDay: '' };
+      crashGroups.set(key, group);
     }
-
-    if (kind === 'crash') {
-      crashesCount += 1;
-      // Пересчёт при чтении исправляет также сводки старых JSONL без перезаписи журнала.
-      const fallbackFp = typeof it.fingerprint === 'string' && it.fingerprint ? it.fingerprint : 'crash:unknown';
-      const key = text ? computeFingerprint('crash', text) : fallbackFp;
-      let g = crashGroups.get(key);
-      if (!g) {
-        g = {
-          fingerprint: key,
-          count: 0,
-          versions: new Set(),
-          devices: new Set(),
-          latestTs: ts,
-          sample: text ? crashLines(text).slice(0, 6).join('\n') : '',
-        };
-        crashGroups.set(key, g);
-      }
-      g.count += 1;
-      if (version) g.versions.add(version);
-      if (device) g.devices.add(`${device}${osVersion ? ' (' + osVersion + ')' : ''}`);
-      if (ts && (!g.latestTs || ts > g.latestTs)) {
-        g.latestTs = ts;
-        if (text) g.sample = crashLines(text).slice(0, 6).join('\n');
-      } else if (!g.sample && text) {
-        g.sample = crashLines(text).slice(0, 6).join('\n');
-      }
-    } else {
-      userReports.push({
-        id: it.id,
-        ts,
-        appVersion: rawAppVersion,
-        userId: it.userId ?? null,
-        device,
-        osVersion,
-        contact,
-        text,
-      });
-    }
+    group.count++;
+    group.versions.add(version);
+    if (day > group.latestDay) group.latestDay = day;
   }
 
   const topCrashes = Array.from(crashGroups.values())
-    .sort((a, b) => b.count - a.count || String(b.latestTs || '').localeCompare(String(a.latestTs || '')))
+    .sort((a, b) => b.count - a.count || b.latestDay.localeCompare(a.latestDay))
     .slice(0, maxCrashes)
-    .map(g => ({
-      fingerprint: g.fingerprint,
-      count: g.count,
-      versions: Array.from(g.versions),
-      devices: Array.from(g.devices).slice(0, 6),
-      latestTs: g.latestTs,
-      sample: g.sample,
-    }));
-
-  const recentUserReports = userReports
-    .sort((a, b) => String(b.ts || '').localeCompare(String(a.ts || '')))
-    .slice(0, maxUsers);
-
+    .map(g => ({ ...g, versions: Array.from(g.versions) }));
   return {
     total: items.length,
     crashes: crashesCount,
-    userReportsCount: userReports.length,
+    userReportsCount: items.length - crashesCount,
     byVersion: Object.fromEntries(byVersionMap),
     topCrashes,
-    recentUserReports,
   };
 }
 
 function formatSummaryText(summary) {
   const lines = [
-    `=== AniPulse Bug Reports Summary ===`,
-    `Всего: ${summary.total} (крашей: ${summary.crashes}, жалоб пользователей: ${summary.userReportsCount})`,
-    `По версиям: ${Object.entries(summary.byVersion).map(([k, v]) => `${k}: ${v}`).join(', ') || 'нет данных'}`,
+    '=== AniPulse · сводка сбоев ===',
+    'Всего: ' + summary.total + ' (крашей: ' + summary.crashes + ', жалоб пользователей: ' + summary.userReportsCount + ')',
+    'По версиям: ' + (Object.entries(summary.byVersion).map(([v, n]) => v + ': ' + n).join(', ') || 'нет данных'),
   ];
-  if (summary.recentUserReports.length) {
-    lines.push('', '--- Сообщения пользователей ---');
-    for (const r of summary.recentUserReports) {
-      const who = r.userId ? `ID:${r.userId}` : 'гость';
-      const meta = [String(r.ts || '').slice(0, 16), who, r.device, r.osVersion, r.appVersion].filter(Boolean).join(' | ');
-      lines.push(`• [${meta}] ${String(r.text || '').replace(/\s+/g, ' ').slice(0, 300)}`);
-    }
-  }
   if (summary.topCrashes.length) {
-    lines.push('', '--- Топ крашей ---');
+    lines.push('', '--- Частые сбои ---');
     for (const c of summary.topCrashes) {
-      lines.push(`• x${c.count} [${c.fingerprint}] верс: ${c.versions.join(', ') || '?'} | посл: ${String(c.latestTs || '').slice(0, 16)} | устр: ${c.devices.join(', ')}`);
-      for (const sl of String(c.sample || '').split('\n').filter(Boolean).slice(0, 4)) {
-        lines.push('    ' + sl.slice(0, 180));
-      }
+      lines.push('• x' + c.count + ' ' + c.cause + ' / ' + c.area + ' [' + c.fingerprint + '] ' +
+        c.versions.join(', ') + ' · ' + (c.latestDay || 'дата неизвестна'));
     }
   }
   return lines.join('\n');

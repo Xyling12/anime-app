@@ -742,7 +742,10 @@ test('L-05: analytics-store and bug-report-store ignore Object.prototype keys li
     bugReportStore.recordBugReport(bFile, bugReportStore.buildBugReportRecord({ text: 'test bug', appVersion: 'toString' }));
     bugReportStore.recordBugReport(bFile, bugReportStore.buildBugReportRecord({ text: 'test bug 2', appVersion: 'constructor' }));
     const bSum = bugReportStore.summarizeBugReports(bFile);
-    assert.equal(bSum.byVersion.toString, 1);
+    // Сводка допускает только номера версий. Оба произвольных ключа учитываются без вывода текста.
+    assert.equal(bSum.byVersion.unknown, 2);
+    assert.deepEqual(Object.keys(bSum.byVersion), ['unknown']);
+    assert.equal(Object.hasOwn(bSum.byVersion, 'toString'), false);
     assert.equal(Object.hasOwn(bSum.byVersion, 'constructor'), false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

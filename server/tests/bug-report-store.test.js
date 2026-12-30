@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 
 const store = require('../bug-report-store');
 const { stopChildAndCleanup } = require('./_cleanup');
@@ -121,10 +121,13 @@ test('bug-report-store classifies crashes vs user reports and groups identical s
   assert.equal(summary.userReportsCount, 1);
   assert.equal(summary.topCrashes.length, 1);
   assert.equal(summary.topCrashes[0].count, 2);
-  assert.equal(summary.recentUserReports[0].text, 'я немогу создать акк на телике');
+  assert.equal(summary.topCrashes[0].cause, 'IllegalStateException');
+  assert.equal(summary.topCrashes[0].area, 'Compose');
+  assert.equal(store.loadBugReports(file, { nowMs: now }).find(r => r.kind === 'user').text, userMsg.text);
 
   const formatted = store.formatSummaryText(summary);
-  assert.match(formatted, /YandexModule2-00001/);
+  assert.doesNotMatch(formatted, /YandexModule2-00001|TECNO KL6|M2101K6G|создать акк/);
+  assert.match(formatted, /IllegalStateException \/ Compose/);
   assert.match(formatted, /x2/);
 
   fs.rmSync(dir, { recursive: true, force: true });
@@ -270,22 +273,73 @@ test('ошибки чтения: отсутствующий файл, катал
   assert.equal(summary.topCrashes.length, 2);
   assert.equal(summary.topCrashes[0].count, 2);
   assert.deepEqual(summary.topCrashes[0].versions, ['1.2.1 (37)']);
-  assert.equal(summary.topCrashes[0].latestTs, validCrash.ts);
+  assert.equal(summary.topCrashes[0].latestDay, validCrash.ts.slice(0, 10));
+  assert.equal(summary.topCrashes[0].area, 'OpenGL');
   assert.equal(summary.byVersion['1.2.1 (37)'], 2);
   assert.equal(summary.byVersion['1.2.12 (48)'], 1);
 
   const formatted = store.formatSummaryText(summary);
   assert.match(formatted, /Всего: 5 \(крашей: 3, жалоб пользователей: 2\)/);
   assert.match(formatted, /x2/);
-  assert.match(formatted, /Не открывается серия/);
+  assert.doesNotMatch(formatted, /Не открывается серия/);
 
   // anonymizeUser не падает на битых и необъектных строках JSONL
   const anonymized = store.anonymizeUser(file, 77);
   assert.equal(anonymized, 1);
-  const afterAnon = store.summarizeBugReports(file, { sinceDays: 30, nowMs: now });
-  const anonUser = afterAnon.recentUserReports.find(r => r.text === 'Не открывается серия');
+  const afterAnon = store.loadBugReports(file, { sinceDays: 30, nowMs: now });
+  const anonUser = afterAnon.find(r => r.text === 'Не открывается серия');
   assert.equal(anonUser.userId, null);
   assert.equal(anonUser.contact, '');
+});
+
+test('диагностика CLI оставляет только агрегаты и известные причины в тексте и JSON', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'anipulse-summary-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'reports.jsonl');
+  const marker = 'PrivateFixture';
+  const fields = {
+    id: marker, contact: marker + '@example.invalid', device: marker, osVersion: marker,
+    userId: 937146285, appVersion: '1.2.3 ' + marker, fingerprint: marker, ts: marker,
+  };
+  const crash = {
+    ...fields, kind: 'crash', ts: '2022-01-03T01:02:03.456Z',
+    text: '[CRASH] AniPulse v1.2.7 (39)\njava.lang.RuntimeException: ' + marker +
+      '\nCaused by: java.lang.OutOfMemoryError: ' + marker + '\n at test.' + marker + '.x(Test.kt:7)',
+  };
+  const rows = [
+    { ...fields, kind: 'user', text: marker },
+    { ...fields, kind: 'crash' },
+    { ...fields, kind: 'crash', text: '[CRASH] ' + marker + 'Exception: ' + marker },
+    crash, crash,
+  ];
+  const original = rows.map(row => JSON.stringify(row)).join('\n') + '\n';
+  fs.writeFileSync(file, original);
+  const run = (...args) => {
+    const result = spawnSync(process.execPath, [require.resolve('../bug-report-store'), '--file', file, ...args],
+      { encoding: 'utf8', windowsHide: true, timeout: 10000 });
+    assert.equal(result.status, 0);
+    assert.equal(result.stderr, '');
+    assert.doesNotMatch(result.stdout, /PrivateFixture|937146285|01:02:03|@example\.invalid/);
+    return result.stdout;
+  };
+  const text = run('--all');
+  assert.match(text, /x2 OutOfMemoryError/);
+  assert.match(text, /1\.2\.7 \(39\)/);
+  const result = JSON.parse(run('--json', '--all'));
+  assert.deepEqual(Object.keys(result).sort(), ['byVersion', 'crashes', 'topCrashes', 'total', 'userReportsCount']);
+  assert.equal(result.total, 5);
+  assert.equal(result.userReportsCount, 1);
+  assert.deepEqual(result.byVersion, { unknown: 3, '1.2.7 (39)': 2 });
+  assert.equal(result.topCrashes.length, 3);
+  assert.equal(result.topCrashes[0].count, 2);
+  assert.equal(result.topCrashes[0].cause, 'OutOfMemoryError');
+  assert.equal(result.topCrashes[0].latestDay, '2022-01-03');
+  for (const group of result.topCrashes) {
+    assert.deepEqual(Object.keys(group).sort(), ['area', 'cause', 'count', 'fingerprint', 'latestDay', 'versions']);
+    assert.match(group.fingerprint, /^crash:(?:[a-f0-9]{12}|unknown)$/);
+  }
+  assert.equal(JSON.parse(run('--days', '30', '--json')).total, 3);
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
 });
 
 test('версия при обновлении приложения атрибутируется по заголовку краша при записи и чтении', t => {
