@@ -87,6 +87,7 @@ before(async () => {
       ANIPULSE_PORT: String(p),
       KODIK_TOKEN: 'test',
       ANIPULSE_SYNC_WRITE_DELAY_MS: '0',
+      ANIPULSE_SKIP_MX_CHECK: '1',
       YOOMONEY_SECRET: fixtureKey,
       YOOMONEY_RECEIVER: '4100119648189567',
     },
@@ -121,9 +122,9 @@ test('donate unit helpers validate labels, durations, signatures and monthly cou
   assert.equal(supporterDaysForAmount(50), 8);
   assert.equal(supporterDaysForAmount(100), 15);
   assert.equal(supporterDaysForAmount(199), 30);
-  assert.equal(supporterDaysForAmount(250), 38);
-  assert.equal(supporterDaysForAmount(500), 75);
-  assert.equal(supporterDaysForAmount(1500), 226);
+  assert.equal(supporterDaysForAmount(250), 40);
+  assert.equal(supporterDaysForAmount(500), 90);
+  assert.equal(supporterDaysForAmount(1500), 365);
   assert.equal(supporterDaysForAmount(2500), 365);
 
   const validLegacy = {
@@ -250,7 +251,7 @@ test('YooMoney webhook grants supporter status, syncs across endpoints and stays
   const meBefore = await api('/alapi/auth/me', 'GET', null, tokenUser1);
   assert.equal(meBefore.json.supporter.active, false);
 
-  // 4. Реальный платёж на 250 ₽ начисляет 75 дней статуса и легендарную ачивку patron
+  // 4. Синтетический платёж на 250 ₽ начисляет 40 дней статуса и достижение patron.
   const realPayload = {
     notification_type: 'card-incoming',
     operation_id: 'ym-op-777',
@@ -271,7 +272,7 @@ test('YooMoney webhook grants supporter status, syncs across endpoints and stays
   assert.equal(okRes.status, 200);
   const okJson = await okRes.json();
   assert.equal(okJson.grantedUserId, 1);
-  assert.equal(okJson.days, 38);
+  assert.equal(okJson.days, 40);
 
   const meAfter = await api('/alapi/auth/me', 'GET', null, tokenUser1);
   assert.equal(meAfter.json.supporter.active, true);
@@ -373,7 +374,7 @@ test('YooMoney 2026 HMAC-SHA256 sign verification matches official vector and gr
   const body = await res.json();
   assert.equal(body.ok, true);
   assert.equal(body.grantedUserId, 1);
-  assert.equal(body.days, 38);
+  assert.equal(body.days, 40);
 });
 
 test('buildDonateSummary computes aggregate monthly goal progress and legend tier without leaking personal amounts', () => {
@@ -431,10 +432,10 @@ test('unified timed Keeper revokes status, theme, banner, board and TG tag immed
   } = require('../donate');
 
   const now = Date.UTC(2026, 11, 21, 12, 0, 0);
-  // 1. Оплаченный Хранитель на 500 ₽ получает 75 дней (без patronPermanent)
+  // 1. Оплаченный Хранитель на 500 ₽ получает 90 дней (без patronPermanent)
   const u = { id: 99, nick: 'TimedKeeper', avatar: 1, supporterFrame: 'none' };
   const granted = applyPatronGrant(u, { amountRub: 500, nowMs: now });
-  assert.equal(granted.plusBonusDays, 75);
+  assert.equal(granted.plusBonusDays, 90);
   assert.equal(granted.patronActive, true);
   assert.equal(u.patronPermanent, false);
 
@@ -659,11 +660,205 @@ test('SUP-01: /alapi/donate/pay promises «Хранитель» only when amount
   const html199Plan = await fetchPayHtml('sum=199&plan=plus1m', tokenUser1);
   assert.match(html199Plan, /SupporterFan/);
   assert.match(html199Plan, /Хранитель.*1 месяц/);
+  assert.match(html199Plan, /30 дн\./);
+  for (const [amount, days] of [[50, 8], [499, 90], [500, 90], [699, 135], [900, 180], [1491, 365]]) {
+    const html = await fetchPayHtml(`sum=${amount}&plan=don`, tokenUser1);
+    assert.ok(html.includes(`>${days} дн.</strong>`), `Срок до оплаты при сумме ${amount}`);
+  }
 
   // Без авторизации (гость): для 10, 49, 50 и 199 ₽ нет ни имени получателя, ни обещания «Хранитель».
   for (const sum of [10, 49, 50, 199]) {
     const html = await fetchPayHtml(`sum=${sum}&plan=don`, null);
     assert.doesNotMatch(html, /SupporterFan/);
     assert.doesNotMatch(html, /Хранитель/, `guest sum=${sum} must not promise Хранитель`);
+  }
+});
+
+test('Хранитель: подписанная сумма до комиссии, допуск тарифа и повтор уведомления', async () => {
+  for (const [net, gross, label, expectedDays] of [
+    ['48.50', '50.00', 'don', 8],
+    ['49.99', null, 'don', 0],
+    ['475.00', null, 'don', 85],
+    ['475.00', null, 'plus3m', 90],
+    ['474.99', null, 'plus3m', 85],
+    ['970.00', '1000.00', 'plus3m', 212],
+    ['1415.00', null, 'plus1y', 365],
+  ]) {
+    const payload = {
+      notification_type: 'card-incoming',
+      operation_id: 'local-duration-' + label + '-' + net,
+      amount: net,
+      ...(gross === null ? {} : { withdraw_amount: gross }),
+      currency: '643',
+      datetime: new Date().toISOString(),
+      sender: '',
+      codepro: 'false',
+      label: 'ap_1_' + label,
+    };
+    payload.sign = computeYooMoneySign(payload, fixtureKey);
+    async function notify() {
+      const response = await fetch(baseUrl + '/alapi/donate/yoomoney-webhook', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams(payload).toString(),
+      });
+      assert.equal(response.status, 200);
+      return response.json();
+    }
+    const result = await notify();
+    assert.equal(result.ok, true);
+    assert.equal(result.days, expectedDays, label + ' ' + net);
+    assert.equal((await notify()).duplicate, true);
+  }
+});
+
+test('Q2-B5 (КП-3): unlinking deleted user donations preserves monthlyCollectedRub, operationsThisMonth, and monthlySupporters without flipping showMonthlyCount or counting guests', async () => {
+  const { unlinkDonationsForUser } = require('../account-deletion');
+  const now = Date.UTC(2026, 11, 15, 12, 0, 0);
+
+  // Сценарий 1: 4 человека, 5 платежей, первый платил дважды ([1, 1, 2, 3, 4] по 100 ₽, без активных Хранителей)
+  const db5 = {
+    operations: {
+      op1: { operationId: 'op1', userId: 1, grantedUserId: 1, amount: 100, withdrawAmount: 100, at: now - 5000, paidAt: now - 5000, provider: 'yoomoney' },
+      op2: { operationId: 'op2', userId: 1, grantedUserId: 1, amount: 100, withdrawAmount: 100, at: now - 4000, paidAt: now - 4000, provider: 'yoomoney' },
+      op3: { operationId: 'op3', userId: 2, grantedUserId: 2, amount: 100, withdrawAmount: 100, at: now - 3000, paidAt: now - 3000, provider: 'yoomoney' },
+      op4: { operationId: 'op4', userId: 3, grantedUserId: 3, amount: 100, withdrawAmount: 100, at: now - 2000, paidAt: now - 2000, provider: 'yoomoney' },
+      op5: { operationId: 'op5', userId: 4, grantedUserId: 4, amount: 100, withdrawAmount: 100, at: now - 1000, paidAt: now - 1000, provider: 'yoomoney' },
+    },
+    history: [
+      { operationId: 'op1', userId: 1, grantedUserId: 1, amount: 100, withdrawAmount: 100, at: now - 5000, paidAt: now - 5000, provider: 'yoomoney' },
+      { operationId: 'op2', userId: 1, grantedUserId: 1, amount: 100, withdrawAmount: 100, at: now - 4000, paidAt: now - 4000, provider: 'yoomoney' },
+      { operationId: 'op3', userId: 2, grantedUserId: 2, amount: 100, withdrawAmount: 100, at: now - 3000, paidAt: now - 3000, provider: 'yoomoney' },
+      { operationId: 'op4', userId: 3, grantedUserId: 3, amount: 100, withdrawAmount: 100, at: now - 2000, paidAt: now - 2000, provider: 'yoomoney' },
+      { operationId: 'op5', userId: 4, grantedUserId: 4, amount: 100, withdrawAmount: 100, at: now - 1000, paidAt: now - 1000, provider: 'yoomoney' },
+    ],
+  };
+
+  const before5 = buildDonateSummary([], db5, { nowMs: now });
+  assert.equal(before5.monthlyCollectedRub, 500);
+  assert.equal(before5.operationsThisMonth, 5);
+  assert.equal(before5.monthlySupporters, 4);
+  assert.equal(before5.showMonthlyCount, false);
+  assert.equal(before5.guestOperationsThisMonth, 0);
+  assert.equal(before5.accountsThisMonth, 4);
+  assert.equal(before5.activeKeepersCount, 0);
+
+  const unlinkRes = unlinkDonationsForUser(db5, 1);
+  assert.equal(unlinkRes.changed, true);
+  assert.match(unlinkRes.unlinkedGroup, /^del_[0-9a-f]{16}$/);
+
+  // Оба контейнера (operations и history) отвязаны синхронно с одним unlinkedGroup
+  for (const opId of ['op1', 'op2']) {
+    assert.equal(db5.operations[opId].userId, null);
+    assert.equal(db5.operations[opId].grantedUserId, null);
+    assert.equal(db5.operations[opId].unlinkedAccount, true);
+    assert.equal(db5.operations[opId].unlinkedGroup, unlinkRes.unlinkedGroup);
+    const h = db5.history.find((item) => item.operationId === opId);
+    assert.equal(h.userId, null);
+    assert.equal(h.grantedUserId, null);
+    assert.equal(h.unlinkedAccount, true);
+    assert.equal(h.unlinkedGroup, unlinkRes.unlinkedGroup);
+  }
+  // Платежи других пользователей не затронуты
+  assert.equal(db5.operations.op3.userId, 2);
+  assert.equal(db5.operations.op4.userId, 3);
+  assert.equal(db5.operations.op5.userId, 4);
+
+  const after5 = buildDonateSummary([], db5, { nowMs: now });
+  assert.equal(after5.monthlyCollectedRub, 500);
+  assert.equal(after5.operationsThisMonth, 5);
+  assert.equal(after5.monthlySupporters, 4, 'monthlySupporters must NOT grow 4 -> 5 after unlinking');
+  assert.equal(after5.showMonthlyCount, false, 'showMonthlyCount must NOT flip false -> true');
+  assert.equal(after5.guestOperationsThisMonth, 0, 'unlinked account payments must NOT become guest operations');
+  assert.equal(after5.accountsThisMonth, 3);
+  assert.equal(after5.activeKeepersCount, 0);
+
+  // Повторный вызов идемпотентен
+  const replayRes = unlinkDonationsForUser(db5, 1);
+  assert.equal(replayRes.changed, false);
+
+  // Сценарий 2: один человек платил дважды ([1, 1] по 100 ₽)
+  const db2 = {
+    operations: {
+      s1: { operationId: 's1', userId: 1, grantedUserId: 1, amount: 100, at: now - 2000, paidAt: now - 2000, provider: 'yoomoney' },
+      s2: { operationId: 's2', userId: 1, grantedUserId: 1, amount: 100, at: now - 1000, paidAt: now - 1000, provider: 'yoomoney' },
+    },
+    history: [
+      { operationId: 's1', userId: 1, grantedUserId: 1, amount: 100, at: now - 2000, paidAt: now - 2000, provider: 'yoomoney' },
+      { operationId: 's2', userId: 1, grantedUserId: 1, amount: 100, at: now - 1000, paidAt: now - 1000, provider: 'yoomoney' },
+    ],
+  };
+  unlinkDonationsForUser(db2, 1);
+  const after2 = buildDonateSummary([], db2, { nowMs: now });
+  assert.equal(after2.monthlyCollectedRub, 200);
+  assert.equal(after2.operationsThisMonth, 2);
+  assert.equal(after2.monthlySupporters, 1);
+  assert.equal(after2.showMonthlyCount, false);
+  assert.equal(after2.guestOperationsThisMonth, 0);
+  assert.equal(after2.accountsThisMonth, 0);
+
+  // Отрицательный контроль: запись с unlinkedAccount: true БЕЗ unlinkedGroup НЕ падает в op:${operationId}
+  const legacyUnlinked = buildDonateSummary([], {
+    history: [
+      { operationId: 'leg-1', userId: null, unlinkedAccount: true, amount: 100, at: now - 2000 },
+      { operationId: 'leg-2', userId: null, unlinkedAccount: true, amount: 100, at: now - 1000 },
+    ],
+  }, { nowMs: now });
+  assert.equal(legacyUnlinked.monthlySupporters, 1);
+  assert.equal(legacyUnlinked.guestOperationsThisMonth, 0);
+  assert.equal(legacyUnlinked.accountsThisMonth, 0);
+
+  // Живая проверка идемпотентности вебхука ЮMoney после удаления аккаунта
+  const delPass = 'Kp3DeletePass-2026!'; // gitleaks:allow
+  const regKp3 = await api('/alapi/auth/register', 'POST', {
+    nick: 'Kp3Donor',
+    email: 'kp3donor@anipulse-fixture.org',
+    password: delPass,
+    acceptTerms: true,
+    privacyConsent: true,
+  });
+  assert.equal(regKp3.status, 200);
+  const kp3Uid = regKp3.json.userId;
+  const kp3Token = regKp3.json.token;
+
+  const ops = ['ym-kp3-op-1', 'ym-kp3-op-2'];
+  const payloads = ops.map((opId) => {
+    const p = {
+      notification_type: 'card-incoming',
+      operation_id: opId,
+      amount: '100.00',
+      withdraw_amount: '100.00',
+      currency: '643',
+      datetime: new Date().toISOString(),
+      sender: '',
+      codepro: 'false',
+      label: `ap_${kp3Uid}_don`,
+    };
+    p.sign = computeYooMoneySign(p, fixtureKey);
+    return p;
+  });
+  for (const p of payloads) {
+    const r = await fetch(baseUrl + '/alapi/donate/yoomoney-webhook', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams(p).toString(),
+    });
+    assert.equal(r.status, 200);
+    assert.equal((await r.json()).grantedUserId, kp3Uid);
+  }
+
+  const delRes = await api('/alapi/auth/delete-account', 'POST', { confirm: 'DELETE', password: delPass }, kp3Token);
+  assert.equal(delRes.status, 200);
+
+  // Повторный вебхук по любому из двух operation_id удалённого пользователя обязан отклоняться как дубль
+  for (const p of payloads) {
+    const dup = await fetch(baseUrl + '/alapi/donate/yoomoney-webhook', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams(p).toString(),
+    });
+    assert.equal(dup.status, 200);
+    const dupJson = await dup.json();
+    assert.equal(dupJson.duplicate, true);
   }
 });

@@ -194,6 +194,9 @@ anipulsetv.ru {
 			flush_interval -1
 		}
 	}
+	handle /alapi/internal/flush {
+		respond 403
+	}
 	handle /alapi/* {
 		request_body {
 			max_size 3MB
@@ -288,6 +291,9 @@ app.xn--c1acbe2apap.com {
 			header_up -X-Anipulse-Edge-Secret
 			header_up -X-Anipulse-Client-IP
 		}
+	}
+	handle /alapi/internal/flush {
+		respond 403
 	}
 	handle /alapi/* {
 		header X-Robots-Tag "noindex, nofollow"

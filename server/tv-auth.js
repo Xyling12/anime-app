@@ -110,7 +110,7 @@ function createTvAuthHandlers({
       return jsonRes(res, 403, { status: 'denied', error: 'Аккаунт недоступен' });
     }
     const token = makeToken(user.id);
-    return jsonRes(res, 200, { status: 'approved', token, nick: user.nick, email: user.email });
+    return jsonRes(res, 200, { status: 'approved', token, userId: user.id, nick: user.nick, email: user.email });
   }
 
   async function handleTvLoginApprove(req, res) {

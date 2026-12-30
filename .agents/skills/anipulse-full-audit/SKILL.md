@@ -26,13 +26,14 @@ description: >-
 3. **Protected Android Files (Read-Only During Audit)**:
    - Never edit `SettingsStore.kt`, `AppDatabase.kt`, `DatabaseKey.kt`, `AppIntegrity.kt`, `AnimeLibApp.kt`, `MainActivity.kt`, `network_security_config.xml`, `AndroidManifest.xml`, `proguard-rules.pro`, or `app/build.gradle.kts` without explicit owner confirmation.
 4. **Monolith Decomposition Protocol (`gateway.js`, `PlayerScreen.kt`, `ProfileScreen.kt`, `Player.tsx`, CSS)**:
-   - **API Gateway (`anime-app/server/gateway.js`)**: Whenever extracting ANY new `server/<module>.js` file, you MUST update all 3 in the same commit:
+   - **API Gateway (`anime-app/server/gateway.js`)**: Whenever extracting ANY new `server/<module>.js` file, you MUST update all 4 in the same commit:
      1. `server/deploy/anipulse-gateway.security.conf` (`ReadOnlyPaths`);
      2. `server/deploy/check-deploy-drift.sh` (`compare_host`);
-     3. `server/deploy/DEPLOY.md` (module list).
-     Verify immediately with `scripts/audit-baseline.ps1` + `scripts/security-check.ps1 -Strict` + `node --test "server/tests/*.test.js"`.
+     3. `server/deploy/DEPLOY.md` (module list & `MODULES="..."`);
+     4. `docs/PRODUCT_INVENTORY.md` (inventory anchor `app:server/<module>.js`).
+     Verify immediately with `scripts/audit-baseline.ps1` + `scripts/security-check.ps1 -Strict` + `node scripts/quality-inventory.mjs` + `node --test "server/tests/*.test.js"`.
    - **Android & Web Monoliths (`> 600` lines)**: Extract one cohesive concern per commit (e.g., player controls overlay, download quality picker, profile security dialog, CSS module) and preserve exact behavior before optimizing.
-   - **Never break legacy clients**: Keep `/alapi/*` response keys backward-compatible with active published APKs (`1.2.1`, `1.2.6`, `1.2.7`) and preserve `/plus` route + legacy JSON aliases.
+   - **Never break legacy clients**: Keep `/alapi/*` response keys backward-compatible with active published/queued APKs (`1.2.1` RuStore, `1.2.7` Yandex TV, `1.2.8` moderation, `1.2.13` Direct) and preserve `/plus` route + legacy JSON aliases.
 5. **DE VPS `xray` Safety (legacy alias NL)**
    - Never stop, restart, or alter `xray` (`:443`) or change DE Caddy off `https_port 8443`.
 
@@ -63,6 +64,9 @@ powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\pr
 powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\security-check.ps1 -Strict -RemoteStat
 powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\audit-baseline.ps1 -Remote -JsonOut e:\project\project\anime-app\qa-report\audit-baseline.json
 
-# Full sequential local regression gate (Gateway -> TG/VK -> Web -> Android Direct + RuStore)
+# Offline Q1/Q2 local gate while APK pause is active (no Gradle/APK/SSH)
+node e:\project\project\anime-app\scripts\q1-verify.mjs --all-server
+
+# Full sequential local regression gate (Gateway -> TG/VK -> Web -> Android Direct + RuStore; strictly after APK pause lifts)
 powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\preflight.ps1 -RunSecurity -RunTests
 ```

@@ -20,15 +20,20 @@
 
 ## 2. Инвентарь резервного копирования
 
-- **Генератор и формат:** `server/backup.js`, сжатый JSON-бандл с аутентифицированным шифрованием **AES-256-GCM** (`anipulse-backup-YYYY-MM-DD_HH-MM.json.gz.enc`, права `0600`).
-- **Локальное хранилище (Moscow VPS):** `/opt/anipulse/backups/`, ротация `MAX_BACKUPS = 14` последних архивов.
-- **Off-site хранилище (Германия):** `/opt/anipulse/backups-moscow/`, приёмник `anipulse-backup-recv.sh`, ограничение 64 МБ, ротация 14 последних архивов.
-- **Белый список включаемых файлов (`INCLUDED_DATA_FILES`, 17 позиций):**
-  `users.json`, `sync.json`, `donations.json`, `ratings.json`, `comments.json`, `notifications.json`, `blocks.json`, `reports.json`, `analytics.json`, `announcements.json`, `feature-votes.json`, `bug-reports.jsonl`, `admin-audit.jsonl`, `chat.json`, `dms.json`, `friends.json`, `legal.json`.
+- **Генератор и формат:** `server/backup.js`, сжатый JSON-бандл с аутентифицированным шифрованием **AES-256-GCM** в UTC с секундами (`anipulse-backup-YYYY-MM-DD_HH-MM-SS.json.gz.enc`, при коллизии в секунду `+4 hex`, временный `.tmp.<pid>`, права `0600`). Перед чтением файлов выполняется loopback pre-backup flush (`POST /alapi/internal/flush`, защищённый `.gateway-flush.token`, проверкой прокси-заголовков и блоком `respond 403` в Moscow `Caddyfile`).
+- **Обязательные зашифрованные потоки в дополнение к основному снимку**
+  - `anipulse-deletions-YYYY-MM-DD_HH-MM-SS.jsonl.gz.enc` — зашифрованная копия append-only журнала удалений `/var/lib/anipulse/account-deletions.jsonl` (цепочка `eventSeq`/`prevHash`, проверка неубывания при создании снимка);
+  - `anipulse-avatars-YYYY-MM-DD_HH-MM-SS.tar.gz.enc` — отдельный бинарный POSIX ustar-поток загруженных аватаров/баннеров (`backup.js --backup-avatars` / `--restore-avatars`, строго вне JSON-бандла, с replay удалений);
+  - **Обратный поток ботов с DE VPS (`AnimuPuls_TG`):** `anipulse-bot-backup.{service,timer}` (`PrivateNetwork=true`, `04:15 UTC`) + `anipulse-bot-backup-sync.{service,timer}` (`04:25 UTC`) → приёмник `server/deploy/anipulse-bot-backup-recv.sh` на Moscow VPS (`/opt/anipulse/backups-bots-de/`, `anipulse-bots-*.tar.gz.enc` и `anipulse-bot-unsub-*.jsonl.gz.enc`, ротация 14, без ключа расшифровки `bot-backup.key` на Москве).
+- **Локальное хранилище (Moscow VPS):** `/opt/anipulse/backups/`, раздельная ротация `MAX_BACKUPS = 14` последних архивов для каждого потока.
+- **Off-site хранилище (Германия):** `/opt/anipulse/backups-moscow/`, приёмник `anipulse-backup-recv.sh`, ограничение 64 МБ, раздельная ротация 14 последних архивов по каждому из 3 префиксов (`backup`/`deletions`/`avatars`).
+- Перед отправкой нужны три свежих непустых архива возрастом до шести часов. Сначала передаются журнал и изображения, затем основной архив. Отсутствие `users.json`, ошибка чтения данных, незаконченная запись платежа или пропажа рабочего журнала останавливают создание основного снимка. Сверить результаты обеих служб, размер и время каждого потока.
+- **Белый список включаемых файлов (`INCLUDED_DATA_FILES`, 19 позиций):**
+  `users.json`, `sync.json`, `donations.json`, `ratings.json`, `comments.json`, `notifications.json`, `blocks.json`, `reports.json`, `analytics.json`, `announcements.json`, `feature-votes.json`, `bug-reports.jsonl`, `admin-audit.jsonl`, `admin-audit.jsonl.1`, `tg-revocations.json`, `chat.json`, `dms.json`, `friends.json`, `legal.json`. *(Автоочистка по срокам для `admin-audit.jsonl(.1)` не включается без утверждения сроков; `chat/dms/friends` сохраняются без возврата `410`-функций.)*
 - **Намеренно исключены из архива (`EXCLUDED_FILES`):**
   - операционные секреты: `auth-secret`, `smtp.json`, `oauth.json`, `kodik-token`, `kodik-proxy`, `bugreport.json`, `tg-notify.json`, `edge-proxy-secret`, `tg-bridge-secret`, `yoomoney-secret`, `yoomoney-receiver`;
-  - эфемерные состояния: `oauth-state.json`, `revoked-tokens.json`;
-  - бинарные пользовательские изображения `/opt/anipulse/avatars/` (после восстановления только из JSON-бэкапа загруженные аватары/баннеры сбрасываются до пресетов, если не восстановлены отдельно).
+  - эфемерные и служебные состояния: `oauth-state.json`, `revoked-tokens.json`, `.gateway-flush.token`, `account-deletions.jsonl`, `registration-paused.flag`;
+  - бинарные пользовательские изображения `/opt/anipulse/avatars/` (резервируются отдельным потоком `anipulse-avatars-*.tar.gz.enc`).
 
 ---
 
@@ -93,11 +98,17 @@ node "$WORK/ops-backup-drill.mjs" \
 
 ## 5. Границы боевого восстановления и отката
 
-Боевое восстановление выполняется только после явного решения владельца и не автоматизируется учебным скриптом.
+Боевое восстановление выполняется только после явного решения владельца и не автоматизируется учебным скриптом. Полный регламент реагирования на инциденты (включая оценку простоя и восстановление DE VPS) — в [INCIDENT_RESPONSE_RUNBOOK.md](INCIDENT_RESPONSE_RUNBOOK.md).
 
-1. **Перед перезаписью данных:** остановить `anipulse-gateway.service` и сохранить аварийную копию текущего каталога `/opt/anipulse/*.json*` в отдельную папку `/opt/anipulse/backups/pre-restore-<timestamp>/` (`0700`), чтобы сохранить возможность отката.
-2. **Проверка архива до записи:** прогнать `node /opt/anipulse/backup.js --verify <archive> --key-file /etc/anipulse/backup.key` и при возможности изолированное учение `ops-backup-drill.mjs`.
-3. **Распаковка:** выполнить `node /opt/anipulse/backup.js --restore <archive> --out-dir /opt/anipulse --key-file /etc/anipulse/backup.key` от пользователя `anipulse` (или с последующим `chown anipulse:anipulse` и `chmod 0600`). Операционные секреты в `/opt/anipulse/` при этом не затрагиваются, так как отсутствуют в белом списке архива.
+1. **Перед перезаписью данных:** остановить `anipulse-gateway.service` (и таймеры бэкапов) и сохранить аварийную копию текущего каталога `/opt/anipulse/*.json*` и `/var/lib/anipulse/account-deletions.jsonl` в отдельную папку `/opt/anipulse/backups/pre-restore-<timestamp>/` (`0700`), чтобы сохранить возможность отката.
+   - При повреждении старой базы не продолжать поверх неё. После сохранения исходных файлов подготовить чистый каталог восстановления с правами `anipulse` и исправный экземпляр кода. Старые очереди хранить отдельно до сверки. Указать фактический каталог данных во всех командах вместо `/opt/anipulse`, сохранить остановку служб, установить проверенные данные в рабочие пути только после сверки. Сопоставить прежнюю границу номеров с внешними данными. Регистрацию не разрешать по одному новому снимку.
+2. **Проверка архива до записи:** прогнать `node /opt/anipulse/backup.js --verify <archive> --key-file /etc/anipulse/backup.key` и при необходимости изолированный осмотр `--inspect <archive> --out-dir /tmp/...` или учение `ops-backup-drill.mjs`.
+3. **Восстановление с повторным применением удалений.** Все команды записи выполнять от имени `anipulse` при остановленных службах. Подставить проверенные значения вместо угловых скобок. Рабочий журнал указывать явно даже при восстановлении из зашифрованного архива.
+   - Выполнить `node /opt/anipulse/backup.js --restore <archive> --out-dir /opt/anipulse --key-file /etc/anipulse/backup.key --deletion-journal <journal> --out-deletion-journal /var/lib/anipulse/account-deletions.jsonl --expected-deletion-tip <seq>:<hash>`. Альтернатива последнему параметру при документальном подтверждении полноты владельцем — `--confirm-deletions-complete-as-of <ISO-8601-UTC>`. Время не может предшествовать последнему удалению или находиться в будущем.
+   - При сбое `restoring: true` запрещает снятие паузы. Устранить причину, повторить полное восстановление. Сохранить паузу регистрации до сверки номеров, включая прежнюю границу, журнал и `registration-paused.flag`. Старые сеансы аннулируются по умолчанию.
+   - Восстановить изображения командой `node /opt/anipulse/backup.js --restore-avatars <avatars-archive> --out-dir /opt/anipulse --key-file /etc/anipulse/backup.key --deletion-journal <journal> --out-deletion-journal /var/lib/anipulse/account-deletions.jsonl --expected-deletion-tip <seq>:<hash>`. Сверить исключение удалённых пользователей.
+   - Проверить владельца и доступ службы ко всем восстановленным файлам. Проверить очередь отзывов, не возобновлять рассылки без сверки привязок на дату удаления и последних отписок. Сверить платежи за весь интервал создания снимка и до остановки сервиса. После подтверждения владельцем выполнить `node /opt/anipulse/backup.js --confirm-seq <N> --data-dir /opt/anipulse --out-deletion-journal /var/lib/anipulse/account-deletions.jsonl`.
+   - при восстановлении без актуального `revoked-tokens.json` ротировать `/opt/anipulse/auth-secret` и очистить `revoked-tokens.json`.
 4. **Запуск и верификация:**
    - `systemctl start anipulse-gateway && systemctl is-active anipulse-gateway`;
    - проверить отсутствие ошибок в `journalctl -u anipulse-gateway -n 40 --no-pager`;

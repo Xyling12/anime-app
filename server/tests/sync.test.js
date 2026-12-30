@@ -57,6 +57,28 @@ test('sync keeps the newest progress and favorite tombstones', async () => {
   assert.equal(result.json.favorites[0].deleted, true);
 });
 
+test('Q2-W5: удалённый профиль и переполненные пакеты не меняют основной профиль', async () => {
+  const before = (await api('/alapi/sync')).json;
+  const progress = [{ animeId: 781, episode: 2, positionMs: 88000, durationMs: 120000, updatedAt: Date.now() }];
+  for (const profileId of ['p_gone1', 'unknown']) {
+    const r = await api('/alapi/sync', 'POST', { profileId, progress });
+    assert.equal(r.status, 409);
+    assert.equal(r.json.error, 'profile_not_found');
+  }
+  for (const extra of [
+    { favorites: Array(2001).fill({}) },
+    { progress: [...progress, ...Array(5000).fill({})] },
+    { hiddenContinue: Object.fromEntries(Array.from({ length: 2001 }, (_, i) => [i + 1, 100])) },
+  ]) {
+    const r = await api('/alapi/sync', 'POST', { batchVersion: 1, progress, ...extra });
+    assert.equal(r.status, 413);
+  }
+  const after = (await api('/alapi/sync')).json;
+  assert.deepEqual(after.progress, before.progress);
+  assert.deepEqual(after.favorites, before.favorites);
+  assert.deepEqual(after.hiddenContinue, before.hiddenContinue);
+});
+
 test('sync requires authentication and rejects malformed identifiers', async () => {
   const saved = token; token = null;
   assert.equal((await api('/alapi/sync')).status, 401); token = saved;

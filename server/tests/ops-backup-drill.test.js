@@ -240,6 +240,7 @@ function createSyntheticFixtureDir(nowMs) {
   fs.writeFileSync(path.join(dataDir, 'reports.json'), JSON.stringify({ seq: 0, items: [] }));
   fs.writeFileSync(path.join(dataDir, 'notifications.json'), JSON.stringify({ seq: 0, byUser: {} }));
   fs.writeFileSync(path.join(dataDir, 'admin-audit.jsonl'), `${JSON.stringify({ ts: nowMs, actorId: 1, action: 'drill' })}\n`);
+  fs.writeFileSync(path.join(dataDir, 'admin-audit.jsonl.1'), `${JSON.stringify({ ts: nowMs - 86400_000, actorId: 1, action: 'drill_old' })}\n`);
 
   // Секретные файлы рядом с данными — createBackup обязан их исключить, а песочница не должна их получить
   fs.writeFileSync(path.join(dataDir, 'smtp.json'), JSON.stringify({ host: 'smtp.invalid', user: 'u', pass: 'p' }));
@@ -264,6 +265,14 @@ test('computeBackupAge and evaluateSla accurately evaluate RPO and RTO boundarie
   assert.equal(age.ageMinutes, 918);
   assert.equal(age.futureSkewMs, 0);
   assert.equal(age.filenameTimestampIso, '2026-12-28T03:40:00.000Z');
+  assert.equal(
+    new Date(parseBackupFilenameTimestamp('anipulse-backup-2026-12-28_03-40-55.json.gz.enc')).toISOString(),
+    '2026-12-28T03:40:55.000Z',
+  );
+  assert.equal(
+    new Date(parseBackupFilenameTimestamp('anipulse-backup-2026-12-28_03-40-55-a1b2.json.gz.enc')).toISOString(),
+    '2026-12-28T03:40:55.000Z',
+  );
   assert.equal(parseBackupFilenameTimestamp('custom-name.json.gz'), null);
 
   const okSla = evaluateSla({
@@ -321,6 +330,7 @@ test('buildIsolatedGatewayEnv strips outbound secrets and verifyOutboundIsolatio
 
     const isoEnv = buildIsolatedGatewayEnv(sandboxDir, 18999, poisonedParentEnv);
     assert.equal(isoEnv.ANIPULSE_DATA_DIR, path.resolve(sandboxDir));
+    assert.equal(isoEnv.ANIPULSE_DELETION_JOURNAL_FILE, path.join(path.resolve(sandboxDir), 'account-deletions.jsonl'));
     assert.equal(isoEnv.ANIPULSE_PORT, '18999');
     assert.equal(isoEnv.YOOMONEY_SECRET, '');
     assert.equal(isoEnv.YOOMONEY_RECEIVER, ISOLATED_YOOMONEY_RECEIVER);
@@ -341,11 +351,14 @@ test('buildIsolatedGatewayEnv strips outbound secrets and verifyOutboundIsolatio
     assert.equal(cleanCheck.outboundDisabled.yoomoneyReceiverStubbed, true);
     assert.equal(cleanCheck.outboundDisabled.vk, true);
 
-    // Если в песочницу случайно попал smtp.json, проверка обязана завершиться отказом
-    fs.writeFileSync(path.join(sandboxDir, 'smtp.json'), '{}');
-    const leakedFileCheck = verifyOutboundIsolation(sandboxDir, isoEnv, EXCLUDED_FILES);
-    assert.equal(leakedFileCheck.ok, false);
-    assert.ok(leakedFileCheck.violations.some((v) => v.includes('smtp.json')));
+    // Если в песочницу случайно попал smtp.json или служебный флаг/токен из EXCLUDED_FILES, проверка обязана завершиться отказом
+    for (const leakedFile of ['smtp.json', '.gateway-flush.token', 'account-deletions.jsonl', 'registration-paused.flag']) {
+      fs.writeFileSync(path.join(sandboxDir, leakedFile), '{}');
+      const leakedFileCheck = verifyOutboundIsolation(sandboxDir, isoEnv, EXCLUDED_FILES);
+      assert.equal(leakedFileCheck.ok, false, `expected violation for ${leakedFile}`);
+      assert.ok(leakedFileCheck.violations.some((v) => v.includes(leakedFile)));
+      fs.unlinkSync(path.join(sandboxDir, leakedFile));
+    }
   } finally {
     fs.rmSync(sandboxDir, { recursive: true, force: true });
   }
@@ -405,6 +418,9 @@ test('runBackupRestoreDrill runs end-to-end against encrypted synthetic backup, 
     assert.equal(result.fileAggregates.bugReports.total, 2);
     assert.equal(result.fileAggregates.bugReports.crashes, 1);
     assert.equal(result.fileAggregates.bugReports.userReports, 1);
+    assert.equal(result.fileAggregates.community.adminAuditEntries, 1);
+    assert.equal(result.fileAggregates.community.adminAuditRotatedEntries, 1);
+    assert.equal(result.fileAggregates.community.adminAuditInvalidLines, 0);
 
     // Проверка HTTP-сверки (в т.ч. admin analytics, sync, ratings, comments)
     assert.equal(result.gatewaySummary.httpMethodUsed, 'GET_ONLY');
@@ -498,6 +514,8 @@ test('runBackupRestoreDrill supports plain directory source while stripping secr
     assert.equal(staleResult.ok, false);
     assert.equal(staleResult.cleanup.ok, true);
     assert.equal(staleResult.cleanup.remainingTempFiles, 0);
+    fs.unlinkSync(path.join(fixtureDataDir, 'users.json'));
+    await assert.rejects(runBackupRestoreDrill({ source: fixtureDataDir, tmpRoot: drillTmpRoot }), /users.json/);
     assert.deepEqual(fs.readdirSync(drillTmpRoot), []);
   } finally {
     fs.rmSync(fixtureDataDir, { recursive: true, force: true });
@@ -534,6 +552,27 @@ test('ops-backup-drill.mjs CLI outputs anonymized JSON report and exits cleanly'
   } finally {
     fs.rmSync(fixtureDataDir, { recursive: true, force: true });
     fs.rmSync(backupDir, { recursive: true, force: true });
+    fs.rmSync(drillTmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('ops-backup-drill rejects corrupt lines in admin-audit.jsonl.1', async () => {
+  const { runBackupRestoreDrill } = await loadDrillModule();
+  const nowMs = Date.now();
+  const fixtureDataDir = createSyntheticFixtureDir(nowMs);
+  const drillTmpRoot = mkTmp('anipulse-ops02-badjsonl1-');
+  try {
+    fs.writeFileSync(path.join(fixtureDataDir, 'admin-audit.jsonl.1'), '{"ok":true}\n{not-json\n');
+    await assert.rejects(
+      runBackupRestoreDrill({
+        source: fixtureDataDir,
+        tmpRoot: drillTmpRoot,
+        nowMs,
+      }),
+    );
+    assert.deepEqual(fs.readdirSync(drillTmpRoot), []);
+  } finally {
+    fs.rmSync(fixtureDataDir, { recursive: true, force: true });
     fs.rmSync(drillTmpRoot, { recursive: true, force: true });
   }
 });

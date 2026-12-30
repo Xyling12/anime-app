@@ -148,6 +148,7 @@ check_local_deploy_completeness
 echo ""
 echo "── Основной VPS (API-шлюз, бэкапы, Caddy)"
 compare_host "$HOST" /opt/anipulse/gateway.js           server/gateway.js                                 "Шлюз API (gateway.js)"
+compare_host "$HOST" /opt/anipulse/account-deletion.js  server/account-deletion.js                        "Удаление аккаунта и журнал удалений (account-deletion.js)"
 compare_host "$HOST" /opt/anipulse/proxy-security.js    server/proxy-security.js                          "Защита прокси (proxy-security.js)"
 compare_host "$HOST" /opt/anipulse/analytics-store.js   server/analytics-store.js                         "Хранилище аналитики (analytics-store.js)"
 compare_host "$HOST" /opt/anipulse/playback-telemetry.js server/playback-telemetry.js                     "Телеметрия воспроизведения (playback-telemetry.js)"
@@ -175,6 +176,7 @@ compare_host "$HOST" /etc/systemd/system/anipulse-gateway.service.d/security.con
 compare_host "$HOST" /etc/systemd/system/anipulse-backup.service server/deploy/anipulse-backup.service    "Юнит ежедневного бэкапа (anipulse-backup.service)"
 compare_host "$HOST" /etc/systemd/system/anipulse-backup.timer   server/deploy/anipulse-backup.timer      "Таймер ежедневного бэкапа (anipulse-backup.timer)"
 compare_host "$HOST" /usr/local/sbin/anipulse-backup-sync        server/deploy/anipulse-backup-sync.sh    "Синхронизация бэкапа на NL (anipulse-backup-sync.sh)"
+compare_host "$HOST" /usr/local/sbin/anipulse-bot-backup-recv    server/deploy/anipulse-bot-backup-recv.sh "Приёмник копий ботов с DE (anipulse-bot-backup-recv.sh)"
 compare_host "$HOST" /etc/systemd/system/anipulse-backup-sync.service server/deploy/anipulse-backup-sync.service "Юнит off-site бэкапа (anipulse-backup-sync.service)"
 compare_host "$HOST" /etc/systemd/system/anipulse-backup-sync.timer   server/deploy/anipulse-backup-sync.timer   "Таймер off-site бэкапа (anipulse-backup-sync.timer)"
 compare_host "$HOST" /usr/local/sbin/anipulse-build-gc server/deploy/anipulse-build-gc.py "Очистка стадий сборки сайта"
@@ -186,9 +188,9 @@ compare_host "$HOST" /etc/caddy/Caddyfile               server/deploy/Caddyfile 
 
 if [ -n "$NL_HOST" ]; then
   echo ""
-  echo "── NL Edge VPS (зеркало :8443, HLS-ретранслятор, Telegram-уведомления)"
+  echo "── DE Edge VPS (зеркало :8443, ретранслятор, боты и резервирование)"
   if ! ssh_run_on "$NL_HOST" 'echo ok' | grep -q ok; then
-    red "Нет доступа к NL-серверу по ключу $SSH_KEY — проверить не удалось."
+    red "Нет доступа к DE-серверу, проверить не удалось."
     exit 2
   fi
   compare_host "$NL_HOST" /opt/anipulse-relay/hls-relay.js        server/hls-relay.js                        "HLS & TG ретранслятор (hls-relay.js)"
@@ -196,7 +198,14 @@ if [ -n "$NL_HOST" ]; then
   compare_host "$NL_HOST" /opt/anipulse-relay/proxy-security.js   server/proxy-security.js                   "SSRF-защита ретранслятора (proxy-security.js)"
   compare_host "$NL_HOST" /etc/systemd/system/anipulse-hls-relay.service server/deploy/anipulse-hls-relay.service "Юнит ретранслятора (anipulse-hls-relay.service)"
   compare_host "$NL_HOST" /usr/local/sbin/anipulse-backup-recv    server/deploy/anipulse-backup-recv.sh      "Приёмник off-site бэкапов (anipulse-backup-recv.sh)"
-  compare_host "$NL_HOST" /etc/caddy/Caddyfile                    server/deploy/nl-edge.Caddyfile            "Конфиг NL Caddy (nl-edge.Caddyfile)" skip-header
+  compare_host "$NL_HOST" /etc/caddy/Caddyfile server/deploy/nl-edge.Caddyfile "Конфиг Caddy на DE" skip-header
+  compare_host "$NL_HOST" /etc/systemd/system/anipulse-bot.service ../AnimuPuls_TG/deploy/bot.service "Служба Telegram"
+  for unit in anipulse-vk-bot.service anipulse-bot-backup.service anipulse-bot-backup.timer anipulse-bot-backup-sync.service anipulse-bot-backup-sync.timer; do
+    compare_host "$NL_HOST" "/etc/systemd/system/$unit" "../AnimuPuls_TG/deploy/$unit" "Службы ботов на DE ($unit)"
+  done
+  for component in scripts/backup_bot_data.py bot/unsub_journal.py deploy/anipulse-bot-backup-sync.sh; do
+    compare_host "$NL_HOST" "/opt/anipulse/AnimuPuls_TG/$component" "../AnimuPuls_TG/$component" "Резервирование ботов ($component)"
+  done
 fi
 
 echo ""

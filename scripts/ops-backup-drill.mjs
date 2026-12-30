@@ -57,15 +57,15 @@ const ALLOWED_BASE_ENV_KEYS = Object.freeze([
 
 const FORBIDDEN_OUTBOUND_ENV_RE = /(?:SMTP|TELEGRAM|TG_BOT_TOKEN|VK_|YOOMONEY_TOKEN|OAUTH|GEMINI|BACKUP_KEY|WEBHOOK|SENDGRID|MAILGUN|RESEND)/i;
 const ANNOUNCEMENT_AUDIENCES = new Set(['all', 'keepers', 'keepers_no_tg', 'non_keepers']);
-const BACKUP_ARCHIVE_RE = /^anipulse-backup-(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})\.json\.gz(?:\.enc)?$/;
+const BACKUP_ARCHIVE_RE = /^anipulse-backup-(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})(?:-(\d{2})(?:-[0-9a-f]{4})?)?\.json\.gz(?:\.enc)?$/;
 
-/** Разбирает UTC-метку времени из стандартного имени архива anipulse-backup-YYYY-MM-DD_HH-MM.json.gz(.enc). */
+/** Разбирает UTC-метку времени из стандартного имени архива anipulse-backup-YYYY-MM-DD_HH-MM(-SS(-xxxx)).json.gz(.enc). */
 export function parseBackupFilenameTimestamp(filename) {
   const base = path.basename(String(filename || ''));
   const m = base.match(BACKUP_ARCHIVE_RE);
   if (!m) return null;
-  const [, y, mo, d, h, mi] = m;
-  const ts = Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), 0);
+  const [, y, mo, d, h, mi, sec = '0'] = m;
+  const ts = Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(sec));
   return Number.isFinite(ts) ? ts : null;
 }
 
@@ -149,6 +149,7 @@ export function buildIsolatedGatewayEnv(sandboxDir, port, baseEnv = process.env)
 
   // Строгая привязка к изолированному каталогу и полное отключение внешних каналов/платежей.
   env.ANIPULSE_DATA_DIR = resolvedSandbox;
+  env.ANIPULSE_DELETION_JOURNAL_FILE = path.join(resolvedSandbox, 'account-deletions.jsonl');
   env.ANIPULSE_PORT = String(numericPort);
   env.ANIPULSE_SYNC_WRITE_DELAY_MS = '0';
   env.ANIPULSE_ANALYTICS_WRITE_DELAY_MS = '0';
@@ -517,6 +518,7 @@ export function collectRestoredAggregates(sandboxDir, serverDir = DEFAULT_SERVER
   const reportsDb = readJsonIfExists(fp('reports.json'), { seq: 0, items: [] });
   const notificationsDb = readJsonIfExists(fp('notifications.json'), { seq: 0, byUser: {} });
   const adminAuditCounts = countValidJsonlLines(fp('admin-audit.jsonl'));
+  const adminAuditRotatedCounts = countValidJsonlLines(fp('admin-audit.jsonl.1'));
 
   return {
     fileAggregates: {
@@ -577,7 +579,9 @@ export function collectRestoredAggregates(sandboxDir, serverDir = DEFAULT_SERVER
         reportsCount: Array.isArray(reportsDb?.items) ? reportsDb.items.length : 0,
         notificationsUsers: Object.keys(notificationsDb?.byUser || {}).length,
         adminAuditEntries: adminAuditCounts.valid,
-        adminAuditInvalidLines: adminAuditCounts.invalid,
+        adminAuditInvalidLines: adminAuditCounts.invalid + adminAuditRotatedCounts.invalid,
+        adminAuditRotatedEntries: adminAuditRotatedCounts.valid,
+        adminAuditRotatedInvalidLines: adminAuditRotatedCounts.invalid,
       },
     },
     probes: {
@@ -859,7 +863,7 @@ function copyAllowlistedDataDir(sourceDir, sandboxDir, includedFiles) {
     const content = fs.readFileSync(src, 'utf8');
     if (name.endsWith('.json')) {
       JSON.parse(content);
-    } else if (name.endsWith('.jsonl')) {
+    } else if (name.endsWith('.jsonl') || name.endsWith('.jsonl.1')) {
       for (const line of content.split('\n')) {
         const trimmed = line.trim();
         if (trimmed) JSON.parse(trimmed);
@@ -929,7 +933,7 @@ export async function runBackupRestoreDrill(options = {}) {
       verifyMs = Math.round((performance.now() - tVerify0) * 10) / 10;
 
       const tRestore0 = performance.now();
-      const restored = backup.restoreBackup(resolvedSource.archivePath, {
+      const restored = backup.inspectBackup(resolvedSource.archivePath, {
         keyFile,
         outDir: sandboxDir,
       });
@@ -939,6 +943,7 @@ export async function runBackupRestoreDrill(options = {}) {
     } else {
       const tRestore0 = performance.now();
       const copied = copyAllowlistedDataDir(resolvedSource.dirPath, sandboxDir, backup.INCLUDED_DATA_FILES);
+      backup.validateUsers(fs.readFileSync(path.join(sandboxDir, 'users.json'), 'utf8'));
       restoreMs = Math.round((performance.now() - tRestore0) * 10) / 10;
       restoredFiles = copied.restoredFiles;
       skippedLegacyFiles = copied.skipped;

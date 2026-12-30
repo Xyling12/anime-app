@@ -100,9 +100,10 @@ test('отсутствие обязательного документа ост�
   assert.throws(() => collectEcosystemMarkdownPaths(resolve('no-such-q1-workspace')), /Нет обязательного/);
 });
 
-test('матрица Q2 обязательна в составе документов, даёт отказ при отсутствии в памяти и участвует в проверке ссылок', () => {
+test('матрица Q2 и регламент инцидентов Q2.4 обязательны в составе документов, дают отказ при отсутствии и участвуют в проверке ссылок', () => {
   const virtualAppRoot = resolve('/ws/q2-fixture/anime-app');
   const matrixPath = resolve(virtualAppRoot, 'docs/Q2_DATA_PROTECTION_MATRIX.md');
+  const incidentPath = resolve(virtualAppRoot, 'docs/INCIDENT_RESPONSE_RUNBOOK.md');
   const inventoryPath = resolve(virtualAppRoot, 'docs/PRODUCT_INVENTORY.md');
   const stabilizationPath = resolve(virtualAppRoot, 'docs/STABILIZATION.md');
   const extraSkill = resolve(virtualAppRoot, '.agents/skills/q2-fixture-skill/SKILL.md');
@@ -114,24 +115,30 @@ test('матрица Q2 обязательна в составе докумен�
   // Изолированная модель в памяти: не читает реальные файлы на диске и не переименовывает их.
   const collected = collectEcosystemMarkdownPaths(virtualAppRoot, { checkExists: () => true, readDirectory });
   assert.ok(collected.includes(matrixPath));
+  assert.ok(collected.includes(incidentPath));
   assert.ok(collected.includes(extraSkill));
 
-  // Отрицательный контроль отсутствия именно матрицы Q2 при наличии всех остальных обязательных документов.
+  // Отрицательный контроль отсутствия именно матрицы Q2 и регламента Q2.4 при наличии остальных документов.
   assert.throws(
     () => collectEcosystemMarkdownPaths(virtualAppRoot, { checkExists: p => p !== matrixPath, readDirectory }),
     /Нет обязательного документа.*Q2_DATA_PROTECTION_MATRIX\.md/,
   );
+  assert.throws(
+    () => collectEcosystemMarkdownPaths(virtualAppRoot, { checkExists: p => p !== incidentPath, readDirectory }),
+    /Нет обязательного документа.*INCIDENT_RESPONSE_RUNBOOK\.md/,
+  );
 
-  // Проверка участия матрицы в разборе ссылок и разделов на полностью изолированной модели в памяти.
+  // Проверка участия матрицы и регламента в разборе ссылок и разделов на полностью изолированной модели в памяти.
   const existing = new Set(collected);
   const docsMap = Object.fromEntries(collected.map(p => [p, '']));
   docsMap[inventoryPath] = '# Карта\n\n## R1\n';
   docsMap[matrixPath] = '# Матрица Q2\n\n<a id="d01"></a>\n\n### D01\n\nСм. [R1](PRODUCT_INVENTORY.md#r1).\n';
-  docsMap[stabilizationPath] = '# Очередь\n\nСм. [матрицу](Q2_DATA_PROTECTION_MATRIX.md#d01).\n';
+  docsMap[incidentPath] = '# Инциденты Q2.4\n\nСм. [матрицу](Q2_DATA_PROTECTION_MATRIX.md#d01).\n';
+  docsMap[stabilizationPath] = '# Очередь\n\nСм. [регламент](INCIDENT_RESPONSE_RUNBOOK.md).\n';
 
   const baseline = inspectDocLinks(docsMap, p => existing.has(p));
   assert.equal(baseline.docFiles, collected.length);
-  assert.equal(baseline.docLinks, 2);
+  assert.equal(baseline.docLinks, 3);
   assert.equal(baseline.fragments, 2);
   assert.deepEqual(baseline.errors, []);
 
@@ -139,9 +146,12 @@ test('матрица Q2 обязательна в составе докумен�
     ...docsMap,
     [matrixPath]: docsMap[matrixPath]
       + '\nПроверка [битой ссылки](NON_EXISTENT_Q2_MATRIX_TARGET.md) и [битого раздела](PRODUCT_INVENTORY.md#no-such-q2-anchor).\n',
+    [incidentPath]: docsMap[incidentPath]
+      + '\nПроверка [битой ссылки инцидента](NON_EXISTENT_Q24_TARGET.md).\n',
   };
   const negativeLinks = inspectDocLinks(brokenDocs, p => existing.has(p));
-  assert.equal(negativeLinks.errors.length, 2);
+  assert.equal(negativeLinks.errors.length, 3);
   assert.ok(negativeLinks.errors.some(e => e.includes('Q2_DATA_PROTECTION_MATRIX.md') && e.includes('NON_EXISTENT_Q2_MATRIX_TARGET.md')));
   assert.ok(negativeLinks.errors.some(e => e.includes('Q2_DATA_PROTECTION_MATRIX.md') && e.includes('#no-such-q2-anchor')));
+  assert.ok(negativeLinks.errors.some(e => e.includes('INCIDENT_RESPONSE_RUNBOOK.md') && e.includes('NON_EXISTENT_Q24_TARGET.md')));
 });

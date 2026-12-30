@@ -25,6 +25,7 @@ const {
   EXCLUDED_FILES,
 } = require('../backup');
 const { computeYooMoneySign, moscowMonthBounds, resolveOperationTimestampMs } = require('../donate');
+const { readAndVerifyDeletionJournal } = require('../account-deletion');
 const { stopChildAndCleanup } = require('./_cleanup');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
@@ -62,6 +63,11 @@ async function startIsolatedGateway(dataDir, { yoomoneySecret = '' } = {}) {
     assert.equal(iso.ok, true, `Нарушение изоляции песочницы: ${iso.violations.join('; ')}`);
   }
 
+  // У каждого запуска собственное состояние службы за пределами каталога данных.
+  env.ANIPULSE_DELETION_JOURNAL_FILE = dataDir + '.journal.jsonl';
+  if (!fs.existsSync(env.ANIPULSE_DELETION_JOURNAL_FILE)) {
+    fs.writeFileSync(env.ANIPULSE_DELETION_JOURNAL_FILE, '', { flag: 'wx', mode: 0o600 });
+  }
   const child = spawn(process.execPath, [GATEWAY_PATH], {
     cwd: PROJECT_ROOT,
     env,
@@ -398,7 +404,9 @@ test('R1 [интеграционный]: два синтетических сн�
     fs.writeFileSync(path.join(liveDir, 'avatars', '2.img'), 'synthetic-avatar-beta');
 
     // 6. Создаём Снимок A (до удаления Alpha и до обновления прогресса Beta)
-    const snapshotA = await createBackup({ dataDir: liveDir, backupDir: backupsADir, keyFile });
+    const deletionJournalFile = liveDir + '.journal.jsonl';
+    const tipA = readAndVerifyDeletionJournal(deletionJournalFile).tip;
+    const snapshotA = await createBackup({ dataDir: liveDir, backupDir: backupsADir, keyFile, deletionJournalFile });
     assert.ok(snapshotA && snapshotA.endsWith('.json.gz.enc'));
     const verifyA = verifyBackup(snapshotA, { keyFile });
     assert.equal(verifyA.ok, true);
@@ -459,16 +467,24 @@ test('R1 [интеграционный]: два синтетических сн�
     assert.equal(syncBetaFamV2.status, 200);
 
     // 9. Создаём Снимок B (после удаления Alpha и обновления Beta)
-    const snapshotB = await createBackup({ dataDir: liveDir, backupDir: backupsBDir, keyFile });
+    const tipB = readAndVerifyDeletionJournal(deletionJournalFile).tip;
+    const snapshotB = await createBackup({ dataDir: liveDir, backupDir: backupsBDir, keyFile, deletionJournalFile });
     assert.ok(snapshotB && snapshotB.endsWith('.json.gz.enc'));
     assert.equal(verifyBackup(snapshotB, { keyFile }).ok, true);
 
     await gwLive.stop();
     gwLive = null;
 
-    // 10. Восстанавливаем оба снимка в отдельные временные каталоги
-    const resA = restoreBackup(snapshotA, { keyFile, outDir: restoreADir });
-    const resB = restoreBackup(snapshotB, { keyFile, outDir: restoreBDir });
+    // 10. R1 сравнивает два исторических состояния. Для каждого берём журнал на момент своего снимка.
+    const restoreAtSnapshot = (archive, dir, outDir, expectedDeletionTip) => restoreBackup(archive, {
+      outDir, keyFile, expectedDeletionTip, confirmSeq: 2,
+      deletionJournalFile: path.join(dir, fs.readdirSync(dir).find(f => f.startsWith('anipulse-deletions-'))),
+      outDeletionJournalFile: outDir + '.journal.jsonl',
+    });
+    const resA = restoreAtSnapshot(snapshotA, backupsADir, restoreADir, tipA);
+    const resB = restoreAtSnapshot(snapshotB, backupsBDir, restoreBDir, tipB);
+    assert.deepEqual(resA.replayedUserIds, []);
+    assert.deepEqual(resB.replayedUserIds, [1]);
     assert.equal(resA.ok, true);
     assert.equal(resB.ok, true);
 
@@ -525,11 +541,19 @@ test('R1 [интеграционный]: два синтетических сн�
     assert.equal(reportsB.items[0].snapshot.userId, null);
     assert.equal(reportsB.items[0].snapshot.nick, 'Удалённый аккаунт');
 
-    // Ключевая находка R1 по операциям поддержки: donations.json сохраняет запись с userId: 1
+    // Q2-B5 (Вариант A): при удалении аккаунта платежи в donations.json отвязываются в обоих контейнерах с unlinkedGroup
     const donationsB = readJson(restoreBDir, 'donations.json');
-    assert.equal(donationsB.operations.synth_r1_op_alpha_199.userId, 1);
-    assert.equal(donationsB.operations.synth_r1_op_alpha_199.grantedUserId, 1);
-    assert.equal(donationsB.history.some((h) => h.operationId === 'synth_r1_op_alpha_199' && h.userId === 1), true);
+    const alphaOp = donationsB.operations.synth_r1_op_alpha_199;
+    assert.equal(alphaOp.userId, null);
+    assert.equal(alphaOp.grantedUserId, null);
+    assert.equal(alphaOp.unlinkedAccount, true);
+    assert.match(alphaOp.unlinkedGroup, /^del_[0-9a-f]{16}$/);
+    const alphaHist = donationsB.history.find((h) => h.operationId === 'synth_r1_op_alpha_199');
+    assert.ok(alphaHist);
+    assert.equal(alphaHist.userId, null);
+    assert.equal(alphaHist.grantedUserId, null);
+    assert.equal(alphaHist.unlinkedAccount, true);
+    assert.equal(alphaHist.unlinkedGroup, alphaOp.unlinkedGroup);
     assert.equal(fs.existsSync(path.join(restoreBDir, 'admin-audit.jsonl')), false, 'Самоудаление аккаунта не пишется в admin-audit.jsonl');
 
     // HTTP-проверка на восстановленном шлюзе B
@@ -581,10 +605,13 @@ test('R1 [интеграционный]: два синтетических сн�
       return ts >= mskBoundsNow.startMs && ts < mskBoundsNow.endMs;
     });
     const expectedMonthRub = expectedMonthOps.reduce((sum, h) => sum + Number(h.amount || 0), 0);
-    const expectedMonthAccounts = new Set(expectedMonthOps.map((h) => h.userId).filter(Boolean)).size;
+    const expectedMonthAccounts = new Set(
+      expectedMonthOps.map((h) => Number(h.userId)).filter((id) => Number.isSafeInteger(id) && id > 0),
+    ).size;
     assert.equal(donateCfgB.json.monthlyCollectedRub, expectedMonthRub);
     assert.equal(donateCfgB.json.operationsThisMonth, expectedMonthOps.length);
     assert.equal(donateCfgB.json.accountsThisMonth, expectedMonthAccounts);
+    assert.equal(donateCfgB.json.guestOperationsThisMonth, 0);
 
     // ===== Проверки Снимка A и различий A vs B =====
     // Ожидаемое свойство старого снимка A без повторного применения удалений:

@@ -28,7 +28,7 @@ import http from 'node:http';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -181,8 +181,9 @@ function offlineCatalogResponse(urlPath) {
   if (isMedia) {
     return {
       status: 200,
-      headers: { 'content-type': 'image/png', 'cache-control': 'public, max-age=300' },
-      body: PLACEHOLDER_PNG,
+      headers: { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=300' },
+      // Пиксель 1×1 округляется браузером до naturalWidth=0 при плотном srcset.
+      body: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="480"><rect width="320" height="480" fill="#4a387b"/><circle cx="160" cy="210" r="95" fill="#a69adb"/></svg>'),
     };
   }
   const makeAnime = (id, russian, name) => ({
@@ -205,31 +206,60 @@ function offlineCatalogResponse(urlPath) {
     genres: [{ id: 10, name: 'Fantasy', russian: 'Фэнтези' }],
     description: 'Синтетическая офлайн-фикстура локальной QA-песочницы.',
   });
+  const json = (data) => ({
+    status: 200, headers: { 'content-type': 'application/json; charset=utf-8' },
+    body: Buffer.from(JSON.stringify(data)),
+  });
+  const list = [
+    makeAnime(52991, 'Провожающая в последний путь Фрирен', 'Sousou no Frieren'),
+    makeAnime(32281, 'Твоё имя', 'Kimi no Na wa.'),
+    makeAnime(56524, 'Пожиратель звёзд 4', 'Tunshi Xingkong 4'),
+    makeAnime(5114, 'Стальной алхимик: Братство', 'Fullmetal Alchemist: Brotherhood'),
+    ...Array.from({ length: 10 }, (_, i) => ({
+      ...makeAnime(57000 + i, 'Синтетический тайтл #' + i, 'Offline title ' + i),
+      status: 'ongoing', episodes_aired: i + 1,
+    })),
+  ];
+  const search = new URLSearchParams(urlPath.split('?')[1]);
+  const stream = '/alapi/qa-fixture/stream.m3u8';
+  if (urlPath.startsWith('/alapi/kodik-dubs')) {
+    return json(['Студия 1', 'Студия 2'].map((title, index) => ({
+      title, type: 'voice', link: 'qa-voice-' + index, episodesCount: 28,
+    })));
+  }
+  if (urlPath.startsWith('/alapi/kodik?')) return json({ 360: stream, 720: stream });
+  if (urlPath.startsWith('/alapi/anilibria-find')) {
+    return json({
+      found: true, id: Number(search.get('shikimoriId')) || 52991, has1080: true, episodesCount: 28,
+      episodes: Array.from({ length: 28 }, (_, i) => ({
+        ordinal: i + 1, hls_480: stream, hls_720: stream, hls_1080: stream,
+      })),
+    });
+  }
+  if (urlPath.startsWith('/alapi/shikimori/api/calendar')) {
+    return json(list.slice(4).map((anime, i) => ({
+      anime, next_episode: anime.episodes_aired + 1,
+      next_episode_at: new Date(Date.now() + i * 86400000 + 60000).toISOString(),
+    })));
+  }
+  if (urlPath.startsWith('/alapi/anilibria-updates')) {
+    return json(list.slice(4).map(item => ({
+      title: item.russian, titleEn: item.name, shikimoriId: item.id,
+      freshAt: new Date().toISOString(), episode: item.episodes_aired, episodesTotal: item.episodes,
+    })));
+  }
+  if (/^\/alapi\/shikimori\/api\/animes\/\d+\//.test(urlPath)) return json([]);
   const mDetail = urlPath.match(/^\/alapi\/shikimori\/api\/animes\/(\d+)/);
   if (mDetail) {
     const id = Number(mDetail[1]);
-    const titleMap = {
-      52991: ['Провожающая в последний путь Фрирен', 'Sousou no Frieren'],
-      5114: ['Стальной алхимик: Братство', 'Fullmetal Alchemist: Brotherhood'],
-      32281: ['Твоё имя', 'Kimi no Na wa.'],
-      56524: ['Пожиратель звёзд 4', 'Tunshi Xingkong 4'],
-    };
-    const pair = titleMap[id] || [`Синтетический тайтл #${id}`, `Synth Title ${id}`];
-    return {
-      status: 200,
-      headers: { 'content-type': 'application/json; charset=utf-8' },
-      body: Buffer.from(JSON.stringify(makeAnime(id, pair[0], pair[1]))),
-    };
+    return json(list.find(item => item.id === id) || makeAnime(id, 'Синтетический тайтл #' + id, 'Synth Title ' + id));
   }
   if (urlPath.startsWith('/alapi/shikimori/api/animes')) {
-    return {
-      status: 200,
-      headers: { 'content-type': 'application/json; charset=utf-8' },
-      body: Buffer.from(JSON.stringify([
-        makeAnime(52991, 'Провожающая в последний путь Фрирен', 'Sousou no Frieren'),
-        makeAnime(32281, 'Твоё имя', 'Kimi no Na wa.'),
-      ])),
-    };
+    if (Number(search.get('page')) > 1) return json([]);
+    const query = (search.get('search') || '').toLowerCase();
+    return json(list.filter(item => query
+      ? (item.russian + ' ' + item.name).toLowerCase().includes(query)
+      : !search.has('status') || item.status === search.get('status')).slice(0, Number(search.get('limit')) || list.length));
   }
   if (urlPath.startsWith('/alapi/aniskip')) {
     return {
@@ -238,18 +268,26 @@ function offlineCatalogResponse(urlPath) {
       body: Buffer.from(JSON.stringify({ found: false, results: [] })),
     };
   }
-  if (urlPath.startsWith('/alapi/anilibria-find')) {
-    return {
-      status: 200,
-      headers: { 'content-type': 'application/json; charset=utf-8' },
-      body: Buffer.from(JSON.stringify({ ok: true, releases: [] })),
-    };
-  }
   return {
     status: 200,
     headers: { 'content-type': 'application/json; charset=utf-8' },
     body: Buffer.from('[]'),
   };
+}
+
+// Короткий беззвучный тестовый сигнал, без скачивания видео и файлов на диске.
+let offlineSegment;
+function getOfflineSegment() {
+  if (!offlineSegment) {
+    const clip = spawnSync('ffmpeg', [
+      '-hide_banner', '-loglevel', 'error', '-nostdin', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=15',
+      '-t', '12', '-an', '-c:v', 'libx264', '-threads', '1', '-pix_fmt', 'yuv420p', '-profile:v', 'baseline',
+      '-preset', 'veryfast', '-g', '30', '-f', 'mpegts', 'pipe:1',
+    ], { windowsHide: true, timeout: 15000, maxBuffer: 8 * 1024 * 1024 });
+    if (clip.status !== 0 || !clip.stdout?.length) throw new Error('Для офлайн-проверки плеера требуется ffmpeg с libx264');
+    offlineSegment = clip.stdout;
+  }
+  return offlineSegment;
 }
 
 function isReadOnlyCatalogRoute(urlPath, method) {
@@ -281,6 +319,29 @@ function readRequestBody(req) {
     req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
+}
+
+// В изолированной песочнице оба перехода VK остаются на том же loopback.
+// Отдельный тест шлюза проверяет обмен с имитацией провайдера и одноразовость кода.
+function offlineVkLocation(target, location) {
+  const url = new URL(location, target.origin);
+  if (target.pathname === '/alapi/auth/vk' && url.origin === 'https://id.vk.ru' && url.pathname === '/authorize') {
+    const callback = '/alapi/auth/vk/callback';
+    const params = url.searchParams;
+    if (params.get('redirect_uri') !== 'https://anipulsetv.ru' + callback ||
+        params.get('client_id') !== 'vk-client' || !params.get('state') || !params.get('code_challenge')) {
+      return '/__qa/invalid-vk-redirect';
+    }
+    return callback + '?' + new URLSearchParams({
+      code: params.get('code_challenge'), state: params.get('state'),
+      device_id: target.searchParams.get('state')?.startsWith('web.link.') ? 'link-device' : 'local-device',
+    });
+  }
+  if (target.pathname === '/alapi/auth/vk/callback' && url.origin === 'https://anipulsetv.ru'
+      && ['/auth/callback', '/profile'].includes(url.pathname)) {
+    return url.pathname + url.search;
+  }
+  return '/__qa/invalid-vk-redirect';
 }
 
 function proxyHttp(req, res, targetBase, opts = {}) {
@@ -331,6 +392,9 @@ function proxyHttp(req, res, targetBase, opts = {}) {
           proxyRes.on('end', () => {
             const buf = Buffer.concat(respChunks);
             const respHeaders = { ...proxyRes.headers };
+            if (opts.localVk && respHeaders.location) {
+              respHeaders.location = offlineVkLocation(target, respHeaders.location);
+            }
             delete respHeaders['content-encoding'];
             delete respHeaders['transfer-encoding'];
             respHeaders['content-length'] = String(buf.length);
@@ -676,6 +740,10 @@ async function main() {
   }
 
   const gatewayArgs = cfg.offline ? ['--require', path.join(__dirname, 'q1-local.cjs')] : [];
+  if (cfg.offline) {
+    fs.writeFileSync(path.join(dataDir, 'oauth.json'), JSON.stringify({ vk: { client_id: 'vk-client' } }));
+    gatewayArgs.push('--require', path.join(REPO_ROOT, 'server', 'tests', '_local-vk.cjs'));
+  }
   gatewayArgs.push(path.join(REPO_ROOT, 'server', 'gateway.js'));
   const gatewayProc = spawn(process.execPath, gatewayArgs, {
     cwd: REPO_ROOT,
@@ -756,9 +824,20 @@ async function main() {
 
     // Детерминированный локальный HLS-манифест для оффлайн-проверок плеера при необходимости
     if (urlPath === '/alapi/qa-fixture/stream.m3u8') {
-      const m3u8 = '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-ENDLIST\n';
+      const m3u8 = '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:12\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:12,\nsegment.ts\n#EXT-X-ENDLIST\n';
       res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl', 'access-control-allow-origin': '*' });
       res.end(m3u8);
+      return;
+    }
+    if (urlPath === '/alapi/qa-fixture/segment.ts') {
+      try {
+        const segment = getOfflineSegment();
+        res.writeHead(200, { 'content-type': 'video/mp2t', 'content-length': segment.length });
+        res.end(req.method === 'HEAD' ? undefined : segment);
+      } catch {
+        res.writeHead(503);
+        res.end('Offline video fixture unavailable: check ffmpeg with libx264');
+      }
       return;
     }
 
@@ -819,7 +898,10 @@ async function main() {
     }
 
     req.headers['x-forwarded-for'] = currentClientIp;
-    proxyHttp(req, res, gatewayBase, { timeoutMs: 20000 });
+    proxyHttp(req, res, gatewayBase, {
+      timeoutMs: 20000,
+      localVk: cfg.offline && urlPath.startsWith('/alapi/auth/vk'),
+    });
   });
 
   await new Promise((resolve, reject) => {
@@ -888,6 +970,8 @@ async function main() {
 
   process.on('SIGINT', () => cleanup(0));
   process.on('SIGTERM', () => cleanup(0));
+  // Windows не передаёт SIGTERM из дочернего процесса сборки. Закрываем стенд по IPC.
+  if (process.send) process.once('disconnect', () => cleanup(0));
 
   console.log(
     JSON.stringify({

@@ -62,7 +62,7 @@ function readUsers() {
 
 before(async () => {
   fs.writeFileSync(path.join(data, 'users.json'), JSON.stringify({
-    seq: 4,
+    seq: 5,
     users: [
       {
         id: 1,
@@ -98,6 +98,10 @@ before(async () => {
         linked: { vk: 'social4', yandex: 'ya4' },
         emailVerified: true,
       },
+      {
+        id: 5, nick: 'LocalLink', email: 'link@example.test',
+        pass: legacyHash(PASS), linked: {}, emailVerified: true,
+      },
     ],
   }));
   fs.writeFileSync(path.join(data, 'auth-secret'), 'f'.repeat(64));
@@ -121,7 +125,7 @@ before(async () => {
 
   portNum = await freePort();
   baseUrl = `http://127.0.0.1:${portNum}`;
-  gateway = spawn(process.execPath, [path.join(root, 'server', 'gateway.js')], {
+  gateway = spawn(process.execPath, ['--require', path.join(__dirname, '_local-vk.cjs'), path.join(root, 'server', 'gateway.js')], {
     cwd: root,
     env: {
       ...process.env,
@@ -143,6 +147,99 @@ before(async () => {
 
 after(async () => {
   await require('./_cleanup').stopChildAndCleanup(gateway, data);
+});
+
+async function localVkFlow(state, device = 'local-device') {
+  const init = await reqJson('/alapi/auth/vk?state=' + state, { headers: { 'x-forwarded-proto': 'https' } });
+  assert.equal(init.status, 302);
+  const redirect = new URL(init.headers.get('location'));
+  assert.equal(redirect.origin + redirect.pathname, 'https://id.vk.ru/authorize');
+  const params = redirect.searchParams;
+  assert.equal(params.get('redirect_uri'), 'https://anipulsetv.ru/alapi/auth/vk/callback');
+  assert.equal(params.get('code_challenge_method').toLowerCase(), 's256');
+  const cookie = init.headers.getSetCookie().find(s => s.startsWith('__Host-oauth_bind=')).split(';')[0];
+  const query = new URLSearchParams({
+    code: params.get('code_challenge'), state: params.get('state'), device_id: device,
+  });
+  const callback = await reqJson('/alapi/auth/vk/callback?' + query, { headers: { cookie, 'x-forwarded-proto': 'https' } });
+  assert.equal(callback.status, 302);
+  const result = new URL(callback.headers.get('location'));
+  if (state.startsWith('web.link.')) {
+    assert.equal(result.origin + result.pathname, 'https://anipulsetv.ru/profile');
+    return result.searchParams.get('linked') || result.searchParams.get('error');
+  }
+  assert.equal(result.origin + result.pathname, 'https://anipulsetv.ru/auth/callback');
+  if (result.searchParams.has('error')) return result.searchParams.get('error');
+  const exchange = () => reqJson('/alapi/auth/exchange', {
+    method: 'POST', headers: { cookie, 'x-forwarded-proto': 'https', 'x-anipulse-client': 'web', origin: 'https://anipulsetv.ru' },
+    body: { code: result.searchParams.get('code') },
+  });
+  const response = await exchange();
+  assert.equal(response.status, 200);
+  const session = response.headers.getSetCookie().find(s => s.includes('anipulse_session='));
+  assert.ok(session?.includes('HttpOnly'));
+  const me = await reqJson('/alapi/auth/me', { headers: { cookie: session.split(';')[0], 'x-forwarded-proto': 'https' } });
+  assert.equal(me.status, 200);
+  assert.equal((await exchange()).status, 400);
+  return me.json.userId;
+}
+
+test('VK ID: отказ провайдера возвращает на сайт, текст ответа не попадает в адрес и журнал', async () => {
+  const init = await reqJson('/alapi/auth/vk?state=web');
+  assert.equal(init.headers.get('cache-control'), 'no-store');
+  const state = new URL(init.headers.get('location')).searchParams.get('state');
+  const cookie = init.headers.getSetCookie().find(s => s.startsWith('oauth_bind=')).split(';')[0];
+  const marker = 'local-refusal-marker';
+  const query = new URLSearchParams({ error: 'access_denied', error_description: marker, state });
+  let detected = false;
+  const inspect = chunk => { if (String(chunk).includes(marker)) detected = true; };
+  gateway.stderr.on('data', inspect);
+  try {
+    const response = await reqJson('/alapi/auth/vk/callback?' + query, { headers: { cookie } });
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get('location'), 'https://anipulsetv.ru/auth/callback?error=access_denied');
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.ok(!response.text.includes(marker));
+    const again = await reqJson('/alapi/auth/vk/callback?' + query, { headers: { cookie } });
+    assert.equal(again.status, 400);
+    assert.ok(!again.text.includes(marker));
+    assert.equal(detected, false);
+  } finally {
+    gateway.stderr.off('data', inspect);
+  }
+});
+
+test('VK ID: согласие при создании, обмен кода, сессия сайта и повторный вход в тот же аккаунт', async () => {
+  const signIn = localVkFlow;
+  const linked = () => readUsers().users.filter(u => u.linked?.vk === '820145');
+  assert.equal(await signIn('web'), 'consent_required');
+  assert.equal(linked().length, 0);
+  const created = await signIn('web.consent.2026-07-22');
+  assert.equal(linked().length, 1);
+  assert.equal(created, linked()[0].id);
+  assert.ok(linked()[0].termsAcceptedAt && linked()[0].privacyConsentAt);
+  assert.equal(await signIn('web'), created);
+  assert.equal(linked().length, 1);
+});
+
+test('VK ID: привязка к профилю, повторное использование ссылки и вход без дубликата', async () => {
+  const headers = { 'x-anipulse-client': 'web', 'x-forwarded-proto': 'https', origin: 'https://anipulsetv.ru' };
+  const login = await reqJson('/alapi/auth/login', {
+    method: 'POST', body: { login: 'LocalLink', password: PASS }, headers,
+  });
+  assert.equal(login.status, 200);
+  const cookie = login.headers.getSetCookie().find(s => s.startsWith('__Host-anipulse_session=')).split(';')[0];
+  const link = await reqJson('/alapi/auth/link-code', {
+    method: 'POST', body: {}, headers: { ...headers, cookie },
+  });
+  assert.equal(link.status, 200);
+  const state = 'web.link.' + link.json.code;
+  const before = readUsers().users.length;
+  assert.equal(await localVkFlow(state, 'link-device'), 'vk');
+  assert.equal(readUsers().users.find(u => u.id === 5).linked.vk, '820146');
+  assert.equal(await localVkFlow(state, 'link-device'), 'link_expired');
+  assert.equal(await localVkFlow('web', 'link-device'), 5);
+  assert.equal(readUsers().users.length, before);
 });
 
 test('pre-ATO: unverified user cannot create OAuth link code and reset clears pre-linked socials', async () => {
@@ -408,10 +505,15 @@ test('backup.js excludes secrets and symlinks and supports AES-256-GCM encryptio
   const bData = fs.mkdtempSync(path.join(os.tmpdir(), 'anipulse-backup-data-'));
   const bOut = fs.mkdtempSync(path.join(os.tmpdir(), 'anipulse-backup-out-'));
   try {
-    fs.writeFileSync(path.join(bData, 'users.json'), '{"users":[1]}');
+    fs.writeFileSync(path.join(bData, 'users.json'), '{"seq":1,"users":[{"id":1}]}');
     fs.writeFileSync(path.join(bData, 'sync.json'), '{"users":{}}');
+    const { appendDeletionJournalEntry } = require('../account-deletion');
     for (const secretFile of EXCLUDED_FILES) {
-      fs.writeFileSync(path.join(bData, secretFile), `secret-${secretFile}`);
+      if (secretFile === 'account-deletions.jsonl') {
+        appendDeletionJournalEntry(path.join(bData, secretFile), { userId: 99, deletedAt: 1700000000000, seqFloor: 99, source: 'self_delete' });
+      } else {
+        fs.writeFileSync(path.join(bData, secretFile), `secret-${secretFile}`);
+      }
     }
     try {
       fs.symlinkSync(path.join(bData, 'auth-secret'), path.join(bData, 'symlink-leak.json'));
@@ -422,7 +524,7 @@ test('backup.js excludes secrets and symlinks and supports AES-256-GCM encryptio
     const plainArchive = await createBackup({ dataDir: bData, backupDir: bOut, keyFile: null, allowUnencrypted: true });
     assert.ok(plainArchive.endsWith('.json.gz'));
     const bundle = JSON.parse(zlib.gunzipSync(fs.readFileSync(plainArchive)).toString('utf8'));
-    assert.equal(bundle['users.json'], '{"users":[1]}');
+    assert.equal(bundle['users.json'], '{"seq":1,"users":[{"id":1}]}');
     assert.equal(bundle['sync.json'], '{"users":{}}');
     for (const secretFile of EXCLUDED_FILES) {
       assert.equal(Object.hasOwn(bundle, secretFile), false, secretFile);
@@ -442,7 +544,7 @@ test('backup.js excludes secrets and symlinks and supports AES-256-GCM encryptio
     decipher.setAuthTag(authTag);
     const decryptedGz = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
     const decryptedBundle = JSON.parse(zlib.gunzipSync(decryptedGz).toString('utf8'));
-    assert.equal(decryptedBundle['users.json'], '{"users":[1]}');
+    assert.equal(decryptedBundle['users.json'], '{"seq":1,"users":[{"id":1}]}');
     for (const secretFile of EXCLUDED_FILES) {
       assert.equal(Object.hasOwn(decryptedBundle, secretFile), false, secretFile);
     }

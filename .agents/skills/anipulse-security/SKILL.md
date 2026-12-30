@@ -69,8 +69,12 @@ Unified defensive security rules, architectural invariants, and verification gat
    - Production `.js` modules, `node_modules`, `app-version.json`, and `*.apk` must not be writable by runtime service processes: keep them covered by `ReadOnlyPaths=` (and/or `root:root` `0644` ownership).
    - Data JSON files (`users.json`, `sync.json`, `donations.json`, `notifications.json`, etc.) and secret files must maintain `0600` permissions (`UMask=0077` + explicit `{ mode: 0o600 }`).
    - On DE VPS (legacy alias NL), every `AnimuPuls_TG` unit that rotates OAuth tokens (`anipulse-shorts`, `anipulse-moment`, `anipulse-comments`, `anipulse-vk-post`) under `ProtectSystem=strict` must include `/etc/anipulse/secrets` in `ReadWritePaths=` and use atomic `0600` temp-file rename (`os.replace`) with file locking. Read-only bot daemons (`anipulse-vk-bot.service` reading `vk-community-token.json` `0600`) must keep `ProtectSystem=strict`, `UMask=0077`, `CapabilityBoundingSet=`, `MemoryMax=256M`, and never log tokens or upload URLs.
-3. **Encrypted Off-Site Backups**:
-   - `backup.js` must exclude all secret files (`EXCLUDED_FILES`), encrypt snapshots with AES-256-GCM (`ANIPULSE_BACKUP_KEY_FILE`), and replicate encrypted `.json.gz.enc` archives off the primary Moscow disk.
+3. **Encrypted Off-Site Backups, Deletion STOP-Gate & Internal Endpoints (Q2)**:
+   - `backup.js` excludes all secret/ephemeral files (`EXCLUDED_FILES`, incl. `.gateway-flush.token`, `account-deletions.jsonl`, `registration-paused.flag`), encrypts snapshots with AES-256-GCM (`ANIPULSE_BACKUP_KEY_FILE`), replicates encrypted `backup`/`deletions`/`avatars` streams to DE VPS, and enforces fail-closed `--restore` (requires `--deletion-journal` + `--expected-deletion-tip` or `--confirm-deletions-complete-as-of`, sets monotonic `users.seq` + default `registration-paused.flag` lifted only via `--confirm-seq`, and rotates epoch `u.tv` via `--invalidate-sessions`; rotate `auth-secret` on DR without `revoked-tokens.json`).
+   - `POST /alapi/internal/flush` is loopback-only (`127.0.0.1`), blocked with `403` in Moscow `Caddyfile`, rejects any proxy header (`X-Forwarded-*`, `X-Real-IP`, `Forwarded`, `Via`, `X-Anipulse-Edge-Secret`, `X-Anipulse-Client-IP`), and validates `.gateway-flush.token` via `timingSafeEqual`.
+   - `/alapi/internal/tg/*` (`sync-state`, `ack-revocations`, `mark-reminded`) requires `tg-bridge-secret` and rejects `X-Anipulse-Client-IP`.
+   - DE off-site bot backups split privilege across `anipulse-bot-backup.service` (`PrivateNetwork=true`, `/etc/anipulse/bot-backup.key`, TTL pruning OFF by default) and `anipulse-bot-backup-sync.service` (`InaccessiblePaths` for key and open SQLite DBs) → Moscow `anipulse-bot-backup-recv.sh` (no key on Moscow).
+   - Web Yandex Metrika (`111767676`) is strictly opt-in (`anipulse_analytics_consent_v1 === "granted"`), with zero `<noscript>` pixel or pre-consent `mc.yandex.ru` requests. See [INCIDENT_RESPONSE_RUNBOOK.md](../../../docs/INCIDENT_RESPONSE_RUNBOOK.md).
 
 ## 3. Mandatory Security Pipeline Commands
 
@@ -80,11 +84,15 @@ Run these checks before starting or concluding any security or release wave:
 # 1. Local cross-repo security invariant & supply-chain check (< 5 sec)
 powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\security-check.ps1
 
-# 2. Local + read-only production VPS permission & drift verification (no secrets read)
+# 2. Local offline Q1/Q2 full gate without Gradle/APK/SSH
+Set-Location e:\project\project\anime-app
+node scripts/q1-verify.mjs --all-server
+
+# 3. Local + read-only production VPS permission & drift verification (no secrets read)
 powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\security-check.ps1 -RemoteStat
 Set-Location e:\project\project\anime-app
 & "C:\Program Files\Git\bin\bash.exe" -c "HOST=anipulsetv.ru NL_HOST=anipulsetv.duckdns.org ./server/deploy/check-deploy-drift.sh"
 
-# 3. Full sequential preflight + security + test suite
+# 4. Full sequential preflight + security + test suite (strictly after APK pause lifts)
 powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\preflight.ps1 -RunSecurity -RunTests
 ```

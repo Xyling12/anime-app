@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildQ1Plan, executeQ1Plan, parseQ1Args, runCheckedStep, checkTestEvents, webBuildState, readBotCounts } from './q1-verify.mjs';
+import { buildQ1Plan, executeQ1Plan, parseQ1Args, runCheckedStep, checkTestEvents, checkPlaywrightReport, webBuildState, readBotCounts, r2Cases } from './q1-verify.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 
@@ -22,10 +22,27 @@ test('q1-verify не включает Gradle, APK, выкладку и внеш�
   const flatCmd = steps.map((s) => s.cmd.join(' ')).join('\n');
   assert.doesNotMatch(flatCmd, /gradlew|assemble|adb|deploy|publish|qa-canary|ssh/i);
   assert.ok(steps.some((s) => s.name === 'inventory-and-links'));
+  assert.ok(steps.some((s) => s.name === 'pre-commit-hooks'));
   assert.ok(steps.some((s) => s.name === 'r1-backup-restore'));
+  assert.ok(steps.some((s) => s.name === 'q2-deletion-replay'));
+  assert.ok(steps.some((s) => s.name === 'q2-metrika-consent'));
+  assert.ok(steps.some((s) => s.name === 'q2-metrika-browser-e2e'));
   assert.ok(steps.some((s) => s.name === 'r2-web-solo-10'));
   const browserStep = steps.find((s) => s.name === 'r2-web-browser-e2e');
   assert.equal(browserStep?.envOverlay?.QA_OFFLINE, '1');
+  const metrikaBrowserStep = steps.find((s) => s.name === 'q2-metrika-browser-e2e');
+  assert.equal(metrikaBrowserStep?.envOverlay?.QA_OFFLINE, '1');
+  assert.deepEqual(metrikaBrowserStep?.requiredIds, ['9.1']);
+  assert.ok(steps.some(s => s.name === 'keeper-contract'));
+  const keeper = steps.find(s => s.name === 'keeper-browser-e2e');
+  assert.deepEqual(keeper.requiredIds, ['10.1', '10.2']);
+  assert.equal(keeper.requiredProjects.length, 5);
+  const vk = steps.find(s => s.name === 'vk-browser-e2e');
+  assert.deepEqual(vk.requiredIds, ['11.1', '11.2']);
+  for (const step of [keeper, vk]) {
+    assert.equal(step.envOverlay.QA_OFFLINE, '1');
+    assert.ok(step.cmd.includes('--retries=0'));
+  }
 });
 
 test('флаги --skip-browser и --skip-bot явно переводят шаги в SKIP без подмены PASS', () => {
@@ -41,8 +58,10 @@ test('флаги --skip-browser и --skip-bot явно переводят шаг
   );
   assert.equal(exitCode, 0);
   assert.equal(ran.includes('r2-web-browser-e2e'), false);
+  assert.equal(ran.includes('q2-metrika-browser-e2e'), false);
   assert.equal(ran.includes('bot-preflight-offline'), false);
   assert.equal(results.find((r) => r.name === 'r2-web-browser-e2e')?.state, 'SKIP');
+  assert.equal(results.find((r) => r.name === 'q2-metrika-browser-e2e')?.state, 'SKIP');
   assert.equal(results.find((r) => r.name === 'bot-preflight-offline')?.state, 'SKIP');
 });
 
@@ -71,6 +90,17 @@ test('отдельный сценарий обязан выполниться р
     [{ ...row, name: 'другое' }], [{ ...row, fileOnly: true }]]) {
     assert.equal(checkTestEvents(events, wanted).ok, false);
   }
+});
+
+test('при ошибке теста отчёт указывает файл и строку без содержимого исключения', t => {
+  const { dir, env } = tempStep(t);
+  const file = join(dir, 'failure.test.mjs');
+  writeFileSync(file, "import test from 'node:test'; test('example', () => { throw Error('private-detail'); });");
+  const row = runCheckedStep({ name: 'failure', cwd: dir, cmd: [process.execPath, '--test', file] }, env, dir);
+  assert.equal(row.code, 1);
+  assert.equal(row.tests.fail, 1);
+  assert.match(row.reason, /failure\.test\.mjs:1/);
+  assert.doesNotMatch(JSON.stringify(row), /private-detail/);
 });
 
 test('реальный node --test с пустым фильтром и пропуском не даёт ложный PASS', t => {
@@ -129,6 +159,60 @@ test('перед Chromium проверяем непустой BUILD_ID и фай
   assert.equal(row.build, 'stale');
   utimesSync(marker, 300, 300);
   assert.equal(webBuildState(dir), 'current');
+});
+
+test('раздельные шаблоны W-R2-1 и W-R2-2 требуют регрессию и отклоняют пропуск одного из сценариев', () => {
+  const wr21 = r2Cases.find(([id]) => id === 'wr21')[1];
+  const wr22 = r2Cases.find(([id]) => id === 'wr22')[1];
+  assert.notEqual(wr21, wr22);
+  const both = [
+    { name: 'R2-Web [регрессия W-R2-1]: sync vs logout', depth: 0, state: 'pass' },
+    { name: 'R2-Web [регрессия W-R2-2]: fail-closed', depth: 0, state: 'pass' },
+  ];
+  assert.equal(checkTestEvents(both, [wr21, wr22]).ok, true);
+  assert.equal(checkTestEvents([both[0]], [wr21, wr22]).ok, false);
+  assert.equal(checkTestEvents([both[1]], [wr21, wr22]).ok, false);
+  const staleChar = [
+    { name: 'R2-Web [характеризация дефекта W-R2-1]: old', depth: 0, state: 'pass' },
+    both[1],
+  ];
+  assert.equal(checkTestEvents(staleChar, [wr21, wr22]).ok, false);
+});
+
+test('проверка Playwright требует обязательные ID 5.1..5.5 и не допускает подмену произвольным сценарием', () => {
+  const makeReport = (titles, statsOverrides = {}) => ({
+    stats: { expected: titles.length, unexpected: 0, skipped: 0, flaky: 0, ...statsOverrides },
+    suites: [{ specs: titles.map(title => ({ title, ok: true, tests: [{
+      projectName: 'laptop', expectedStatus: 'passed', status: 'expected', results: [{ status: 'passed' }],
+    }] })) }],
+  });
+  const base = ['5.1 tabs', '5.2 restart', '5.3a fresh', '5.3b stale', '5.4 profiles', '5.5 auth'];
+  assert.equal(checkPlaywrightReport(makeReport(base)).ok, true);
+  assert.equal(checkPlaywrightReport(makeReport([...base, '5.6 extra'])).ok, false);
+  const expectedFailure = makeReport(base);
+  const failed = expectedFailure.suites[0].specs[0].tests[0];
+  failed.expectedStatus = 'failed';
+  failed.results = [{ status: 'failed' }];
+  assert.equal(checkPlaywrightReport(expectedFailure).ok, false);
+  failed.expectedStatus = 'passed';
+  assert.equal(checkPlaywrightReport(expectedFailure).ok, false);
+  const duplicate = makeReport([...base.slice(0, -1), '5.4 5.5']);
+  assert.equal(checkPlaywrightReport(duplicate).ok, false);
+  const group = makeReport(['9.1 consent']);
+  const projects = ['laptop', 'mobile-ios'];
+  assert.equal(checkPlaywrightReport(group, ['9.1'], projects).ok, false);
+  const runs = group.suites[0].specs[0].tests;
+  group.stats.expected = 2;
+  runs.push({ ...runs[0] });
+  assert.equal(checkPlaywrightReport(group, ['9.1'], projects).ok, false);
+  runs[1].projectName = 'mobile-ios';
+  assert.equal(checkPlaywrightReport(group, ['9.1'], projects).ok, true);
+  const substituted = ['5.1 tabs', '5.2 restart', '5.3a fresh', '5.3b stale', '5.4 profiles', '5.9 arbitrary'];
+  const badSub = checkPlaywrightReport(makeReport(substituted));
+  assert.equal(badSub.ok, false);
+  assert.deepEqual(badSub.missingIds, ['5.5']);
+  assert.equal(checkPlaywrightReport(makeReport(base, { flaky: 1 })).ok, false);
+  assert.equal(checkPlaywrightReport(makeReport(base, { skipped: 1 })).ok, false);
 });
 
 test('pytest сохраняет исключённые и пропущенные сценарии и отбрасывает неполный отчёт', t => {

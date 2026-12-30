@@ -34,6 +34,7 @@ const PLUS_PLANS = Object.freeze({
   plus6m: Object.freeze({ id: 'plus6m', label: '6 месяцев', rub: 899, minRub: 855, days: 180, months: 6 }),
   plus1y: Object.freeze({ id: 'plus1y', label: '1 год', rub: 1490, minRub: 1415, days: 365, months: 12 }),
 });
+const DURATION_POINTS = Object.values(PLUS_PLANS).sort((a, b) => a.rub - b.rub);
 
 const STRETCH_GOALS = Object.freeze([
   Object.freeze({ stage: 1, rub: 3000, title: 'Базовые серверы и бэкапы' }),
@@ -167,8 +168,8 @@ function parseDonateLabel(label) {
 
 /**
  * Разбирает назначение платежа из метки `ap_<userId>[_<suffix>]`:
- * - `plus1m` / `plus3m` / `plus6m` (legacy `plus5m`) / `plus1y` -> фиксированный срок статуса «Хранитель»
- * - `don` / `patron` -> произвольная сумма (дни начисляются пропорционально)
+ * - `plus1m` / `plus3m` / `plus6m` (legacy `plus5m`) / `plus1y` -> минимум дней тарифа при оплате от minRub
+ * - `don` / `patron` -> произвольная сумма по шкале сроков
  * - прочее (`ap_42`, `ap_42_web`) -> обратная совместимость (legacy)
  */
 function parseDonateLabelMeta(label) {
@@ -187,13 +188,25 @@ function parseDonateLabelMeta(label) {
 }
 
 /**
- * Срок действия статуса в днях по сумме (пропорционально тарифу 199 ₽ / 30 дн.):
- * от 50 ₽ — минимум 7 дней; 50 ₽ = 8 дн., 100 ₽ = 15 дн., 199 ₽ = 30 дн., 250 ₽ = 38 дн., 500 ₽ = 75 дн.
+ * С 50 ₽ считаем от нуля до первого тарифа, далее между соседними тарифами.
+ * Сумма в копейках исключает погрешности на границе половины дня.
+ * Годовой предел относится к одной операции, продления суммируются.
  */
 function supporterDaysForAmount(amountRub) {
   const amount = Number(amountRub);
   if (!Number.isFinite(amount) || amount < MIN_SUPPORTER_RUB) return 0;
-  return Math.max(7, Math.min(365, Math.round((amount / 199) * 30)));
+  const cents = Math.round(amount * 100);
+  let lower = 0;
+  let days = 0;
+  for (const plan of DURATION_POINTS) {
+    const upper = plan.rub * 100;
+    if (cents <= upper) {
+      return days + Math.round((cents - lower) * (plan.days - days) / (upper - lower));
+    }
+    lower = upper;
+    days = plan.days;
+  }
+  return days;
 }
 
 function encodeRfc3986(value) {
@@ -394,48 +407,23 @@ function applyPatronGrant(user, { amountRub = 0, days = 0, monthsAdd = 0, nowMs 
  * Любая поддержка >= 50 ₽ начисляет единый срочный статус «Хранитель».
  */
 function applyVerifiedPayment(user, { kind = 'legacy', planId = null, amountRub = 0, nowMs = Date.now() }) {
-  const safeRub = Math.max(0, Number(amountRub) || 0);
+  const amount = Number(amountRub);
+  const safeRub = Number.isFinite(amount) ? Math.max(0, amount) : 0;
   const wasPatron = isPatronActive(user, nowMs);
-  if (kind === 'plus') {
-    const plan = normalizePlusPlan(planId);
-    if (plan && safeRub >= plan.minRub) {
-      const res = applyPatronGrant(user, { amountRub: safeRub, days: plan.days, monthsAdd: plan.months, nowMs });
-      return {
-        applied: true,
-        kind: 'keeper',
-        planId: plan.id,
-        days: res.plusBonusDays,
-        until: res.until,
-        patronUnlocked: !wasPatron && res.patronActive,
-        patronTier: res.patronTier,
-      };
-    }
-    // Защита от занижения суммы в форме ЮMoney: начисляем пропорционально фактической сумме.
-    const fallbackDays = supporterDaysForAmount(safeRub);
-    if (fallbackDays > 0) {
-      const res = applyPatronGrant(user, { amountRub: safeRub, days: fallbackDays, nowMs });
-      return {
-        applied: true,
-        kind: 'keeper',
-        planId: null,
-        days: res.plusBonusDays,
-        until: res.until,
-        patronUnlocked: !wasPatron && res.patronActive,
-        patronTier: res.patronTier,
-      };
-    }
-    return { applied: false, kind: 'keeper', planId: null, days: 0, until: effectivePlusUntil(user), patronUnlocked: false, patronTier: null };
-  }
-
-  const days = supporterDaysForAmount(safeRub);
+  const requested = kind === 'plus' ? normalizePlusPlan(planId) : null;
+  // Метка с учётом комиссии гарантирует срок тарифа. При переплате
+  // берём больший срок по фактической сумме, даже если метка осталась прежней.
+  const plan = requested && safeRub >= requested.minRub ? requested : null;
+  const days = Math.max(supporterDaysForAmount(safeRub), plan?.days || 0);
   if (days <= 0) {
     return { applied: false, kind: 'keeper', planId: null, days: 0, until: effectivePlusUntil(user), patronUnlocked: false, patronTier: null };
   }
-  const res = applyPatronGrant(user, { amountRub: safeRub, days, nowMs });
+  const monthsAdd = plan && days === plan.days ? plan.months : 0;
+  const res = applyPatronGrant(user, { amountRub: safeRub, days, monthsAdd, nowMs });
   return {
     applied: true,
     kind: 'keeper',
-    planId: null,
+    planId: plan?.id || null,
     days: res.plusBonusDays,
     until: res.until,
     patronUnlocked: !wasPatron && res.patronActive,
@@ -581,16 +569,28 @@ function buildDonateSummary(
   for (const item of history) {
     if (!item) continue;
     const opTs = resolveOperationTimestampMs(item);
+    const uid = Number(item.userId);
+    const hasActiveUserId = Number.isSafeInteger(uid) && uid > 0;
+    const isUnlinkedAccount = item.unlinkedAccount === true;
     if (opTs >= monthCutoff) {
-      const key = item.userId ? `u:${item.userId}` : `op:${item.operationId}`;
+      let key;
+      if (hasActiveUserId) {
+        key = `u:${uid}`;
+      } else if (isUnlinkedAccount) {
+        const grp = typeof item.unlinkedGroup === 'string' && item.unlinkedGroup.trim()
+          ? item.unlinkedGroup.trim()
+          : 'legacy_unlinked';
+        key = `g:${grp}`;
+      } else {
+        key = `op:${item.operationId}`;
+      }
       monthlyUnique.add(key);
     }
     if (opTs >= calMonthStart && opTs < calMonthEnd) {
       operationsThisMonth += 1;
-      const uid = Number(item.userId);
-      if (Number.isSafeInteger(uid) && uid > 0) {
+      if (hasActiveUserId) {
         monthAccounts.add(uid);
-      } else {
+      } else if (!isUnlinkedAccount) {
         guestOperationsThisMonth += 1;
       }
       const rub = Number(item.withdrawAmount || item.amount || 0);

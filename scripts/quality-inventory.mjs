@@ -33,6 +33,7 @@ const CORE_PROGRAM_DOCS = [
   'docs/QUALITY_PLAN.md',
   'docs/Q1_OWNER_DECISIONS.md',
   'docs/Q2_DATA_PROTECTION_MATRIX.md',
+  'docs/INCIDENT_RESPONSE_RUNBOOK.md',
   'docs/PRODUCT_INVENTORY.md',
   'docs/STABILIZATION.md',
   'docs/ECOSYSTEM_AND_ROADMAP.md',

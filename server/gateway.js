@@ -124,11 +124,38 @@ const {
   createPrequelKodikResolver,
 } = require('./kodik-dubs');
 const { resolveBlockedFront, normalizeProxy, needsResolve } = require('./kodik-redirect');
+const {
+  resolveDeletionJournalFile,
+  appendDeletionJournalEntry,
+  revocationFromDeletion,
+  createDeletionNotifier,
+  removeUserFromUsersDb,
+  purgeUserFromChatDb,
+  purgeUserFromCommentsDb,
+  purgeUserFromRatingsDb,
+  purgeUserFromDmsDb,
+  purgeUserFromFriendsDb,
+  purgeUserFromNotificationsDb,
+  purgeUserFromBlocksDb,
+  purgeUserFromFeatureVotesDb,
+  purgeUserFromSyncDb,
+  anonymizeUserInReportsDb,
+  unlinkDonationsForUser,
+  purgeUserFromOAuthState,
+  removeUserAvatarFiles,
+} = require('./account-deletion');
 
 const DATA_DIR = process.env.ANIPULSE_DATA_DIR || '/opt/anipulse';
 const dataPath = (name) => pathModule.join(DATA_DIR, name);
+const DELETION_JOURNAL_FILE = resolveDeletionJournalFile(DATA_DIR);
+const SNAPSHOT_REVISION_FILE = dataPath('snapshot-revision.json');
+const REGISTRATION_PAUSED_FLAG = dataPath('registration-paused.flag');
+const FLUSH_TOKEN_FILE = dataPath('.gateway-flush.token');
+const TG_REVOCATIONS_FILE = dataPath('tg-revocations.json');
 const FEATURE_VOTES_FILE = dataPath('feature-votes.json');
 const watchPartyHub = createWatchPartyHub();
+const deletingUserIds = new Set();
+let gatewayFlushToken = '';
 
 const KODIK_API = 'https://kodik-api.com';
 const KODIK_TOKEN = process.env.KODIK_TOKEN || (() => {
@@ -895,13 +922,30 @@ function withUsersLock(fn) {
 }
 let _usersCache = null; // { key, db, byId, byNick }
 function invalidateUsersCache() { _usersCache = null; }
+function ensureUsersSeqFloor(db) {
+  if (!db || typeof db !== 'object') return { seq: 0, users: [] };
+  if (!Array.isArray(db.users)) db.users = [];
+  let floor = Number(db.seq) || 0;
+  for (const u of db.users) {
+    const id = Number(u && u.id) || 0;
+    if (id > floor) floor = Math.trunc(id);
+  }
+  db.seq = floor;
+  return db;
+}
+function isRegistrationPaused() {
+  return process.env.ANIPULSE_REGISTRATION_CLOSED === '1' || fs.existsSync(REGISTRATION_PAUSED_FLAG);
+}
+function usersStatCacheKey(stat) {
+  return `${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`;
+}
 function loadUsersReadOnly() {
   let stat;
   try { stat = fs.statSync(USERS_FILE); } catch (e) {
     if (e && e.code === 'ENOENT') return { seq: 0, users: [], _byId: new Map(), _byNick: new Map() };
     throw e;
   }
-  const key = `${stat.mtimeMs}:${stat.size}`;
+  const key = usersStatCacheKey(stat);
   if (_usersCache && _usersCache.key === key) return _usersCache.entry;
   let raw;
   try { raw = fs.readFileSync(USERS_FILE, 'utf8'); } catch (e) {
@@ -909,7 +953,7 @@ function loadUsersReadOnly() {
     throw e;
   }
   let db;
-  try { db = JSON.parse(raw); } catch (e) { throw new Error(`corrupt users store: ${e.message}`); }
+  try { db = ensureUsersSeqFloor(JSON.parse(raw)); } catch (e) { throw new Error(`corrupt users store: ${e.message}`); }
   const byId = new Map();
   const byNick = new Map();
   for (const u of (db.users || [])) {
@@ -926,10 +970,10 @@ function loadUsers() {
     if (e && e.code === 'ENOENT') return { seq: 0, users: [] };
     throw e;
   }
-  const key = `${stat.mtimeMs}:${stat.size}`;
-  if (_usersCache && _usersCache.key === key) return structuredClone(_usersCache.db);
+  const key = usersStatCacheKey(stat);
+  if (_usersCache && _usersCache.key === key) return ensureUsersSeqFloor(structuredClone(_usersCache.db));
   loadUsersReadOnly();
-  return _usersCache ? structuredClone(_usersCache.db) : { seq: 0, users: [] };
+  return _usersCache ? ensureUsersSeqFloor(structuredClone(_usersCache.db)) : { seq: 0, users: [] };
 }
 function saveUsers(db) {
   fs.writeFileSync(USERS_FILE + '.tmp', JSON.stringify(db), { mode: 0o600 });
@@ -1453,7 +1497,7 @@ async function handleAuth(req, res, path) {
     if (!user) return jsonRes(res, 400, { error: 'Код использован или устарел' });
     const token = makeToken(user.id);
     setSessionCookie(req, res, token);
-    return jsonRes(res, 200, { token, nick: user.nick, email: user.email });
+    return jsonRes(res, 200, { token, userId: user.id, nick: user.nick, email: user.email });
   }
   if (path === 'link-code' && req.method === 'POST') {
     const user = authUserEarly(req);
@@ -1652,6 +1696,7 @@ async function handleAuth(req, res, path) {
       if (Object.prototype.hasOwnProperty.call(linked, provider)) {
         delete linked[provider];
         u.linked = linked;
+        if (provider === 'vk') u.botLinkRevision = crypto.randomBytes(16).toString('hex');
         saveUsers(db);
       }
       return { status: 200, body: { ok: true, linked: Object.keys(u.linked || {}) } };
@@ -1724,13 +1769,14 @@ async function handleAuth(req, res, path) {
       }
       if (!passOk) return jsonRes(res, 403, { error: 'Неверный пароль' });
     }
+    const deleteBotSubscriptions = b.deleteBotSubscriptions === true;
     const delOut = await withUsersLock(async () => {
       const fresh = loadUsersReadOnly()._byId.get(user.id);
       if (!fresh) return { status: 401, body: { error: 'Не авторизован' } };
       if ((fresh.tv || 0) !== snapTv || fresh.email !== snapEmail) {
         return { status: 409, body: { error: 'Состояние аккаунта изменилось — повторите удаление' } };
       }
-      await deleteAccountData(fresh);
+      await deleteAccountData(fresh, { deleteBotSubscriptions });
       return { status: 200, body: { ok: true } };
     });
     if (delOut.status !== 200) return jsonRes(res, delOut.status, delOut.body);
@@ -1739,6 +1785,12 @@ async function handleAuth(req, res, path) {
   }
   if (path === 'register' && req.method === 'POST') {
     const b = await readBody(req);
+    if (isRegistrationPaused()) {
+      return jsonRes(res, 503, {
+        error: 'REGISTRATION_PAUSED',
+        message: 'Регистрация временно приостановлена на время технических работ',
+      });
+    }
     if (!b || !b.nick || !b.email || !b.password) return jsonRes(res, 400, { error: 'Заполните все поля' });
     if (b.acceptTerms !== true || b.privacyConsent !== true) {
       return jsonRes(res, 400, { error: 'Примите условия и дайте отдельное согласие на обработку данных' });
@@ -1762,6 +1814,15 @@ async function handleAuth(req, res, path) {
       throw e;
     }
     const regResult = await withUsersLock(() => {
+      if (isRegistrationPaused()) {
+        return {
+          status: 503,
+          body: {
+            error: 'REGISTRATION_PAUSED',
+            message: 'Регистрация временно приостановлена на время технических работ',
+          },
+        };
+      }
       const db = loadUsers();
       if (db.users.some(u => u.nick.toLowerCase() === nick.toLowerCase())) return { status: 409, body: { error: 'Ник занят' } };
       if (db.users.some(u => u.email === email)) return { status: 409, body: { error: 'Почта уже зарегистрирована' } };
@@ -1780,7 +1841,7 @@ async function handleAuth(req, res, path) {
     const user = regResult.user;
     const token = makeToken(user.id);
     setSessionCookie(req, res, token);
-    return jsonRes(res, 200, { token, nick: user.nick, email: user.email });
+    return jsonRes(res, 200, { token, userId: user.id, nick: user.nick, email: user.email });
   }
   if (path === 'login' && req.method === 'POST') {
     const b = await readBody(req);
@@ -1846,7 +1907,7 @@ async function handleAuth(req, res, path) {
     }
     const token = makeToken(activeUser.id);
     setSessionCookie(req, res, token);
-    return jsonRes(res, 200, { token, nick: activeUser.nick, email: activeUser.email });
+    return jsonRes(res, 200, { token, userId: activeUser.id, nick: activeUser.nick, email: activeUser.email });
   }
   if (path === 'verify' && req.method === 'POST') {
     const user = authUser(req);
@@ -1966,7 +2027,10 @@ async function handleAuth(req, res, path) {
       u.pass = newHash;
       delete u.resetCode; delete u.resetExp; delete u.resetAttempts; delete u.resetWindowStart;
       u.emailVerified = true; // владение почтой доказано кодом
-      if (wasUnverified) u.linked = {}; // сбрасываем привязки соцсетей, добавленные до подтверждения почты
+      if (wasUnverified) {
+        u.linked = {};
+        u.botLinkRevision = crypto.randomBytes(16).toString('hex');
+      }
       u.tv = (u.tv || 0) + 1; // отзыв всех старых токенов
       saveUsers(db);
       return { status: 200, user: u };
@@ -1975,7 +2039,7 @@ async function handleAuth(req, res, path) {
     const u = resetResult.user;
     const token = makeToken(u.id);
     setSessionCookie(req, res, token);
-    return jsonRes(res, 200, { token, nick: u.nick, email: u.email });
+    return jsonRes(res, 200, { token, userId: u.id, nick: u.nick, email: u.email });
   }
   if (path === 'me') {
     const { token } = extractAuthToken(req);
@@ -2194,12 +2258,79 @@ if (require.main === module) {
   }, 24 * 60 * 60 * 1000).unref();
 }
 
+async function flushAllGatewayStoresAsync() {
+  await flushSyncStoreAsync({ throwOnError: true });
+  await flushLastSeenToUsers();
+  if (typeof analyticsStore !== 'undefined' && analyticsStore.flushAll) analyticsStore.flushAll();
+  if (typeof playbackTelemetry !== 'undefined' && playbackTelemetry.flushAll) playbackTelemetry.flushAll();
+  if (typeof donateFunnel !== 'undefined' && donateFunnel.flushAll) donateFunnel.flushAll();
+}
+
+function writeGatewayFlushToken(port) {
+  gatewayFlushToken = crypto.randomBytes(32).toString('hex');
+  const payload = JSON.stringify({ token: gatewayFlushToken, port, pid: process.pid });
+  const tmp = `${FLUSH_TOKEN_FILE}.tmp.${process.pid}`;
+  try {
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(tmp, payload, { encoding: 'utf8', mode: 0o600 });
+    try { fs.chmodSync(tmp, 0o600); } catch (_) {}
+    fs.renameSync(tmp, FLUSH_TOKEN_FILE);
+    try { fs.chmodSync(FLUSH_TOKEN_FILE, 0o600); } catch (_) {}
+  } catch (e) {
+    console.error('failed to write gateway flush token:', e && e.message);
+  }
+}
+
+function cleanupGatewayFlushToken() {
+  if (!gatewayFlushToken) return;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(FLUSH_TOKEN_FILE, 'utf8'));
+    if (parsed && parsed.pid === process.pid) {
+      fs.unlinkSync(FLUSH_TOKEN_FILE);
+    }
+  } catch (_) {}
+}
+
+const LOOPBACK_FLUSH_ADDRS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+const FORBIDDEN_FLUSH_PROXY_HEADERS = [
+  'x-forwarded-for',
+  'x-forwarded-proto',
+  'x-forwarded-host',
+  'x-real-ip',
+  'forwarded',
+  'via',
+  'x-anipulse-edge-secret',
+  'x-anipulse-client-ip',
+];
+
+async function handleInternalFlush(req, res) {
+  if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
+  const remoteAddr = req.socket && req.socket.remoteAddress;
+  if (!LOOPBACK_FLUSH_ADDRS.has(remoteAddr)) {
+    return jsonRes(res, 403, { error: 'forbidden' });
+  }
+  for (const h of FORBIDDEN_FLUSH_PROXY_HEADERS) {
+    if (Object.prototype.hasOwnProperty.call(req.headers, h)) {
+      return jsonRes(res, 403, { error: 'forbidden' });
+    }
+  }
+  const provided = String(req.headers['x-anipulse-flush-token'] || '').trim();
+  const expectedBuf = Buffer.from(gatewayFlushToken, 'utf8');
+  const providedBuf = Buffer.from(provided, 'utf8');
+  if (!gatewayFlushToken || providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+    return jsonRes(res, 403, { error: 'forbidden' });
+  }
+  await flushAllGatewayStoresAsync();
+  return jsonRes(res, 200, { ok: true });
+}
+
 function flushAllGatewayStores() {
   try { flushSyncStoreSync(); } catch (e) { console.error('shutdown sync flush failed:', e.message); }
   try { flushLastSeenToUsersSync(); } catch (e) { console.error('shutdown lastSeen flush failed:', e.message); }
   try { if (typeof analyticsStore !== 'undefined' && analyticsStore.flushAll) analyticsStore.flushAll(); } catch (_) {}
   try { if (typeof playbackTelemetry !== 'undefined' && playbackTelemetry.flushAll) playbackTelemetry.flushAll(); } catch (_) {}
   try { if (typeof donateFunnel !== 'undefined' && donateFunnel.flushAll) donateFunnel.flushAll(); } catch (_) {}
+  cleanupGatewayFlushToken();
 }
 process.once('beforeExit', flushAllGatewayStores);
 process.once('SIGTERM', () => { flushAllGatewayStores(); process.exit(0); });
@@ -2329,15 +2460,12 @@ function sanitizeSyncFavorite(value) {
 function sanitizeHiddenContinue(raw) {
   const out = {};
   if (!raw || typeof raw !== 'object') return out;
-  let count = 0;
   for (const [k, v] of Object.entries(raw)) {
-    if (count >= 5000) break;
     const animeId = Math.trunc(Number(k));
     if (!Number.isSafeInteger(animeId) || animeId < 1) continue;
     const ts = Math.min(Date.now() + 5 * 60 * 1000, Math.max(1, Math.trunc(Number(v) || 0)));
     if (!Number.isFinite(ts) || ts < 1) continue;
     out[String(animeId)] = ts;
-    count++;
   }
   return out;
 }
@@ -2363,23 +2491,39 @@ async function handleSync(req, res) {
   if (req.method === 'GET') {
     const liveUser = loadUsersReadOnly()._byId.get(user.id);
     if (!liveUser) return jsonRes(res, 401, { error: 'auth' });
-    const { profileId, entry } = resolveEntry(liveUser, loadJson(SYNC_FILE, { users: {} }), parsedUrl.searchParams.get('profileId'));
+    const requested = parsedUrl.searchParams.get('profileId');
+    const { profileId, entry } = resolveEntry(liveUser, loadJson(SYNC_FILE, { users: {} }), requested);
+    if (requested && profileId !== requested) return jsonRes(res, 409, { error: 'profile_not_found' });
     return jsonRes(res, 200, { ...syncResponse(entry), profileId });
   }
   if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
+  if (deletingUserIds.has(user.id)) return jsonRes(res, 409, { error: 'account_deleting' });
   if (tooMany(userActionHits, 'sync:' + user.id, 180, 60 * 60 * 1000)) return jsonRes(res, 429, { error: 'rate limit' });
   const body = await readBody(req, SYNC_MAX_BODY);
   if (req._bodyTooLarge) return jsonRes(res, 413, { error: 'payload too large' });
+  if (deletingUserIds.has(user.id)) return jsonRes(res, 409, { error: 'account_deleting' });
   // Перечитываем актуального пользователя ПОСЛЕ await (без зомби-фолбэка `|| user`).
   const liveUser = loadUsersReadOnly()._byId.get(user.id);
   if (!liveUser) return jsonRes(res, 401, { error: 'auth' });
+  // При записи нельзя подменять удалённый профиль основным, даже для старой вкладки.
+  const requestedPid = (body && body.profileId) || parsedUrl.searchParams.get('profileId');
+  if (requestedPid && resolveSyncSlotKey(liveUser, requestedPid).profileId !== requestedPid) {
+    return jsonRes(res, 409, { error: 'profile_not_found' });
+  }
+  // Старые клиенты не умеют делить запросы. До общего предела в 2 МиБ
+  // обрабатываем весь их пакет, затем оставляем свежие записи штатной обрезкой.
+  if (body?.batchVersion === 1 && ((Array.isArray(body.progress) && body.progress.length > 5000) ||
+      (Array.isArray(body?.favorites) && body.favorites.length > 2000) ||
+      (body?.hiddenContinue && Object.keys(body.hiddenContinue).length > 2000))) {
+    return jsonRes(res, 413, { error: 'sync_batch_too_large' });
+  }
   // Снапшот берём ПОСЛЕ await: взятый до него затирал бы записи параллельных
   // синхронизаций других аккаунтов целиком (lost update по всему файлу).
   const all = loadJson(SYNC_FILE, { users: {} });
   const { profileId, slotKey, entry } = resolveEntry(
     liveUser,
     all,
-    (body && body.profileId) || parsedUrl.searchParams.get('profileId'),
+    requestedPid,
   );
   const isMainProfile = profileId === 'main';
   const nowMs = Date.now();
@@ -2397,13 +2541,13 @@ async function handleSync(req, res) {
   if (isMainProfile) rememberAchievements(entry, calculateUserStats(liveUser.id, entry, { nowMs }));
   if (!Array.isArray(entry.serverWatchDays)) entry.serverWatchDays = [];
   const serverTodayKey = mskDayKey(nowMs);
-  for (const raw of Array.isArray(body && body.progress) ? body.progress.slice(0, 5000) : []) {
+  for (const raw of Array.isArray(body && body.progress) ? body.progress : []) {
     const item = sanitizeSyncProgress(raw); if (!item) continue;
     const key = item.animeId + ':' + item.episode, old = entry.progress[key];
     const incomingTs = Number(item.updatedAt);
     const oldTs = Number(old?.updatedAt || 0);
     const shouldApply = !old || incomingTs > oldTs || (
-      incomingTs === oldTs && (
+      incomingTs === oldTs && !old.deleted && (
         (item.watched && !old.watched) ||
         (item.deleted && !old.deleted) ||
         item.positionMs > Number(old.positionMs || 0)
@@ -2420,10 +2564,11 @@ async function handleSync(req, res) {
       entry.progress[key] = merged;
     }
   }
-  for (const raw of Array.isArray(body && body.favorites) ? body.favorites.slice(0, 2000) : []) {
+  for (const raw of Array.isArray(body && body.favorites) ? body.favorites : []) {
     const item = sanitizeSyncFavorite(raw); if (!item) continue;
     const key = String(item.animeId), old = entry.favorites[key];
-    if (!old || Number(item.updatedAt) >= Number(old.updatedAt || 0)) {
+    if (!old || Number(item.updatedAt) > Number(old.updatedAt || 0) ||
+        (Number(item.updatedAt) === Number(old.updatedAt || 0) && !old.deleted)) {
       // Сохраняем уже известный score, если клиент (напр. старый веб) прислал null.
       if (!item.score && old?.score && !item.deleted) item.score = old.score;
       entry.favorites[key] = item;
@@ -2663,132 +2808,146 @@ function userIdByNick(nick) {
   return u ? u.id : null;
 }
 
-async function deleteAccountData(user) {
-  const db = loadUsers();
-  db.users = db.users.filter(u => u.id !== user.id);
+function loadTgRevocations() {
+  const raw = loadJson(TG_REVOCATIONS_FILE, []);
+  return Array.isArray(raw) ? raw.filter((item) => item && typeof item === 'object' && typeof item.id === 'string') : [];
+}
 
-  const chat = loadJson(CHAT_FILE, { seq: 0, messages: [] });
-  chat.messages = chat.messages.filter(m => m.userId !== user.id);
-  for (const message of chat.messages) {
-    if (message.replyTo && (
-      Number(message.replyTo.userId) === user.id ||
-      String(message.replyTo.nick || '').toLowerCase() === String(user.nick).toLowerCase()
-    )) {
-      message.replyTo.userId = null;
-      message.replyTo.nick = 'Удалённый аккаунт';
-      message.replyTo.text = 'Сообщение удалено';
+function appendTgRevocation({ userId, telegramId = null, vkUserId = null, clearManualSubs = false }) {
+  const list = loadTgRevocations();
+  const entry = {
+    id: crypto.randomBytes(12).toString('hex'),
+    userId: Number(userId),
+    telegramId: Number.isSafeInteger(Number(telegramId)) && Number(telegramId) > 0 ? Number(telegramId) : null,
+    vkUserId: Number.isSafeInteger(Number(vkUserId)) && Number(vkUserId) > 0 ? Number(vkUserId) : null,
+    clearManualSubs: Boolean(clearManualSubs),
+    createdAt: Date.now(),
+  };
+  list.push(entry);
+  saveJson(TG_REVOCATIONS_FILE, list);
+  return entry;
+}
+
+function ackTgRevocations(idSet) {
+  const list = loadTgRevocations();
+  const next = list.filter((item) => !idSet.has(item.id));
+  if (next.length !== list.length) {
+    saveJson(TG_REVOCATIONS_FILE, next);
+  }
+  return next.length;
+}
+
+async function deleteAccountData(user, { deleteBotSubscriptions = false } = {}) {
+  deletingUserIds.add(user.id);
+  try {
+    const db = loadUsers();
+    if (process.env.ANIPULSE_DELETION_JOURNAL_FILE && !fs.existsSync(DELETION_JOURNAL_FILE)) {
+      throw new Error('Configured deletion journal is missing');
     }
-  }
-  saveJson(CHAT_FILE, chat);
-
-  const comments = loadJson(COMMENTS_FILE, {});
-  for (const key of Object.keys(comments)) comments[key] = comments[key].filter(c => c.userId !== user.id);
-  saveJson(COMMENTS_FILE, comments);
-
-  const ratings = loadJson(RATINGS_FILE, {});
-  for (const votes of Object.values(ratings)) delete votes[user.id];
-  saveJson(RATINGS_FILE, ratings);
-
-  const dms = loadJson(DM_FILE, { seq: 0, threads: {}, lastRead: {} });
-  for (const key of Object.keys(dms.threads || {})) {
-    if (key.split(':').map(Number).includes(user.id)) { delete dms.threads[key]; delete dms.lastRead[key]; }
-  }
-  saveJson(DM_FILE, dms);
-
-  const friends = friendsDb(); delete friends[user.id];
-  for (const value of Object.values(friends)) {
-    value.friends = (value.friends || []).filter(id => Number(id) !== user.id);
-    value.incoming = (value.incoming || []).filter(id => Number(id) !== user.id);
-  }
-  saveJson(FRIENDS_FILE, friends);
-
-  const notifications = loadJson(NOTIF_FILE, { seq: 0, byUser: {} });
-  delete notifications.byUser[user.id];
-  for (const ownerId of Object.keys(notifications.byUser)) {
-    notifications.byUser[ownerId] = (notifications.byUser[ownerId] || []).filter(n =>
-      (n && n.type === 'system') || (
-        Number(n.fromUserId) !== user.id &&
-        String(n.from || '').toLowerCase() !== String(user.nick).toLowerCase()
-      )
+    const seqFloor = Math.max(
+      Number(db.seq) || 0,
+      ...db.users.map((u) => Number(u && u.id) || 0),
+      Number(user.id) || 0,
     );
-  }
-  saveJson(NOTIF_FILE, notifications);
+    removeUserFromUsersDb(db, user.id);
 
-  const blocks = blocksDb(); delete blocks[user.id];
-  for (const key of Object.keys(blocks)) blocks[key] = blockedIds(blocks, key).filter(id => id !== user.id);
-  saveJson(BLOCKS_FILE, blocks);
-
-  const votes = loadJson(FEATURE_VOTES_FILE, { byUser: {} });
-  if (votes && votes.byUser && Object.prototype.hasOwnProperty.call(votes.byUser, user.id)) {
-    delete votes.byUser[user.id];
-    saveJson(FEATURE_VOTES_FILE, votes);
-  }
-
-  const sync = loadJson(SYNC_FILE, { users: {} });
-  if (sync.users) {
-    delete sync.users[user.id];
-    const familyPrefix = `${user.id}::`;
-    for (const key of Object.keys(sync.users)) {
-      if (key.startsWith(familyPrefix)) delete sync.users[key];
+    // Архивные социальные файлы изменяем и записываем ТОЛЬКО если они уже существуют на диске.
+    if (fs.existsSync(CHAT_FILE)) {
+      const chat = loadJson(CHAT_FILE, { seq: 0, messages: [] });
+      purgeUserFromChatDb(chat, user.id, user.nick);
+      saveJson(CHAT_FILE, chat);
     }
-  }
-  saveJson(SYNC_FILE, sync);
-  await flushSyncStoreAsync({ throwOnError: true });
-  analyticsStore.anonymizeUser(ANALYTICS_FILE, user.id);
-  bugReportStore.anonymizeUser(BUG_REPORTS_LOG, user.id);
 
-  const reports = loadReports();
-  for (const r of reports.items) {
-    if (r.reporterId === user.id) { r.reporterId = null; r.reporterNick = 'Удалённый аккаунт'; }
-    const targetsUser = reportedUserId(r) === user.id ||
-      (r.targetNick && r.targetNick.toLowerCase() === String(user.nick).toLowerCase());
-    if (targetsUser) {
-      r.targetUserId = null;
-      r.targetNick = 'Удалённый аккаунт';
-      if (String(r.targetId || '').toLowerCase() === String(user.nick).toLowerCase()) {
-        r.targetId = 'Удалённый аккаунт';
+    const comments = loadJson(COMMENTS_FILE, {});
+    purgeUserFromCommentsDb(comments, user.id);
+    saveJson(COMMENTS_FILE, comments);
+
+    const ratings = loadJson(RATINGS_FILE, {});
+    purgeUserFromRatingsDb(ratings, user.id);
+    saveJson(RATINGS_FILE, ratings);
+
+    if (fs.existsSync(DM_FILE)) {
+      const dms = loadJson(DM_FILE, { seq: 0, threads: {}, lastRead: {} });
+      purgeUserFromDmsDb(dms, user.id);
+      saveJson(DM_FILE, dms);
+    }
+
+    if (fs.existsSync(FRIENDS_FILE)) {
+      const friends = friendsDb();
+      purgeUserFromFriendsDb(friends, user.id);
+      saveJson(FRIENDS_FILE, friends);
+    }
+
+    const notifications = loadJson(NOTIF_FILE, { seq: 0, byUser: {} });
+    purgeUserFromNotificationsDb(notifications, user.id, user.nick);
+    saveJson(NOTIF_FILE, notifications);
+
+    const blocks = blocksDb();
+    purgeUserFromBlocksDb(blocks, user.id);
+    saveJson(BLOCKS_FILE, blocks);
+
+    const votes = loadJson(FEATURE_VOTES_FILE, { byUser: {} });
+    if (purgeUserFromFeatureVotesDb(votes, user.id)) {
+      saveJson(FEATURE_VOTES_FILE, votes);
+    }
+
+    const sync = loadJson(SYNC_FILE, { users: {} });
+    purgeUserFromSyncDb(sync, user.id);
+    saveJson(SYNC_FILE, sync);
+    await flushSyncStoreAsync({ throwOnError: true });
+
+    analyticsStore.anonymizeUser(ANALYTICS_FILE, user.id);
+    analyticsStore.flush(ANALYTICS_FILE);
+    bugReportStore.anonymizeUser(BUG_REPORTS_LOG, user.id);
+
+    const reports = loadReports();
+    anonymizeUserInReportsDb(reports, user.id, user.nick);
+    saveJson(REPORTS_FILE, reports);
+
+    if (fs.existsSync(DONATIONS_FILE)) {
+      const donationsDb = loadJson(DONATIONS_FILE, { operations: {}, history: [] });
+      const unlinkRes = unlinkDonationsForUser(donationsDb, user.id);
+      if (unlinkRes.changed) {
+        saveJson(DONATIONS_FILE, donationsDb);
       }
-      if (r.snapshot) {
-        r.snapshot.userId = null;
-        if (String(r.snapshot.nick || '').toLowerCase() === String(user.nick).toLowerCase()) {
-          r.snapshot.nick = 'Удалённый аккаунт';
-        }
-        if (String(r.snapshot.from || '').toLowerCase() === String(user.nick).toLowerCase()) {
-          r.snapshot.from = 'Удалённый аккаунт';
-        }
-        if (String(r.snapshot.to || '').toLowerCase() === String(user.nick).toLowerCase()) {
-          r.snapshot.to = 'Удалённый аккаунт';
-        }
-      }
     }
-    if (String(r.resolvedBy || '').toLowerCase() === String(user.nick).toLowerCase()) {
-      r.resolvedBy = 'Удалённый аккаунт';
+
+    const oauth = oauthStateAll();
+    purgeUserFromOAuthState(oauth, user.id);
+    oauthStateSweepSave(oauth);
+
+    watchPartyHub.closeRoomsByHost(user.id);
+    lastSeenMem.delete(user.id);
+    lastSeenDirty.delete(user.id);
+    pendingStatsDirty.delete(user.id);
+    for (const key of [...userActionHits.keys()]) if (key.endsWith(':' + user.id)) userActionHits.delete(key);
+
+    removeUserAvatarFiles(AVATARS_DIR, user.id);
+    // В журнал попадает выбор пользователя без контактов и идентификаторов мессенджеров.
+    const journalRes = appendDeletionJournalEntry(DELETION_JOURNAL_FILE, {
+      userId: user.id,
+      deletedAt: Date.now(),
+      seqFloor,
+      source: 'self_delete',
+      clearManualSubs: deleteBotSubscriptions === true,
+      // Для старых привязок без версии оставляем сверку после аварии обязательной.
+      botLinkRevision: (user.telegramId || user.linked?.vk)
+        ? user.botLinkRevision || crypto.randomBytes(16).toString('hex') : undefined,
+    });
+    const revocation = revocationFromDeletion(user, journalRes.entry);
+    if (revocation) saveJson(TG_REVOCATIONS_FILE, [...loadTgRevocations(), revocation]);
+    db.lastDeletionEventSeq = journalRes.entry.eventSeq;
+
+    // Save the account removal last. If cleanup of any auxiliary store fails, the
+    // token remains usable so the user can retry instead of being left half-deleted.
+    saveUsers(db);
+    clearLeaderboardCache();
+    if (revocation?.telegramId) {
+      pushTelegramRelay({ action: 'tag', telegramId: revocation.telegramId, tag: '' });
     }
-  }
-  saveJson(REPORTS_FILE, reports);
-
-  const oauth = oauthStateAll();
-  for (const key of Object.keys(oauth.codes || {})) {
-    if (Number(oauth.codes[key]?.userId) === user.id) delete oauth.codes[key];
-  }
-  for (const key of Object.keys(oauth.tgLink || {})) {
-    if (Number(oauth.tgLink[key]?.userId) === user.id) delete oauth.tgLink[key];
-  }
-  oauthStateSweepSave(oauth);
-  watchPartyHub.closeRoomsByHost(user.id);
-  lastSeenMem.delete(user.id);
-  lastSeenDirty.delete(user.id);
-  pendingStatsDirty.delete(user.id);
-  for (const key of [...userActionHits.keys()]) if (key.endsWith(':' + user.id)) userActionHits.delete(key);
-
-  // Save the account removal last. If cleanup of any auxiliary store fails, the
-  // token remains usable so the user can retry instead of being left half-deleted.
-  saveUsers(db);
-  clearLeaderboardCache();
-  try { fs.unlinkSync(`${AVATARS_DIR}/${user.id}.img`); } catch (_) {}
-  try { fs.unlinkSync(`${AVATARS_DIR}/banner_${user.id}.img`); } catch (_) {}
-  if (Number(user.telegramId) > 0) {
-    pushTelegramRelay({ action: 'tag', telegramId: Number(user.telegramId), tag: '' });
+    retryDeletionNotice();
+  } finally {
+    deletingUserIds.delete(user.id);
   }
 }
 // ===== Соцчасть v2: уведомления, @упоминания =====
@@ -3143,13 +3302,11 @@ function buildDonatePayRecipientHtml({ targetUser, knownPlan, amountRub }) {
   if (!targetUser || !targetUser.nick) return '';
   const safeNick = escapeHtml(targetUser.nick);
   const safeAmount = Math.max(0, Math.round(Number(amountRub) || 0));
-  const qualifiesForKeeper = Boolean(knownPlan && safeAmount >= knownPlan.minRub)
-    || (safeAmount >= MIN_SUPPORTER_RUB && supporterDaysForAmount(safeAmount) > 0);
-  if (knownPlan && qualifiesForKeeper) {
-    return `<p style="font-size:13px;color:#d6d2e4;margin:0 0 14px">Статус <strong>«Хранитель» (${escapeHtml(knownPlan.label)})</strong> будет активирован на аккаунте <strong>${safeNick}</strong>.</p>`;
-  }
-  if (qualifiesForKeeper) {
-    return `<p style="font-size:13px;color:#d6d2e4;margin:0 0 14px">Статус <strong>«Хранитель»</strong> будет зачислен аккаунту <strong>${safeNick}</strong>.</p>`;
+  // Переход на оплату всегда использует номинал выбранного тарифа.
+  const days = supporterDaysForAmount(safeAmount);
+  if (days) {
+    const label = knownPlan ? ' (' + escapeHtml(knownPlan.label) + ')' : '';
+    return `<p style="font-size:13px;color:#d6d2e4;margin:0 0 14px">После подтверждения добавим <strong>${days} дн.</strong> статуса «Хранитель»${label} аккаунту <strong>${safeNick}</strong>. Оставшиеся дни сохранятся.</p>`;
   }
   return `<p style="font-size:13px;color:#d6d2e4;margin:0 0 14px">Добровольная поддержка серверов от аккаунта <strong>${safeNick}</strong> (без начисления статуса — он выдаётся от ${MIN_SUPPORTER_RUB}&nbsp;₽).</p>`;
 }
@@ -3297,7 +3454,7 @@ async function handleDonatePay(req, res) {
 
 function pushTelegramRelay(payload) {
   if (!EDGE_PROXY_SECRET || !EDGE_RELAY_ORIGIN || !payload) return;
-  fetch(`${EDGE_RELAY_ORIGIN}/internal/tg-notify`, {
+  return fetch(`${EDGE_RELAY_ORIGIN}/internal/tg-notify`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
@@ -3306,13 +3463,27 @@ function pushTelegramRelay(payload) {
     body: JSON.stringify(payload),
     signal: AbortSignal.timeout(8000),
   }).then(async (r) => {
-    if (!r.ok) {
-      const msg = await r.text().catch(() => '');
-      console.warn('[tg-notify] failed:', r.status, msg.slice(0, 160));
-    }
-  }).catch((err) => {
-    console.warn('[tg-notify] error:', err && err.message);
+    const confirmed = r.ok && (await r.json()).ok === true;
+    if (!confirmed) console.warn('[tg-notify] failed:', r.status);
+    return confirmed;
+  }).catch(() => {
+    console.warn('[tg-notify] delivery failed');
+    return false;
   });
+}
+
+const notifyLatestDeletion = createDeletionNotifier({
+  journalFile: DELETION_JOURNAL_FILE,
+  receiptFile: dataPath('deletion-notice-receipt.json'),
+  send: tip => pushTelegramRelay({ action: 'admin', text: `[AniPulse DR] deletion-journal tip: ${tip}` }),
+});
+function retryDeletionNotice() {
+  if (!EDGE_PROXY_SECRET || !EDGE_RELAY_ORIGIN) return;
+  void notifyLatestDeletion().catch(() => console.error('[DR] Не удалось сверить журнал и доставку уведомлений'));
+}
+if (process.env.ANIPULSE_DELETION_JOURNAL_FILE) {
+  setImmediate(retryDeletionNotice);
+  setInterval(retryDeletionNotice, 5 * 60 * 1000).unref();
 }
 
 function notifyAdminTelegram(text) {
@@ -3455,6 +3626,10 @@ async function creditVerifiedDonation({
   let record = null;
 
   await withUsersLock(() => {
+    const previousRevision = loadJson(SNAPSHOT_REVISION_FILE, null);
+    if (previousRevision !== null && (previousRevision.pending !== false || !previousRevision.revision)) {
+      throw new Error('Payment reconciliation required before recording more payments');
+    }
     const rawDonations = loadJson(DONATIONS_FILE, { operations: {}, history: [] });
     const donationsDb = (rawDonations && typeof rawDonations === 'object' && !Array.isArray(rawDonations))
       ? rawDonations
@@ -3525,10 +3700,15 @@ async function creditVerifiedDonation({
     };
     donationsDb.history.push(record);
     if (donationsDb.history.length > 2000) donationsDb.history = donationsDb.history.slice(-2000);
+    // Маркер виден отдельному процессу резервирования. При сбое между двумя
+    // записями оставляем pending до сверки, включая повторы уведомления.
+    const revision = crypto.randomUUID();
+    saveJson(SNAPSHOT_REVISION_FILE, { revision, pending: true });
     saveJson(DONATIONS_FILE, donationsDb);
+    if (targetUser && db) saveUsers(db);
+    saveJson(SNAPSHOT_REVISION_FILE, { revision, pending: false });
 
     if (targetUser && db) {
-      saveUsers(db);
       rememberAchievement(targetUser.id, 'patron');
       clearLeaderboardCache();
       const msgText = paymentResult.patronUnlocked
@@ -4402,12 +4582,12 @@ async function handleAvatarUpload(req, res) {
   }
   // Имя файла — только числовой id пользователя, никакого пользовательского ввода в пути.
   const avFile = `${AVATARS_DIR}/${Number(user.id)}.img`;
-  fs.writeFileSync(`${avFile}.tmp`, buf, { mode: 0o600 });
-  fs.renameSync(`${avFile}.tmp`, avFile);
   const avRes = await withUsersLock(() => {
     const db = loadUsers();
     const u = db.users.find(x => x.id === user.id);
     if (!u) return null;
+    fs.writeFileSync(`${avFile}.tmp`, buf, { mode: 0o600 });
+    fs.renameSync(`${avFile}.tmp`, avFile);
     u.customAvatar = true;
     u.avatarRev = (u.avatarRev || 0) + 1; // для сброса клиентского кэша картинки
     saveUsers(db);
@@ -4460,12 +4640,12 @@ async function handleBannerUpload(req, res) {
     return jsonRes(res, 400, { error: 'Нужен корректный JPEG размером от 320×100 до 1280×480' });
   }
   const bnFile = `${AVATARS_DIR}/banner_${Number(user.id)}.img`;
-  fs.writeFileSync(`${bnFile}.tmp`, buf, { mode: 0o600 });
-  fs.renameSync(`${bnFile}.tmp`, bnFile);
   const bnRes = await withUsersLock(() => {
     const db = loadUsers();
     const u = db.users.find(x => x.id === user.id);
     if (!u) return null;
+    fs.writeFileSync(`${bnFile}.tmp`, buf, { mode: 0o600 });
+    fs.renameSync(`${bnFile}.tmp`, bnFile);
     u.customBanner = true;
     u.bannerPreset = 'custom';
     u.bannerRev = (u.bannerRev || 0) + 1;
@@ -4502,6 +4682,7 @@ async function handleImportShikimori(req, res) {
   const user = authUser(req);
   if (!user) return jsonRes(res, 401, { error: 'Не авторизован' });
   if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
+  if (deletingUserIds.has(user.id)) return jsonRes(res, 409, { error: 'account_deleting' });
   if (isBanned(user)) return jsonRes(res, 403, { error: banMessage(user) });
   if (!supporterPublicInfo(user).plusActive) {
     return jsonRes(res, 403, { error: 'Импорт списка с Shikimori доступен со статусом «Хранитель»' });
@@ -4560,6 +4741,7 @@ async function handleImportShikimori(req, res) {
   };
   const nowMs = Date.now();
   // Перечитываем актуального пользователя ПОСЛЕ внешних await (без зомби-фолбэка `|| user`).
+  if (deletingUserIds.has(user.id)) return jsonRes(res, 409, { error: 'account_deleting' });
   const liveUser = loadUsersReadOnly()._byId.get(user.id);
   if (!liveUser || isBanned(liveUser)) return jsonRes(res, 401, { error: 'Не авторизован' });
   const { profileId, slotKey } = resolveSyncSlotKey(liveUser, b && b.profileId);
@@ -4659,6 +4841,7 @@ async function handleMoments(req, res) {
   }
 
   if (req.method === 'POST') {
+    if (deletingUserIds.has(user.id)) return jsonRes(res, 409, { error: 'account_deleting' });
     if (!supporterPublicInfo(fullUser).plusActive) {
       return jsonRes(res, 403, { error: 'Закладки любимых моментов доступны со статусом «Хранитель»' });
     }
@@ -4666,6 +4849,7 @@ async function handleMoments(req, res) {
       return jsonRes(res, 429, { error: 'Не так быстро' });
     }
     const b = await readBody(req, 8192);
+    if (deletingUserIds.has(user.id)) return jsonRes(res, 409, { error: 'account_deleting' });
     const liveUser = loadUsersReadOnly()._byId.get(user.id);
     if (!liveUser) return jsonRes(res, 401, { error: 'Не авторизован' });
     const animeId = Math.trunc(Number(b && b.animeId));
@@ -4700,11 +4884,13 @@ async function handleMoments(req, res) {
   }
 
   if (req.method === 'DELETE') {
+    if (deletingUserIds.has(user.id)) return jsonRes(res, 409, { error: 'account_deleting' });
     if (tooMany(userActionHits, 'moments-del:' + user.id, 30, 60 * 1000)) {
       return jsonRes(res, 429, { error: 'Не так быстро' });
     }
     const idParam = String(parsedUrl.searchParams.get('id') || '').trim();
     const b = idParam ? null : await readBody(req, 4096);
+    if (deletingUserIds.has(user.id)) return jsonRes(res, 409, { error: 'account_deleting' });
     const targetId = idParam || String(b && b.id || '').trim();
     if (!/^[a-f0-9]{6,24}$/.test(targetId)) {
       return jsonRes(res, 400, { error: 'Укажите ID момента' });
@@ -4783,6 +4969,15 @@ async function handleTgUnlink(req, res) {
     delete u.telegramId;
     delete u.telegramUsername;
     delete u.telegramLinkedAt;
+    u.botLinkRevision = crypto.randomBytes(16).toString('hex');
+    if (oldTgId > 0) {
+      appendTgRevocation({
+        userId: u.id,
+        telegramId: oldTgId,
+        vkUserId: null,
+        clearManualSubs: false,
+      });
+    }
     saveUsers(db);
     return supporterPublicInfo(u);
   });
@@ -4849,11 +5044,13 @@ async function handleInternalTg(req, res) {
           delete other.telegramId;
           delete other.telegramUsername;
           delete other.telegramLinkedAt;
+          other.botLinkRevision = crypto.randomBytes(16).toString('hex');
         }
       }
       target.telegramId = telegramId;
       target.telegramUsername = telegramUsername;
       target.telegramLinkedAt = Date.now();
+      target.botLinkRevision = crypto.randomBytes(16).toString('hex');
       if (target.telegramPushEnabled === undefined) target.telegramPushEnabled = true;
       saveUsers(db);
       const info = supporterPublicInfo(target);
@@ -4877,6 +5074,9 @@ async function handleInternalTg(req, res) {
   }
 
   if (subPath === 'sync-state' && req.method === 'GET') {
+    if (fs.existsSync(dataPath('bot-reconciliation-required.flag'))) {
+      return jsonRes(res, 503, { error: 'bot_reconciliation_required' });
+    }
     const nowMs = Date.now();
     const users = loadUsersReadOnly().users || [];
     const syncDb = loadJsonReadOnly(SYNC_FILE, { users: {} });
@@ -4942,8 +5142,20 @@ async function handleInternalTg(req, res) {
       if (weeklyNewMembers.length >= 20) break;
     }
 
+    const pendingRevocations = loadTgRevocations().slice(0, 1000);
     res.setHeader('Cache-Control', 'no-store');
-    return jsonRes(res, 200, { ok: true, linkedUsers, weeklyNewMembers });
+    return jsonRes(res, 200, { ok: true, linkedUsers, weeklyNewMembers, pendingRevocations });
+  }
+
+  if (subPath === 'ack-revocations' && req.method === 'POST') {
+    const b = await readBody(req, 65536);
+    if (!b || !Array.isArray(b.ids)) {
+      return jsonRes(res, 400, { error: 'bad_params' });
+    }
+    if (b.ids.length > 1000) return jsonRes(res, 413, { error: 'revocation_batch_too_large' });
+    const idSet = new Set(b.ids.filter(v => typeof v === 'string' && /^[a-zA-Z0-9_-]{4,64}$/.test(v)));
+    const remaining = await withUsersLock(() => ackTgRevocations(idSet));
+    return jsonRes(res, 200, { ok: true, remaining });
   }
 
   if (subPath === 'mark-reminded' && req.method === 'POST') {
@@ -5129,7 +5341,10 @@ async function socialLogin(provider, extId, displayName, req, res, state, bindHa
       if (u.emailVerified === false) return { kind: 'unverified' };
       const conflict = db.users.find(x => x.id !== u.id && x.linked && x.linked[provider] === String(extId));
       if (conflict) return { kind: 'conflict' };
-      u.linked = u.linked || {}; u.linked[provider] = String(extId); saveUsers(db);
+      u.linked = u.linked || {};
+      u.linked[provider] = String(extId);
+      if (provider === 'vk') u.botLinkRevision = crypto.randomBytes(16).toString('hex');
+      saveUsers(db);
       return { kind: 'ok' };
     });
     if (linkOutcome.kind === 'expired') {
@@ -5162,6 +5377,18 @@ async function socialLogin(provider, extId, displayName, req, res, state, bindHa
   const existing = loadUsersReadOnly().users.find(u => u.linked && u.linked[provider] === String(extId));
   let preparedHash = null;
   if (!existing) {
+    if (isRegistrationPaused()) {
+      clearOAuthBindCookie(req, res);
+      if (web) {
+        res.writeHead(302, {
+          Location: 'https://anipulsetv.ru/auth/callback?error=registration_paused',
+          'Cache-Control': 'no-store',
+        });
+        return res.end();
+      }
+      res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      return res.end('Регистрация временно приостановлена на время технических работ.');
+    }
     if (!consentAccepted) {
       clearOAuthBindCookie(req, res);
       if (web) {
@@ -5176,11 +5403,12 @@ async function socialLogin(provider, extId, displayName, req, res, state, bindHa
     }
     preparedHash = await hashPassword(crypto.randomBytes(16).toString('hex'));
   }
-  const user = await withUsersLock(() => {
+  const loginOutcome = await withUsersLock(() => {
     const db = loadUsers();
     let u = db.users.find(x => x.linked && x.linked[provider] === String(extId));
     if (!u) {
-      if (!consentAccepted || !preparedHash) return null;
+      if (isRegistrationPaused()) return { kind: 'registration_paused' };
+      if (!consentAccepted || !preparedHash) return { kind: 'consent_required' };
       const now = Date.now();
       u = {
         id: ++db.seq,
@@ -5192,6 +5420,7 @@ async function socialLogin(provider, extId, displayName, req, res, state, bindHa
         privacyConsentAt: now, privacyConsentVersion: '2026-07-22',
       };
       u.linked[provider] = String(extId);
+      if (provider === 'vk') u.botLinkRevision = crypto.randomBytes(16).toString('hex');
       db.users.push(u); saveUsers(db);
     } else if (consentAccepted && (!u.termsAcceptedAt || !u.privacyConsentAt)) {
       const now = Date.now();
@@ -5199,8 +5428,21 @@ async function socialLogin(provider, extId, displayName, req, res, state, bindHa
       u.privacyConsentAt = now; u.privacyConsentVersion = '2026-07-22';
       saveUsers(db);
     }
-    return u;
+    return { kind: 'ok', user: u };
   });
+  if (loginOutcome.kind === 'registration_paused') {
+    clearOAuthBindCookie(req, res);
+    if (web) {
+      res.writeHead(302, {
+        Location: 'https://anipulsetv.ru/auth/callback?error=registration_paused',
+        'Cache-Control': 'no-store',
+      });
+      return res.end();
+    }
+    res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+    return res.end('Регистрация временно приостановлена на время технических работ.');
+  }
+  const user = loginOutcome.kind === 'ok' ? loginOutcome.user : null;
   if (!user) {
     clearOAuthBindCookie(req, res);
     if (web) {
@@ -5302,13 +5544,30 @@ async function handleOAuthYandex(req, res, isCallback) {
   } catch (e) { clearOAuthBindCookie(req, res); console.error('oauth error:', e.message); res.writeHead(502); res.end('oauth error'); }
 }
 async function handleOAuthVk(req, res, isCallback) {
+  let stage = isCallback ? 'callback' : 'start';
+  let webTarget = null;
+  // В журнал попадают только собственные обозначения этапов и причин.
+  // Адрес возврата берём из проверенного состояния, а не из ответа VK.
+  function fail(status, reason, message) {
+    console.error('vk oauth:', stage, reason);
+    if (res.headersSent) return res.end();
+    clearOAuthBindCookie(req, res);
+    const headers = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' };
+    if (webTarget) {
+      const error = reason === 'access_denied' && webTarget === '/auth/callback' ? 'access_denied' : 'oauth_failed';
+      res.writeHead(302, { ...headers, Location: 'https://anipulsetv.ru' + webTarget + '?error=' + error });
+      return res.end();
+    }
+    res.writeHead(status, { ...headers, 'Content-Type': 'text/plain; charset=utf-8' });
+    return res.end(message);
+  }
   try {
     if (isSpeculativeOAuthRequest(req)) {
       res.writeHead(204, { 'Cache-Control': 'no-store' });
       return res.end();
     }
     const cfg = (oauthCfg().vk) || {};
-    if (!cfg.client_id) { res.writeHead(503); return res.end('vk oauth not configured'); }
+    if (!cfg.client_id) return fail(503, 'unconfigured', 'Вход через VK временно недоступен.');
     const q = new URL('http://x' + req.url).searchParams;
     if (!isCallback) {
       if (tooMany(oauthIpHits, 'oauth-init:' + clientIp(req), 15, 60 * 1000)) {
@@ -5330,50 +5589,44 @@ async function handleOAuthVk(req, res, isCallback) {
         '&redirect_uri=' + encodeURIComponent(OAUTH_REDIRECT_BASE + '/vk/callback') +
         '&state=' + encodeURIComponent(state) +
         '&code_challenge=' + challenge + '&code_challenge_method=s256&scope=vkid.personal_info';
-      res.writeHead(302, { Location: url }); return res.end();
+      res.writeHead(302, { Location: url, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }); return res.end();
     }
     if (tooMany(oauthIpHits, 'oauth-cb:' + clientIp(req), 20, 60 * 1000)) {
       res.writeHead(429); return res.end('rate limit');
     }
     const code = q.get('code'), state = q.get('state') || '', deviceId = q.get('device_id') || '';
     const saved = pkceStore.get(state);
-    if (!code || !saved) {
-      clearOAuthBindCookie(req, res);
-      // Диагностика в journal (без секретов и активных state).
-      console.error('vk callback rejected:', JSON.stringify({
-        hasCode: !!code, hasState: !!state, knownState: !!saved,
-        storedCount: Object.keys(oauthStateAll().pkce).length,
-        vkError: q.get('error'), vkErrorDesc: q.get('error_description'),
-      }));
-      const human = q.get('error')
-        ? 'VK отклонил вход: ' + (q.get('error_description') || q.get('error'))
-        : (!saved && state)
-          ? 'Ссылка уже использована или устарела (10 мин) — вернитесь в приложение и попробуйте ещё раз'
-          : 'VK не вернул код авторизации — попробуйте ещё раз';
-      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
-      return res.end(human);
+    if (!saved) return fail(400, 'invalid_state', 'Ссылка уже использована или устарела. Начните вход заново.');
+    if (!verifyOAuthBindCookie(req, saved.bindHash)) {
+      return fail(400, 'binding', 'Начните и завершите вход через VK в одном браузере.');
     }
     pkceStore.delete(state);
-    if (!verifyOAuthBindCookie(req, saved.bindHash)) {
-      clearOAuthBindCookie(req, res);
-      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
-      return res.end('invalid oauth binding');
+    if (saved.link?.startsWith('web.link.')) webTarget = '/profile';
+    else if (saved.link === 'web' || saved.link?.startsWith('web.')) webTarget = '/auth/callback';
+    if (q.has('error') || !code) {
+      const reason = q.get('error') === 'access_denied' ? 'access_denied' : 'missing_code';
+      return fail(400, reason, 'Вход через VK не завершён. Вернитесь в AniPulse и повторите попытку.');
     }
+    stage = 'exchange';
     const body = 'grant_type=authorization_code&code=' + encodeURIComponent(code) +
       '&code_verifier=' + saved.verifier + '&client_id=' + cfg.client_id +
       '&device_id=' + encodeURIComponent(deviceId) + '&state=' + encodeURIComponent(state) +
       '&redirect_uri=' + encodeURIComponent(OAUTH_REDIRECT_BASE + '/vk/callback');
     const tokenResp = JSON.parse((await fetchFollow('https://id.vk.ru/oauth2/auth', { method: 'POST', body })).body.toString());
-    if (!tokenResp.access_token) { clearOAuthBindCookie(req, res); console.error('vk token error:', tokenResp && tokenResp.error); res.writeHead(502); return res.end('vk token error'); }
+    if (!tokenResp.access_token) return fail(502, deviceId ? 'rejected' : 'missing_device', 'VK не подтвердил вход. Повторите попытку.');
+    stage = 'user_info';
     const infoResp = JSON.parse((await fetchFollow('https://id.vk.ru/oauth2/user_info', {
       method: 'POST',
       body: 'client_id=' + cfg.client_id + '&access_token=' + encodeURIComponent(tokenResp.access_token),
     })).body.toString());
     const u = infoResp.user || {};
-    if (!u.user_id) { clearOAuthBindCookie(req, res); res.writeHead(502); return res.end('vk info error'); }
+    if (!u.user_id) return fail(502, 'missing_profile', 'Не удалось получить профиль VK.');
     const linkState = saved.link || ''; // из своего хранилища, не из эха VK
+    stage = linkState.includes('link.') ? 'link' : 'login';
     await socialLogin('vk', u.user_id, [u.first_name, u.last_name].filter(Boolean).join(' '), req, res, linkState, saved.bindHash);
-  } catch (e) { clearOAuthBindCookie(req, res); console.error('oauth error:', e.message); res.writeHead(502); res.end('oauth error'); }
+  } catch {
+    return fail(502, 'failed', 'Не удалось завершить вход через VK. Попробуйте позже.');
+  }
 }
 
 // ===== Публичные юридические страницы (legal-pages.js) =====
@@ -5805,6 +6058,7 @@ async function route(req, res) {
     }
     return handleAnilibriaFind(req, res);
   }
+  if (reqPath === '/alapi/internal/flush') return handleInternalFlush(req, res);
   if (req.url.startsWith('/alapi/internal/tg/')) return handleInternalTg(req, res);
   if (req.url.startsWith('/alapi/import/shikimori')) return handleImportShikimori(req, res);
   if (req.url.startsWith('/alapi/moments')) return handleMoments(req, res);
@@ -6224,7 +6478,12 @@ if (require.main === module) {
   // Страховка на случай промисов вне запросов (таймеры, почта): лог вместо падения процесса.
   process.on('unhandledRejection', (e) => console.error('unhandledRejection:', e));
   const LISTEN_PORT = Number(process.env.ANIPULSE_PORT || 8090);
-  server.listen(LISTEN_PORT, '127.0.0.1', () => console.log(`AniPulse gateway on 127.0.0.1:${LISTEN_PORT}`));
+  server.listen(LISTEN_PORT, '127.0.0.1', () => {
+    const addr = server.address();
+    const actualPort = (addr && typeof addr === 'object' && addr.port) || LISTEN_PORT;
+    writeGatewayFlushToken(actualPort);
+    console.log(`AniPulse gateway on 127.0.0.1:${actualPort}`);
+  });
   server.headersTimeout = 15_000;
   server.requestTimeout = 30_000;
   server.keepAliveTimeout = 5_000;
@@ -6234,6 +6493,8 @@ if (require.main === module) {
 module.exports = {
   buildDonatePayRecipientHtml,
   evictAnimeDetailCacheEntries,
+  isRegistrationPaused,
   isShikimoriAnimeDetailPath,
   resolveProxyWithCache,
+  socialLogin,
 };

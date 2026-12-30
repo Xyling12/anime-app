@@ -9,7 +9,9 @@ Group=anipulse
 Environment=ANIPULSE_DATA_DIR=/opt/anipulse
 Environment=ANIPULSE_BACKUP_DIR=/opt/anipulse/backups
 Environment=ANIPULSE_BACKUP_KEY_FILE=/etc/anipulse/backup.key
+Environment=ANIPULSE_DELETION_JOURNAL_FILE=/var/lib/anipulse/account-deletions.jsonl
 ExecStart=/usr/bin/node /opt/anipulse/backup.js
+ExecStart=/usr/bin/node /opt/anipulse/backup.js --backup-avatars
 MemoryMax=512M
 NoNewPrivileges=true
 PrivateTmp=true
@@ -30,4 +32,4 @@ AmbientCapabilities=
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallArchitectures=native
 UMask=0077
-ReadOnlyPaths=/opt/anipulse/backup.js -/etc/anipulse/backup.key
+ReadOnlyPaths=/opt/anipulse/backup.js /opt/anipulse/account-deletion.js /opt/anipulse/bug-report-store.js -/etc/anipulse/backup.key -/var/lib/anipulse/account-deletions.jsonl

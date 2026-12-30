@@ -30,9 +30,9 @@ description: >-
 ## 2. Local-First Verification Gate & Web Preview (`anipulse-web`)
 
 0. **Mandatory Local-First Rule (All 3 Repos)**: ALWAYS verify changes locally BEFORE pushing or deploying to production VPS:
-   - **Web (`anipulse-web`)**: `pnpm run check && pnpm run build` -> run `pnpm run test:e2e` (5 viewports × 3 themes in local sandbox) or inspect Desktop (`1280x860`) AND Mobile (`390x844`) visually BEFORE `git push`.
-   - **Gateway (`anime-app/server`)**: `node --test "server/tests/*.test.js"` + `preflight.ps1` + `security-check.ps1 -Strict` BEFORE `scp` to Moscow VPS.
-   - **Android / TV (`anime-app`)**: Gradle unit tests (`direct` + `rustore`) + BlueStacks (`1920x1080` & `720x1520` via `android_qa_runner.py`) BEFORE commit / release.
+   - **Web (`anipulse-web`)**: `pnpm run check; pnpm run build` -> run `QA_OFFLINE=1` Playwright (`pnpm run test:e2e`, 5 viewports × 3 themes in local sandbox) or inspect Desktop (`1280x860`) AND Mobile (`390x844`) visually BEFORE `git push`.
+   - **Gateway (`anime-app/server`)**: `node --test "server/tests/*.test.js"` + `preflight.ps1` + `security-check.ps1 -Strict` + `node scripts/q1-verify.mjs --all-server` BEFORE `scp` to Moscow VPS.
+   - **Android / TV (`anime-app`)**: Gradle unit tests (`direct` + `rustore`) + BlueStacks (`1920x1080` & `720x1520` via `android_qa_runner.py`) BEFORE commit / release (strictly after APK pause lifts).
    - **TG/VK Bot (`AnimuPuls_TG`)**: `scripts\preflight.ps1 -StrictUx -StrictVk` (LF, `defusedxml`, `compileall`, offline `pytest`, `local_bot_check.py`, `local_vk_check.py`) BEFORE DE VPS rollout.
 
 1. Start dev server as daemon in `e:\project\project\anipulse-web`: `pnpm run dev` (`http://localhost:3000`).
@@ -81,7 +81,7 @@ See full specification in `docs/GLOBAL_QA_SPEC.md`. Always uphold these guardrai
    - Keep `e2e/`, `playwright.config.ts`, `playwright-report/`, `test-results/`, and `qa-report/` excluded from `.dockerignore` and test artifacts ignored in `.gitignore` & `eslint.config.mjs`.
 2. **Isolated Local Gateway Sandbox (Zero Prod Pollution)**:
    - Never run stateful/mutating E2E tests (registration, login/logout, Plus appearance, family profiles, moments, Watch Party, history deletion, comments, bug reports) against production `anipulsetv.ru`.
-   - Always launch `anime-app/server/gateway.js` on a local port (`ANIPULSE_PORT=8099`, `ANIPULSE_DEV_CORS=1`, `ANIPULSE_SYNC_WRITE_DELAY_MS=0`) with `ANIPULSE_DATA_DIR` inside `os.tmpdir()` (strictly outside Git). `qa-sandbox-gateway.mjs` proxies `/_next/image` via RAM cache (handling Windows TUN VPN FakeIP `198.18.0.x` without weakening production `next.config.ts`), streams SSE for Watch Party, rotates virtual `X-Forwarded-For` via `/__qa/next-client`, and Playwright blocks `mc.yandex.ru`.
+   - Always launch `anime-app/server/gateway.js` on a local port (`ANIPULSE_PORT=8099`, `ANIPULSE_DEV_CORS=1`, `ANIPULSE_SYNC_WRITE_DELAY_MS=0`) with `ANIPULSE_DATA_DIR` inside `os.tmpdir()` (strictly outside Git). Use `QA_OFFLINE=1` for strict offline runs (`node scripts/q1-verify.mjs --all-server`). `qa-sandbox-gateway.mjs` proxies `/_next/image` via RAM cache (handling Windows TUN VPN FakeIP `198.18.0.x` without weakening production `next.config.ts`), streams SSE for Watch Party, rotates virtual `X-Forwarded-For` via `/__qa/next-client`, and Playwright enforces loopback-only requests (opt-in Metrika sends zero requests to `mc.yandex.ru` before consent).
    - Ephemeral test fixture passwords `>= 12` chars must either be generated at runtime or carry `// gitleaks:allow` so `.githooks/pre-commit` and CI Gitleaks stay green.
 3. **5-Viewport Web Layout Matrix & Invariants**:
    - Verify across `360x800` (Chromium touch), `390x844` (WebKit/Safari touch), `768x1024`, `1280x860`, and `1920x1080` in Dark, Light, and OLED themes.

@@ -67,14 +67,14 @@ journalctl -u anipulse-build-gc -u takertap-db-backup --since yesterday --no-pag
 Systemd-юнит [`anipulse-gateway.service`](anipulse-gateway.service) + drop-in [`anipulse-gateway.security.conf`](anipulse-gateway.security.conf), пользователь `anipulse`, порт `127.0.0.1:8090`, лимит памяти `MemoryMax=512M`, Node 20+.
 
 В `/opt/anipulse/` работают модули из `server/`:
-`gateway.js`, `proxy-security.js`, `analytics-store.js`, `playback-telemetry.js`, `anilibria-match.js`, `backup.js`, `bug-report-store.js`, `donate.js`, `donate-funnel.js`, `watch-party.js`, `wave3.js`, `hls-sign.js`, `kodik-check.js`, `kodik-decode.js`, `kodik-dubs.js`, `kodik-redirect.js`, `upstream-throttle.js`, `legal-pages.js`, `moderation-filters.js`, `tv-auth.js`, `upstream-http.js`, `stats-and-ranking.js` и манифест `app-version.json`.
+`gateway.js`, `account-deletion.js`, `proxy-security.js`, `analytics-store.js`, `playback-telemetry.js`, `anilibria-match.js`, `backup.js`, `bug-report-store.js`, `donate.js`, `donate-funnel.js`, `watch-party.js`, `wave3.js`, `hls-sign.js`, `kodik-check.js`, `kodik-decode.js`, `kodik-dubs.js`, `kodik-redirect.js`, `upstream-throttle.js`, `legal-pages.js`, `moderation-filters.js`, `tv-auth.js`, `upstream-http.js`, `stats-and-ranking.js` и манифест `app-version.json`.
 
 Секреты лежат в `/opt/anipulse/` с правами `0600` вне git: `auth-secret`, `kodik-token`, `kodik-proxy`, `oauth.json`, `smtp.json`, `yoomoney-secret`, `edge-proxy-secret`, `tg-bridge-secret`.
 
 ### Выкладка модулей шлюза
 
 ```bash
-MODULES="gateway.js proxy-security.js analytics-store.js playback-telemetry.js anilibria-match.js backup.js bug-report-store.js donate.js donate-funnel.js watch-party.js wave3.js hls-sign.js kodik-check.js kodik-decode.js kodik-dubs.js kodik-redirect.js upstream-throttle.js legal-pages.js moderation-filters.js tv-auth.js upstream-http.js stats-and-ranking.js"
+MODULES="gateway.js account-deletion.js proxy-security.js analytics-store.js playback-telemetry.js anilibria-match.js backup.js bug-report-store.js donate.js donate-funnel.js watch-party.js wave3.js hls-sign.js kodik-check.js kodik-decode.js kodik-dubs.js kodik-redirect.js upstream-throttle.js legal-pages.js moderation-filters.js tv-auth.js upstream-http.js stats-and-ranking.js"
 
 ssh root@anipulsetv.ru 'install -d -m 0755 /tmp/ap-stage'
 for f in $MODULES; do
@@ -180,11 +180,16 @@ HOST=anipulsetv.ru NL_HOST=<NL_HOST> ./server/deploy/check-deploy-drift.sh
 
 ---
 
-## 6. Шифрованные резервные копии и off-site репликация (Москва → Германия)
+## 6. Шифрованные резервные копии в обоих направлениях
+
+1. До смены версии проверить место, сохранить исходные данные, журнал и юниты. Установить на DE приёмник `anipulse-backup-recv.sh`, на основной узел `anipulse-bot-backup-recv.sh` по путям из `check-deploy-drift.sh`. Для каждого направления своя ограниченная команда и отдельный ключ отправителя. Проверить права на исполняемые файлы и пробный приём до включения таймеров.
+2. Обновить `account-deletion.js`, шлюз, `backup.js`, конфигурацию службы шлюза и её дополнение, службу резервирования и `anipulse-backup-sync.sh`. Для службы `anipulse` проверить каталог `avatars` и `/var/lib/anipulse` с правами `0700`. На первой установке до появления удалений создать пустой `account-deletions.jsonl` с правами `0600` под `anipulse` только если журнала ещё никогда не было. При миграции перенести и сверить существующую цепочку. Пропавший журнал не обнулять. Сверить путь в обеих службах, перечитать юниты, проверить через `systemd-analyze verify`.
+3. Для обратной передачи из DE соблюдать [регламент ботов](../../../AnimuPuls_TG/docs/BOT_RECOVERY.md). Обновить обе службы ботов и общий путь журнала до включения служб резервирования и отправки. Проверить четыре хранилища и отдельный журнал в `/opt/anipulse/backups-bots-de/` на основном узле. Ключ расшифровки ботов туда не переносить.
+4. После пробного цикла сверить все пять потоков и повторить проверку расхождений на обоих узлах. Срок хранения ограничен 14 последними архивами каждого потока. Проверки восстановления описаны в [регламенте](../../docs/BACKUP_RESTORE_RUNBOOK.md).
 
 - Ежедневный локальный бэкап (`anipulse-backup.timer`, `03:40 UTC`) шифрует архив `AES-256-GCM` ключом `/etc/anipulse/backup.key` (`0440 root:anipulse`) в `/opt/anipulse/backups/anipulse-backup-*.json.gz.enc` (`0600`), исключая все секреты (`auth-secret`, `edge-proxy-secret`, `oauth.json`, `smtp.json`, `yoomoney-*`, `kodik-*`).
-- Ежедневная off-site репликация (`anipulse-backup-sync.timer`, `03:55 UTC`) вызывает `/usr/local/sbin/anipulse-backup-sync` (`anipulse-backup-sync.sh`) и передаёт последний `*.json.gz.enc` на немецкий VPS по выделенному ключу `/etc/anipulse/backup-sync.key` (`0600 root:root`) и закреплённому `/etc/anipulse/backup-sync.known_hosts`.
-- На немецком VPS ключ привязан к `forced-command` `/usr/local/sbin/anipulse-backup-recv` (`anipulse-backup-recv.sh`, `restrict` и фиксированная команда приёма), который проверяет строгое имя `anipulse-backup-YYYY-MM-DD_HH-MM.json.gz.enc`, ограничивает объём 64 МиБ и сохраняет последние 14 копий в `/opt/anipulse/backups-moscow/` (`0700`/`0600`).
+- Таймер `anipulse-backup-sync.timer` в 03:55 UTC запускает `/usr/local/sbin/anipulse-backup-sync`. Нужны три непустых архива не старше шести часов. Сначала отправляется журнал удалений, затем изображения и основной снимок. При ошибке любой передачи проверять весь комплект повторно.
+- Немецкий приёмник `/usr/local/sbin/anipulse-backup-recv` проверяет имя, размер до 64 МиБ и контрольную сумму каждого файла. Каталог `/opt/anipulse/backups-moscow/` доступен владельцу с правами `0700`, архивы с `0600`.
 - Ключ расшифровки `/etc/anipulse/backup.key` **никогда** не копируется на немецкий VPS.
 
 При переносе узла отдельно сверить ключ SSH с доверенным источником для административного доступа и для службы отправки. Проверить наличие исполнимого приёмника и ограничение команды для выделенного ключа. Затем проверить код завершения обеих служб, соответствие архивов и очередной запуск по таймеру по [регламенту](../../docs/BACKUP_RESTORE_RUNBOOK.md).

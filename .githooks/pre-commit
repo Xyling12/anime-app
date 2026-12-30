@@ -45,59 +45,73 @@ report() {
   echo "$2" | sed 's/^/      /'
 }
 
+report_content_hits() {
+  count=$(printf '%s\n' "$2" | wc -l | tr -d '[:space:]')
+  lines=$(printf '%s\n' "$2" | cut -d: -f1 | tr '\n' ',' | sed 's/,$//; s/,/, /g')
+  report "$1" "совпадений в добавленных строках: $count (строки diff: $lines; значения скрыты)"
+}
+
 check() {
   # -e обязателен: шаблон приватного ключа начинается с «-», без -e grep примет его за опцию.
   hits=$(printf '%s\n' "$added" | grep -nEi -e "$2" || true)
-  [ -n "$hits" ] && report "$1" "$hits"
+  [ -n "$hits" ] && report_content_hits "$1" "$hits"
+  return 0
+}
+
+check_cs() {
+  # Чувствительная к регистру проверка для префиксов ключей и токенов:
+  # LC_ALL=C фиксирует ASCII-диапазоны и исключает ложные совпадения на camelCase-идентификаторах.
+  hits=$(printf '%s\n' "$added" | LC_ALL=C grep -nE -e "$2" || true)
+  [ -n "$hits" ] && report_content_hits "$1" "$hits"
   return 0
 }
 
 # --- Приватные ключи и облачные провайдеры ---
-check "приватный ключ"          '-----BEGIN [A-Z ]*PRIVATE KEY-----'
-check "AWS access key"          'AKIA[0-9A-Z]{16}'
-check "Google AI / Maps key"    'AIza[0-9A-Za-z_-]{35}'
-check "Yandex Cloud key"        '(YCA|AQVN)[A-Za-z0-9_-]{20,}'
-check "Google service account"  '"type"[[:space:]]*:[[:space:]]*"service_account"'
+check    "приватный ключ"          '-----BEGIN [A-Z ]*PRIVATE KEY-----'
+check_cs "AWS access key"          '(^|[^A-Za-z0-9_])AKIA[0-9A-Z]{16}($|[^A-Za-z0-9_])'
+check_cs "Google AI / Maps key"    '(^|[^A-Za-z0-9_])AIza[0-9A-Za-z_-]{35}'
+check_cs "Yandex Cloud key"        '(^|[^A-Za-z0-9_])(YCA|AQVN)[A-Za-z0-9_-]{20,}'
+check    "Google service account"  '"type"[[:space:]]*:[[:space:]]*"service_account"'
 
 # --- Платформы разработки ---
-check "GitHub token"            'gh[pousr]_[A-Za-z0-9]{20,}'
-check "GitLab token"            'glpat-[A-Za-z0-9_-]{20,}'
-check "npm token"               'npm_[A-Za-z0-9]{36}'
-check "Slack token"             'xox[baprs]-[A-Za-z0-9-]{10,}'
+check_cs "GitHub token"            '(^|[^A-Za-z0-9_])gh[pousr]_[A-Za-z0-9]{20,}'
+check_cs "GitLab token"            '(^|[^A-Za-z0-9_])glpat-[A-Za-z0-9_-]{20,}'
+check_cs "npm token"               '(^|[^A-Za-z0-9_])npm_[A-Za-z0-9]{36}'
+check_cs "Slack token"             '(^|[^A-Za-z0-9_])xox[baprs]-[A-Za-z0-9-]{10,}'
 
 # --- Мессенджеры и соцсети ---
-check "Telegram bot token"      '[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}'
-check "VK access token"         'vk1\.a\.[A-Za-z0-9_-]{50,}'
-check "Discord bot token"       '[MNO][A-Za-z0-9_-]{23,25}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,}'
+check_cs "Telegram bot token"      '(^|[^0-9])[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}'
+check_cs "VK access token"         '(^|[^A-Za-z0-9_])vk1\.a\.[A-Za-z0-9_-]{50,}'
+check_cs "Discord bot token"       '(^|[^A-Za-z0-9_])[MNO][A-Za-z0-9_-]{23,25}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,}'
 
 # --- AI-провайдеры ---
-check "OpenAI API key"          'sk-(proj-)?[A-Za-z0-9_-]{20,}'
-check "Anthropic Claude key"    'sk-ant-[A-Za-z0-9_-]{20,}'
+check_cs "OpenAI API key"          '(^|[^A-Za-z0-9_])sk-(proj-)?[A-Za-z0-9_-]{20,}'
+check_cs "Anthropic Claude key"    '(^|[^A-Za-z0-9_])sk-ant-[A-Za-z0-9_-]{20,}'
 
 # --- Платёжные и почтовые сервисы (утечка = прямые деньги) ---
-check "Stripe secret key"       '(sk|rk)_live_[A-Za-z0-9]{20,}'
-check "SendGrid API key"        'SG\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}'
-check "Twilio account SID"      'AC[0-9a-fA-F]{32}'
-check "Mailgun API key"         'key-[0-9a-zA-Z]{32}'
-check "YooKassa / Robokassa"    '(shop_?id|shopid)[[:space:]]*[:=][[:space:]]*["'"'"']?[0-9]{5,}["'"'"']?[^\n]{0,80}(secret|password|pass)'
+check_cs "Stripe secret key"       '(^|[^A-Za-z0-9_])(sk|rk)_live_[A-Za-z0-9]{20,}'
+check_cs "SendGrid API key"        '(^|[^A-Za-z0-9_])SG\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}'
+check_cs "Twilio account SID"      '(^|[^A-Za-z0-9_])AC[0-9a-fA-F]{32}($|[^A-Za-z0-9_])'
+check_cs "Mailgun API key"         '(^|[^A-Za-z0-9_])key-[0-9a-zA-Z]{32}'
+check    "YooKassa / Robokassa"    '(shop_?id|shopid)[[:space:]]*[:=][[:space:]]*["'"'"']?[0-9]{5,}["'"'"']?[^\n]{0,80}(secret|password|pass)'
 
 # --- Общие шаблоны ---
-check "JWT токен в коде"        'eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}'
-check "пароль/секрет в коде"    '(password|passwd|secret|client_secret|api_?key|token)[[:space:]]*[:=][[:space:]]*["'"'"'][^"'"'"']{12,}["'"'"']'
-check "строка подключения"      '(postgres|postgresql|mysql|mongodb(\+srv)?|redis|rediss|amqp|amqps)://[^[:space:]:@]+:[^[:space:]@]+@'
-check "учётные данные в URL"    'https?://[A-Za-z0-9._%-]+:[^[:space:]@/]{4,}@'
-check "SSH-пароль в тексте"     '(ssh|root)[^\n]{0,20}(пароль|password)[[:space:]]*[:=][[:space:]]*[^[:space:]]{6,}'
-check "пароль в .properties"    '(storePassword|keyPassword|proxyPassword)[[:space:]]*=[[:space:]]*[^[:space:]]+'
-check "приватный ключ в одну строку" 'BEGIN (RSA|OPENSSH|EC|DSA|PGP) PRIVATE KEY'
+check_cs "JWT токен в коде"        '(^|[^A-Za-z0-9_])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}'
+check    "пароль/секрет в коде"    '(password|passwd|secret|client_secret|api_?key|token)[[:space:]]*[:=][[:space:]]*["'"'"'][^"'"'"']{12,}["'"'"']'
+check    "строка подключения"      '(postgres|postgresql|mysql|mongodb(\+srv)?|redis|rediss|amqp|amqps)://[^[:space:]:@]+:[^[:space:]@]+@'
+check    "учётные данные в URL"    'https?://[A-Za-z0-9._%-]+:[^[:space:]@/]{4,}@'
+check    "SSH-пароль в тексте"     '(ssh|root)[^\n]{0,20}([Пп]ароль|ПАРОЛЬ|password)[[:space:]]*[:=][[:space:]]*[^[:space:]]{6,}'
+check    "пароль в .properties"    '(storePassword|keyPassword|proxyPassword)[[:space:]]*=[[:space:]]*[^[:space:]]+'
+check    "приватный ключ в одну строку" 'BEGIN (RSA|OPENSSH|EC|DSA|PGP) PRIVATE KEY'
 
 # --- Файлы, которых не должно быть в индексе ни при каких условиях ---
 #
 # Шаблоны-образцы (.env.example, .env.sample, .env.template) — это документация,
 # их коммитить нужно. Исключаем их явно, иначе хук блокирует легитимный коммит.
-staged=$(git diff --cached --name-only --diff-filter=ACMR || true)
+staged=$(git -c core.quotepath=false diff --cached --name-only --diff-filter=ACMR || true)
 forbidden=$(printf '%s\n' "$staged" \
   | grep -Eiv '\.(example|sample|template|dist|tpl)$' \
-  | grep -Ei '(^|/)(\.claude/.*|\.env(\..*)?|secrets?\.(json|ya?ml|md)|SECRETS\.local\.md|SECURITY_AUDIT_.*\.md|NETWORK_DATA_FLOW_AUDIT_.*\.md|oauth\.json|smtp\.json|legal\.json|tg-notify\.json|auth-secret|edge-proxy-secret|yoomoney-(secret|receiver)|id_(rsa|ed25519|ecdsa)|(keystore|gradle|local)\.properties|kodik-token|kodik-proxy|bugreport\.json|(bug-reports|admin-audit)\.jsonl|users\.json|hs_err_pid.*\.log|replay_pid.*\.log|.*\.(dpapi|secret|secrets|jks|keystore|p12|pfx|pem|key|ppk|tar\.gz))$' \
+  | grep -Ei '(^|/)(\.claude/.*|\.env(\..*)?|secrets?\.(json|ya?ml|md)|SECRETS\.local\.md|SECURITY_AUDIT_.*\.md|NETWORK_DATA_FLOW_AUDIT_.*\.md|oauth\.json|oauth-state\.json|smtp\.json|legal\.json|tg-notify\.json|auth-secret|edge-proxy-secret|tg-bridge-secret|yoomoney-(secret|receiver)|id_(rsa|ed25519|ecdsa)|(keystore|gradle|local)\.properties|kodik-token|kodik-proxy|bugreport\.json|(bug-reports|admin-audit|account-deletions)\.jsonl(\.1)?|(users|sync|donations|revoked-tokens|tg-revocations)\.json|\.gateway-flush\.token|registration-paused\.flag|hs_err_pid.*\.log|replay_pid.*\.log|.*\.(dpapi|secret|secrets|jks|keystore|p12|pfx|pem|key|ppk|tar\.gz|enc))$' \
   || true)
 [ -n "$forbidden" ] && report "запрещённый файл в индексе" "$forbidden"
 
@@ -107,7 +121,7 @@ forbidden=$(printf '%s\n' "$staged" \
 # хук с кодом 1 — git трактует это как «коммит отклонён». Без этого блокируется
 # каждый чистый коммит, причём без единого сообщения об ошибке.
 big=$(printf '%s\n' "$staged" | while IFS= read -r f; do
-  [ -f "$f" ] || continue
+  [ -n "$f" ] || continue
   blob=$(git rev-parse ":$f" 2>/dev/null) || continue
   size=$(git cat-file -s "$blob" 2>/dev/null || echo 0)
   [ "$size" -gt 10485760 ] && echo "$f ($((size / 1048576)) МБ)"

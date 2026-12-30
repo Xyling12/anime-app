@@ -53,6 +53,7 @@ See [`CLAUDE.md`](CLAUDE.md) and [`docs/ANDROID_SECURITY.md`](docs/ANDROID_SECUR
 
 - Unified roadmap & architecture overview: [`docs/ECOSYSTEM_AND_ROADMAP.md`](docs/ECOSYSTEM_AND_ROADMAP.md).
 - Read on-demand workspace skills before multi-step work:
+  - `anipulse-stabilization` (`.agents/skills/anipulse-stabilization/SKILL.md`) — Q1–Q8 quality program, `STABILIZATION.md` queue, APK pause guardrails & `q1-verify.mjs --all-server`.
   - `anipulse-parity` (`../anipulse-web/.agents/skills/anipulse-parity/SKILL.md`) — cross-platform UI/API parity map & Obsidian Cinema tokens.
   - `anipulse-qa-devices` (`.agents/skills/anipulse-qa-devices/SKILL.md`) — Windows memory discipline, BlueStacks phone/tablet & physical Android TV QA.
   - `anipulse-release-deploy` (`.agents/skills/anipulse-release-deploy/SKILL.md`) — version bump, RuStore/OTA release, gateway/web/bot rollout & 4PDA/Telegram/RuStore/Яндекс ТВ releases.

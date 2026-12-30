@@ -91,6 +91,7 @@ before(async () => {
       ANIPULSE_PORT: String(p),
       KODIK_TOKEN: 'test',
       ANIPULSE_SYNC_WRITE_DELAY_MS: '0',
+      ANIPULSE_SKIP_MX_CHECK: '1',
       YOOMONEY_SECRET: fixtureKey,
       YOOMONEY_RECEIVER: '4100119648189567',
       ANIPULSE_EDGE_SECRET: edgeSecret,
@@ -253,7 +254,7 @@ test('Plus subscription payment, anti-tamper sum, themes, banner upload, moments
   assert.equal(mDel.status, 200);
   assert.equal((await api('/alapi/moments', 'GET', null, tokenFree)).body.moments.length, 0);
 
-  // 7. Доп. поддержка 500 ₽ продлевает единый срочный статус «Хранитель» на 75 дней (единый тег `Хранитель`)
+  // 7. Доп. поддержка 500 ₽ продлевает единый срочный статус «Хранитель» на 90 дней (единый тег `Хранитель`)
   const beforeDonUntil = mePlus.body.supporter.until;
   const donPayload = {
     notification_type: 'card-incoming',
@@ -274,12 +275,12 @@ test('Plus subscription payment, anti-tamper sum, themes, banner upload, moments
   });
   assert.equal(dRes.status, 200);
   const dJson = await dRes.json();
-  assert.equal(dJson.days, 75);
+  assert.equal(dJson.days, 90);
   const meBoth = await api('/alapi/auth/me', 'GET', null, tokenFree);
   assert.equal(meBoth.body.supporter.plusActive, true);
   assert.equal(meBoth.body.supporter.patronActive, true);
   assert.equal(meBoth.body.supporter.tier, 'keeper');
-  assert.ok(meBoth.body.supporter.until >= beforeDonUntil + 74 * 24 * 3600 * 1000);
+  assert.equal(meBoth.body.supporter.until, beforeDonUntil + 90 * 24 * 3600 * 1000);
   assert.equal(meBoth.body.supporter.tgTag, 'Хранитель');
 
   // 8. Привязка Telegram: внутренние эндпоинты требуют X-Anipulse-Edge-Secret
@@ -327,10 +328,20 @@ test('Plus subscription payment, anti-tamper sum, themes, banner upload, moments
   assert.equal(syncRev.body.linkedUsers[0].tag, '');
   assert.deepEqual(syncRev.body.linkedUsers[0].watchingAnimeIds, []);
 
-  // Отвязка Telegram очищает привязку
+  // Отвязка Telegram очищает привязку и гарантированно добавляет запись в pendingRevocations (clearManualSubs: false)
   const unlinkRes = await api('/alapi/auth/tg-unlink', 'POST', {}, tokenFree);
   assert.equal(unlinkRes.status, 200);
   assert.equal(unlinkRes.body.supporter.tgLinked, false);
+  const syncAfterUnlink = await api('/alapi/internal/tg/sync-state', 'GET', null, null, { 'x-anipulse-edge-secret': edgeSecret });
+  assert.equal(syncAfterUnlink.status, 200);
+  const unlinkRev = syncAfterUnlink.body.pendingRevocations.find((r) => r.telegramId === 555777999);
+  assert.ok(unlinkRev, 'tg-unlink must enqueue a pending revocation so tag removal survives DE relay outages');
+  assert.equal(unlinkRev.userId, 1);
+  assert.equal(unlinkRev.vkUserId, null);
+  assert.equal(unlinkRev.clearManualSubs, false);
+  const ackUnlink = await api('/alapi/internal/tg/ack-revocations', 'POST', { ids: [unlinkRev.id] }, null, { 'x-anipulse-edge-secret': edgeSecret });
+  assert.equal(ackUnlink.status, 200);
+  assert.equal(ackUnlink.body.remaining, 0);
 });
 
 test('backdated 7-day sync cannot forge streak_7 or free Keeper trial', async () => {
@@ -387,4 +398,244 @@ test('concurrent duplicate YooMoney webhooks credit Keeper days strictly once', 
   const donationsDb = JSON.parse(fs.readFileSync(path.join(data, 'donations.json'), 'utf8'));
   const matchingHistory = donationsDb.history.filter(h => h.operationId === 'ym-race-check-001');
   assert.equal(matchingHistory.length, 1);
+  const marker = path.join(data, 'snapshot-revision.json');
+  const completed = JSON.parse(fs.readFileSync(marker, 'utf8'));
+  assert.equal(completed.pending, false);
+  assert.ok(completed.revision);
+  // При незавершённой записи ответ о повторе операции недостоверен.
+  fs.writeFileSync(marker, JSON.stringify({ ...completed, pending: true }));
+  try {
+    const retry = await send();
+    assert.ok(retry.status >= 500);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(data, 'donations.json'), 'utf8')), donationsDb);
+  } finally {
+    fs.writeFileSync(marker, JSON.stringify(completed));
+  }
+});
+
+test('Q2-T1: delete-account records tg-revocations.json (with deleteBotSubscriptions default false / opt-in true), sync-state exposes pendingRevocations, and ack-revocations enforces internal auth', async () => {
+  const delPwd = 'TgRevokePass-2026!'; // gitleaks:allow
+  // Пользователь A (TG + VK), удаляется БЕЗ deleteBotSubscriptions -> безопасный дефолт clearManualSubs === false (старые APK)
+  const regA = await api('/alapi/auth/register', 'POST', {
+    nick: 'RevokeUserA',
+    email: 'revoke-a@anipulse-fixture.org',
+    password: delPwd,
+    acceptTerms: true,
+    privacyConsent: true,
+  });
+  assert.equal(regA.status, 200);
+  const uidA = regA.body.userId;
+  const tokA = regA.body.token;
+
+  // Пользователь B (TG), удаляется с deleteBotSubscriptions: true
+  const regB = await api('/alapi/auth/register', 'POST', {
+    nick: 'RevokeUserB',
+    email: 'revoke-b@anipulse-fixture.org',
+    password: delPwd,
+    acceptTerms: true,
+    privacyConsent: true,
+  });
+  assert.equal(regB.status, 200);
+  const uidB = regB.body.userId;
+  const tokB = regB.body.token;
+
+  // Привязываем TG к обоим пользователям через штатный tg-link-code + link-complete и добавляем VK ID пользователю A
+  const lcA = await api('/alapi/auth/tg-link-code', 'POST', {}, tokA);
+  assert.equal(lcA.status, 200);
+  assert.equal((await api('/alapi/internal/tg/link-complete', 'POST', {
+    code: lcA.body.code, telegramId: 888111001, username: 'rev_a',
+  }, null, { 'x-anipulse-edge-secret': edgeSecret })).status, 200);
+
+  const lcB = await api('/alapi/auth/tg-link-code', 'POST', {}, tokB);
+  assert.equal(lcB.status, 200);
+  assert.equal((await api('/alapi/internal/tg/link-complete', 'POST', {
+    code: lcB.body.code, telegramId: 888111002, username: 'rev_b',
+  }, null, { 'x-anipulse-edge-secret': edgeSecret })).status, 200);
+
+  // Прописываем linked.vk пользователю A (симуляция VK ID)
+  const usersPath = path.join(data, 'users.json');
+  const usersDb = JSON.parse(fs.readFileSync(usersPath, 'utf8'));
+  const uA = usersDb.users.find((u) => u.id === uidA);
+  uA.linked = { vk: '99123456' };
+  uA.emailVerified = true;
+  fs.writeFileSync(usersPath + '.tmp', JSON.stringify(usersDb));
+  fs.renameSync(usersPath + '.tmp', usersPath);
+
+  // Клиент начал загрузку, затем удалил аккаунт до получения последнего байта.
+  const image = JSON.stringify({ image: makeMinimalJpeg(96, 96).toString('base64') });
+  const ready = await api('/alapi/avatar-upload', 'POST', JSON.parse(image), tokA);
+  assert.equal(ready.status, 200);
+  const upload = http.request(baseUrl + '/alapi/avatar-upload', {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + tokA, 'content-type': 'application/json', 'content-length': Buffer.byteLength(image) },
+  });
+  const finished = new Promise((resolve, reject) => {
+    upload.on('response', response => { response.resume(); resolve(response.statusCode); });
+    upload.on('error', reject);
+  });
+  upload.setTimeout(8000, () => upload.destroy());
+  await new Promise(resolve => upload.write(image.slice(0, -1), resolve));
+  // Удаление A без deleteBotSubscriptions (дефолт false)
+  const delA = await api('/alapi/auth/delete-account', 'POST', { confirm: 'DELETE', password: delPwd }, tokA);
+  upload.end(image.slice(-1));
+  assert.equal(delA.status, 200);
+  assert.equal(await finished, 401);
+  assert.equal(fs.existsSync(path.join(data, 'avatars', uidA + '.img')), false);
+
+  // Удаление B с deleteBotSubscriptions: true
+  const delB = await api('/alapi/auth/delete-account', 'POST', {
+    confirm: 'DELETE',
+    password: delPwd,
+    deleteBotSubscriptions: true,
+  }, tokB);
+  assert.equal(delB.status, 200);
+
+  // GET /alapi/internal/tg/sync-state возвращает оба отзыва в pendingRevocations
+  const st1 = await api('/alapi/internal/tg/sync-state', 'GET', null, null, { 'x-anipulse-edge-secret': edgeSecret });
+  assert.equal(st1.status, 200);
+  assert.ok(Array.isArray(st1.body.pendingRevocations));
+  const revA = st1.body.pendingRevocations.find((r) => r.userId === uidA);
+  const revB = st1.body.pendingRevocations.find((r) => r.userId === uidB);
+  assert.ok(revA, 'revocation for user A must be present');
+  assert.equal(revA.telegramId, 888111001);
+  assert.equal(revA.vkUserId, 99123456);
+  assert.equal(revA.clearManualSubs, false);
+  assert.ok(revB, 'revocation for user B must be present');
+  assert.equal(revB.telegramId, 888111002);
+  assert.equal(revB.vkUserId, null);
+  assert.equal(revB.clearManualSubs, true);
+
+  // Снимок до удаления, журнал после, очередь на момент снимка пуста.
+  const replayDir = fs.mkdtempSync(path.join(data, 'replay-'));
+  fs.writeFileSync(path.join(replayDir, 'users.json'), JSON.stringify(usersDb));
+  const dr = require('../account-deletion');
+  const journal = dr.readAndVerifyDeletionJournal(path.join(data, 'account-deletions.jsonl'));
+  const chosen = journal.entries.find(entry => entry.userId === uidB);
+  assert.equal(chosen.clearManualSubs, true);
+  assert.equal('telegramId' in chosen || 'vkUserId' in chosen, false);
+  const altered = { ...chosen };
+  delete altered.clearManualSubs;
+  assert.throws(() => dr.verifyDeletionJournalText(journal.entries.map(entry =>
+    JSON.stringify(entry === chosen ? altered : entry)).join('\n') + '\n'), /hash/i);
+  for (let replay = 0; replay < 2; replay++) {
+    for (const entry of journal.entries) {
+      dr.applyAccountDeletionToDir(replayDir, entry.userId, { deletionEntry: entry });
+    }
+    const queue = JSON.parse(fs.readFileSync(path.join(replayDir, 'tg-revocations.json'), 'utf8'));
+    assert.deepEqual(queue, [revA, revB]);
+  }
+
+  // ack-revocations отклоняет без секрета (403), с X-Anipulse-Client-IP (403) и с неверным телом (400)
+  assert.equal((await api('/alapi/internal/tg/ack-revocations', 'POST', { ids: [revA.id] })).status, 403);
+  assert.equal((await api('/alapi/internal/tg/ack-revocations', 'POST', { ids: [revA.id] }, null, {
+    'x-anipulse-edge-secret': edgeSecret,
+    'x-anipulse-client-ip': '203.0.113.55',
+  })).status, 403);
+  assert.equal((await api('/alapi/internal/tg/ack-revocations', 'POST', { ids: 'not-array' }, null, {
+    'x-anipulse-edge-secret': edgeSecret,
+  })).status, 400);
+
+  // Подтверждаем только revA -> остаётся revB
+  const ack1 = await api('/alapi/internal/tg/ack-revocations', 'POST', { ids: [revA.id] }, null, {
+    'x-anipulse-edge-secret': edgeSecret,
+  });
+  assert.equal(ack1.status, 200);
+  assert.equal(ack1.body.ok, true);
+  assert.equal(ack1.body.remaining, 1);
+
+  const st2 = await api('/alapi/internal/tg/sync-state', 'GET', null, null, { 'x-anipulse-edge-secret': edgeSecret });
+  assert.equal(st2.body.pendingRevocations.some((r) => r.id === revA.id), false);
+  assert.equal(st2.body.pendingRevocations.some((r) => r.id === revB.id), true);
+
+  // Подтверждаем revB -> очередь пуста
+  const ack2 = await api('/alapi/internal/tg/ack-revocations', 'POST', { ids: [revB.id] }, null, {
+    'x-anipulse-edge-secret': edgeSecret,
+  });
+  assert.equal(ack2.status, 200);
+  assert.equal(ack2.body.remaining, 0);
+});
+
+test('Q2-T1: ack-revocations enforces dedicated ANIPULSE_TG_BRIDGE_SECRET (x-anipulse-internal-secret) and blocks edge-only fallback or forwarded client IP', async () => {
+  const bridgeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'anipulse-tg-bridge-'));
+  const bridgeSecret = 'b'.repeat(32);
+  const otherEdgeSecret = 'x'.repeat(32);
+  const bridgePass = crypto.randomBytes(18).toString('hex');
+  let gw = null;
+  try {
+    fs.writeFileSync(path.join(bridgeDir, 'users.json'), JSON.stringify({
+      seq: 1,
+      users: [
+        { id: 1, nick: 'BridgeUser', email: 'bridge@anipulse-fixture.org', pass: hash(bridgePass), emailVerified: true, telegramId: 444555666 },
+      ],
+    }));
+    fs.writeFileSync(path.join(bridgeDir, 'auth-secret'), 's'.repeat(64));
+
+    const p = await port();
+    const url = `http://127.0.0.1:${p}`;
+    gw = spawn(process.execPath, [path.join(root, 'server', 'gateway.js')], {
+      cwd: root,
+      env: {
+        ...process.env,
+        ANIPULSE_DATA_DIR: bridgeDir,
+        ANIPULSE_PORT: String(p),
+        ANIPULSE_SYNC_WRITE_DELAY_MS: '0',
+        ANIPULSE_SKIP_MX_CHECK: '1',
+        ANIPULSE_EDGE_SECRET: otherEdgeSecret,
+        ANIPULSE_TG_BRIDGE_SECRET: bridgeSecret,
+      },
+    });
+    await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('bridge gw start timeout')), 10_000);
+      gw.stdout.on('data', (d) => {
+        if (String(d).includes(`AniPulse gateway on 127.0.0.1:${p}`)) { clearTimeout(t); resolve(); }
+      });
+      gw.once('error', reject);
+    });
+
+    const reqBridge = async (route, method = 'GET', body, headers = {}) => {
+      const r = await fetch(url + route, {
+        method,
+        headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...headers },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      return { status: r.status, body: await r.json() };
+    };
+
+    const login = await reqBridge('/alapi/auth/login', 'POST', { login: 'BridgeUser', password: bridgePass });
+    assert.equal(login.status, 200);
+    const tok = login.body.token;
+
+    // Отвязка Telegram создаёт запись в pendingRevocations с clearManualSubs: false
+    const unlink = await reqBridge('/alapi/auth/tg-unlink', 'POST', {}, { authorization: `Bearer ${tok}` });
+    assert.equal(unlink.status, 200);
+
+    // Обычный edge-секрет отклонён (403) при заданном ANIPULSE_TG_BRIDGE_SECRET
+    assert.equal((await reqBridge('/alapi/internal/tg/sync-state', 'GET', null, { 'x-anipulse-edge-secret': otherEdgeSecret })).status, 403);
+
+    const state = await reqBridge('/alapi/internal/tg/sync-state', 'GET', null, { 'x-anipulse-internal-secret': bridgeSecret });
+    assert.equal(state.status, 200);
+    assert.equal(state.body.pendingRevocations.length, 1);
+    const rev = state.body.pendingRevocations[0];
+    assert.equal(rev.telegramId, 444555666);
+    assert.equal(rev.clearManualSubs, false);
+
+    // ack-revocations отклоняет edge-only (403) и forwarded X-Anipulse-Client-IP (403)
+    assert.equal((await reqBridge('/alapi/internal/tg/ack-revocations', 'POST', { ids: [rev.id] }, {
+      'x-anipulse-edge-secret': otherEdgeSecret,
+    })).status, 403);
+    assert.equal((await reqBridge('/alapi/internal/tg/ack-revocations', 'POST', { ids: [rev.id] }, {
+      'x-anipulse-internal-secret': bridgeSecret,
+      'x-anipulse-client-ip': '203.0.113.77',
+    })).status, 403);
+
+    // С выделенным x-anipulse-internal-secret без X-Anipulse-Client-IP проходит -> remaining: 0
+    const ack = await reqBridge('/alapi/internal/tg/ack-revocations', 'POST', { ids: [rev.id] }, {
+      'x-anipulse-internal-secret': bridgeSecret,
+    });
+    assert.equal(ack.status, 200);
+    assert.equal(ack.body.ok, true);
+    assert.equal(ack.body.remaining, 0);
+  } finally {
+    await require('./_cleanup').stopChildAndCleanup(gw, bridgeDir);
+  }
 });

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Приёмник зашифрованных резервных копий AniPulse на NL VPS (SSH forced-command).
+# Приёмник зашифрованных резервных копий AniPulse на DE VPS (исторический алиас NL, SSH forced-command).
 # Ключ шифрования (/etc/anipulse/backup.key) остаётся только на Moscow VPS;
-# сюда попадают исключительно AES-256-GCM архивы *.json.gz.enc.
+# сюда попадают исключительно AES-256-GCM архивы данных, журнала удалений и аватаров.
 set -euo pipefail
 umask 077
 
-DEST_DIR="/opt/anipulse/backups-moscow"
+DEST_DIR="${ANIPULSE_BACKUP_RECV_DIR:-/opt/anipulse/backups-moscow}"
 MAX_BYTES=$((64 * 1024 * 1024))
 KEEP_COUNT=14
 
@@ -14,7 +14,12 @@ if [ -n "${EXTRA:-}" ]; then
   echo "ERR: unexpected extra arguments" >&2
   exit 1
 fi
-if [[ ! "${NAME:-}" =~ ^anipulse-backup-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}\.json\.gz\.enc$ ]]; then
+
+BACKUP_RE='^anipulse-backup-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}(-[0-9]{2}(-[0-9a-f]{4})?)?\.json\.gz\.enc$'
+DELETIONS_RE='^anipulse-deletions-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}(-[0-9]{2}(-[0-9a-f]{4})?)?\.jsonl\.gz\.enc$'
+AVATARS_RE='^anipulse-avatars-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}(-[0-9]{2}(-[0-9a-f]{4})?)?\.tar\.gz\.enc$'
+
+if [[ ! "${NAME:-}" =~ $BACKUP_RE ]] && [[ ! "${NAME:-}" =~ $DELETIONS_RE ]] && [[ ! "${NAME:-}" =~ $AVATARS_RE ]]; then
   echo "ERR: invalid backup filename" >&2
   exit 1
 fi
@@ -50,10 +55,23 @@ fi
 chmod 600 "$TMP_FILE"
 mv -f "$TMP_FILE" "$DEST_DIR/$NAME"
 
-# Храним последние KEEP_COUNT зашифрованных копий
-mapfile -t OLD_FILES < <(ls -1t "$DEST_DIR"/anipulse-backup-*.json.gz.enc 2>/dev/null | tail -n +$((KEEP_COUNT + 1)))
-if [ "${#OLD_FILES[@]}" -gt 0 ]; then
-  rm -f -- "${OLD_FILES[@]}"
-fi
+# Независимая ротация KEEP_COUNT=14 для каждого из 3 потоков
+rotate_stream() {
+  local glob_pattern="$1"
+  shopt -s nullglob
+  local files=("$DEST_DIR"/$glob_pattern)
+  shopt -u nullglob
+  if [ "${#files[@]}" -le "$KEEP_COUNT" ]; then
+    return 0
+  fi
+  mapfile -t OLD_FILES < <(stat -c '%Y %n' "${files[@]}" | sort -k1,1nr -k2,2r | tail -n +$((KEEP_COUNT + 1)) | cut -d' ' -f2-)
+  if [ "${#OLD_FILES[@]}" -gt 0 ]; then
+    rm -f -- "${OLD_FILES[@]}"
+  fi
+}
+
+rotate_stream "anipulse-backup-*.json.gz.enc"
+rotate_stream "anipulse-deletions-*.jsonl.gz.enc"
+rotate_stream "anipulse-avatars-*.tar.gz.enc"
 
 echo "OK $NAME $SIZE $ACTUAL_SHA256"

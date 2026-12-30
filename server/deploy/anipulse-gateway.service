@@ -3,6 +3,9 @@ Description=AniPulse API Gateway
 After=network.target
 
 [Service]
+Environment=ANIPULSE_DELETION_JOURNAL_FILE=/var/lib/anipulse/account-deletions.jsonl
+StateDirectory=anipulse
+StateDirectoryMode=0700
 ExecStart=/usr/bin/node /opt/anipulse/gateway.js
 Restart=always
 RestartSec=3

@@ -10,8 +10,8 @@
  *  5) браузерные E2E Playwright в офлайн-режиме (QA_OFFLINE=1, без внешних запросов);
  *  6) чистоту временных каталогов на диске E:.
  *
- * Важно: характеризационные тесты известных дефектов Q1 (W-R2-1, W-R2-2, W-R2-3a, 5.3a)
- * подтверждают воспроизводимость дефекта, а НЕ исправность продукта.
+ * Важно: все прежние характеризационные тесты Q1 (W-R2-1, W-R2-2, W-R2-3a, 5.3a, 5.5)
+ * переведены в строгие регрессионные проверки Q2 и подтверждают исправность продукта.
  */
 
 import { spawnSync } from 'node:child_process';
@@ -45,13 +45,33 @@ export const r2Cases = [
   ['7', '^R2-Web 7\\.\\.9 '],
   ['10', '^R2-Web 10\\.\\.11 '],
   ['chain', '^R2-Web \\[сквозной\\]'],
-  ['wr21', '^R2-Web \\[характеризация дефекта W-R2-1\\]'],
-  ['wr22', '^R2-Web \\[характеризация дефекта W-R2-2\\]'],
+  ['wr21', '^R2-Web \\[регрессия W-R2-1\\]'],
+  ['wr22', '^R2-Web \\[регрессия W-R2-2\\]'],
+  ['q2w5', '^R2-Web \\[регрессия Q2-W5\\]'],
+  ['q2session', '^R2-Web \\[регрессия Q2-session\\]'],
+  ['q2switch', '^R2-Web \\[регрессия Q2-switch\\]'],
+  ['q2limits', '^R2-Web \\[регрессия Q2-limits\\]'],
   ['static', '^R2-Web \\[статическая проверка\\]'],
+];
+
+export const metrikaUnitCases = [
+  '^Q2-M1: opt-in consent blocks reachGoal',
+  '^Q2-M1: storage failure',
+  '^Q2-M1: Metrika\\.tsx has no',
+  '^Q2-T4: deleteAccount forwards deleteBotSubscriptions',
 ];
 
 export function buildQ1Plan(opts = {}) {
   const ps = ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass'];
+  const matrix = ['mobile-small', 'mobile-ios', 'tablet', 'laptop', 'desktop-fhd'];
+  const browserCheck = (name, spec, requiredIds, requiredProjects = matrix) => ({
+    name, cwd: webRoot, isBrowser: true, requiredIds, requiredProjects,
+    skip: Boolean(opts.skipBrowser),
+    skipReason: opts.skipBrowser ? 'отключено флагом --skip-browser' : undefined,
+    envOverlay: { QA_OFFLINE: '1', QA_FRONT_PORT: '3105', QA_NEXT_PORT: '3106', QA_SANDBOX_PORT: '8199' },
+    cmd: [process.execPath, 'scripts/qa-playwright.mjs', '--reporter=list,json', '--workers=1', '--retries=0',
+      ...requiredProjects.map(project => '--project=' + project), 'e2e/' + spec + '.spec.ts'],
+  });
   const steps = [
     {
       name: 'pipeline-tests',
@@ -69,9 +89,25 @@ export function buildQ1Plan(opts = {}) {
       cmd: [process.execPath, 'scripts/quality-inventory.mjs'],
     },
     {
+      name: 'keeper-contract',
+      cwd: appRoot,
+      cmd: [process.execPath, '--experimental-strip-types', '--test', 'scripts/qa-keeper-contract.test.mjs'],
+    },
+    {
+      name: 'pre-commit-hooks',
+      cwd: appRoot,
+      cmd: [process.execPath, '--test', 'scripts/pre-commit-hook.test.mjs'],
+    },
+    {
       name: 'r1-backup-restore',
       cwd: appRoot,
       cmd: [process.execPath, '--test', 'server/tests/q1-backup-restore-r1.test.js'],
+    },
+    {
+      name: 'q2-deletion-replay',
+      cwd: appRoot,
+      cmd: [process.execPath, '--test', 'server/tests/q2-deletion-replay.test.js',
+        'server/tests/backup-integrity.test.js', 'server/tests/q2-recovery-delivery.test.js'],
     },
     ...(opts.includeServerAll
       ? [
@@ -82,6 +118,12 @@ export function buildQ1Plan(opts = {}) {
           },
         ]
       : []),
+    {
+      name: 'q2-metrika-consent',
+      expected: metrikaUnitCases,
+      cwd: webRoot,
+      cmd: [process.execPath, '--experimental-strip-types', '--test', 'scripts/q2-metrika-consent.test.mjs'],
+    },
     {
       name: 'r2-web-full',
       expected: r2Cases.map(([, pattern]) => pattern),
@@ -100,19 +142,10 @@ export function buildQ1Plan(opts = {}) {
       cwd: webRoot,
       cmd: [...ps, '-Command', 'pnpm.cmd run check; exit $LASTEXITCODE'],
     },
-    {
-      name: 'r2-web-browser-e2e',
-      cwd: webRoot,
-      skip: Boolean(opts.skipBrowser),
-      skipReason: opts.skipBrowser ? 'отключено флагом --skip-browser' : undefined,
-      envOverlay: {
-        QA_OFFLINE: '1',
-        QA_FRONT_PORT: '3105',
-        QA_NEXT_PORT: '3106',
-        QA_SANDBOX_PORT: '8199',
-      },
-      cmd: [process.execPath, 'scripts/qa-playwright.mjs', '--reporter=list,json', '--project=laptop', 'e2e/08-q1-r2-lifecycle.spec.ts'],
-    },
+    browserCheck('r2-web-browser-e2e', '08-q1-r2-lifecycle', REQUIRED_R2_E2E_IDS, ['laptop']),
+    browserCheck('q2-metrika-browser-e2e', '09-q2-metrika-consent', ['9.1']),
+    browserCheck('keeper-browser-e2e', '10-support-amount', ['10.1', '10.2']),
+    browserCheck('vk-browser-e2e', '11-vk-local', ['11.1', '11.2'], ['laptop']),
     {
       name: 'bot-preflight-offline',
       cwd: botRoot,
@@ -169,7 +202,7 @@ function findLeftoverTempDirs(dirs) {
   for (const dir of dirs) {
     if (!existsSync(dir)) continue;
     for (const entry of readdirSync(dir)) {
-      if (/^(?:\.tmp-q1-|playwright-tmp-)/.test(entry)) {
+      if (/^(?:\.tmp-q1-|playwright-tmp-|q2-h1-precommit-)/.test(entry)) {
         leftovers.push(join(dir, entry));
       }
     }
@@ -219,6 +252,43 @@ export function webBuildState(cwd) {
   return files.some(file => statSync(join(file.parentPath, file.name)).mtimeMs > builtAt) ? 'stale' : 'current';
 }
 
+export const REQUIRED_R2_E2E_IDS = Object.freeze(['5.1', '5.2', '5.3a', '5.3b', '5.4', '5.5']);
+
+export function checkPlaywrightReport(report, requiredIds = REQUIRED_R2_E2E_IDS, projects = ['laptop']) {
+  const stats = report?.stats || {};
+  const pending = new Map(requiredIds.map(id => [id, new Set(projects)]));
+  let valid = requiredIds.length > 0 && projects.length > 0;
+  let passed = 0;
+  const walk = (suite) => {
+    if (!suite || typeof suite !== 'object') return;
+    for (const spec of suite.specs || []) {
+      const tests = Array.isArray(spec.tests) ? spec.tests : [];
+      const id = String(spec.title || '').trim().split(/\s+/, 1)[0];
+      if (!spec.ok || !tests.length) valid = false;
+      for (const t of tests) {
+        if (t.status !== 'expected' || t.expectedStatus !== 'passed' ||
+            t.results?.length !== 1 || t.results[0]?.status !== 'passed' ||
+            !pending.get(id)?.delete(t.projectName)) {
+          valid = false;
+          continue;
+        }
+        passed++;
+      }
+    }
+    for (const child of suite.suites || []) walk(child);
+  };
+  for (const suite of report?.suites || []) walk(suite);
+  const missingIds = requiredIds.filter(id => pending.get(id).size > 0);
+  const ok = valid && stats.expected === passed && passed === requiredIds.length * projects.length &&
+    stats.unexpected === 0 && stats.skipped === 0 && stats.flaky === 0 &&
+    missingIds.length === 0;
+  return {
+    tests: { pass: passed, fail: stats.unexpected ?? 0, skip: stats.skipped ?? 0, flaky: stats.flaky ?? 0 },
+    missingIds,
+    ok,
+  };
+}
+
 export function readBotCounts(file) {
   const counts = JSON.parse(readFileSync(file, 'utf8'));
   const keys = ['passed', 'failed', 'error', 'skipped', 'deselected', 'warnings', 'xfailed', 'xpassed'];
@@ -234,7 +304,7 @@ export function runCheckedStep(step, baseEnv, tmpDir) {
   const results = join(tmpDir, step.name + '.events');
   const env = { ...baseEnv, ...step.envOverlay, Q1_NETWORK_LOG: log };
   const nodeTests = args.includes('--test');
-  const browser = step.name === 'r2-web-browser-e2e';
+  const browser = Boolean(step.isBrowser) || step.name === 'r2-web-browser-e2e' || step.name === 'q2-metrika-browser-e2e';
   const bot = step.name === 'bot-preflight-offline';
   if (nodeTests) {
     args.unshift('--test-reporter=' + new URL('./q1-events.mjs', import.meta.url).href,
@@ -277,7 +347,19 @@ export function runCheckedStep(step, baseEnv, tmpDir) {
   if (bot && (!row.tests?.passed || row.tests.failed || row.tests.error)) {
     return fail('нет успешного прогона pytest в текущем шаге');
   }
-  if (row.code !== 0) return fail('команда завершилась с ошибкой');
+  if (row.code !== 0) {
+    if (nodeTests && existsSync(results)) {
+      try {
+        const events = readFileSync(results, 'utf8').trim().split(/\r?\n/).map(s => JSON.parse(s));
+        row.tests = checkTestEvents(events).counts;
+        const failed = events.filter(e => e.state === 'fail' && /^[\w.-]+\.test\.[cm]?js:\d+$/.test(e.location));
+        if (failed.length) return fail('не пройдены тесты — ' + failed.slice(0, 8).map(e => e.location).join(', '));
+      } catch {
+        return fail('команда завершилась с ошибкой, отчёт тестов неполный');
+      }
+    }
+    return fail('команда завершилась с ошибкой');
+  }
   if (bot ? !network.python : !network.nodes) return fail('не подтверждена загрузка локального сетевого фильтра');
   if ((browser || step.name === 'r1-backup-restore' || step.name === 'r2-web-full') && !network.gateways) {
     return fail('нет подтверждения изоляции шлюза');
@@ -290,10 +372,12 @@ export function runCheckedStep(step, baseEnv, tmpDir) {
       if (!check.ok) return fail('нет ожидаемого пройденного теста или есть пропуск — ' + check.missing.join(', '));
     }
     if (browser) {
-      const { stats } = JSON.parse(readFileSync(results, 'utf8'));
-      row.tests = { pass: stats.expected, fail: stats.unexpected, skip: stats.skipped, flaky: stats.flaky };
-      if (stats.expected !== 6 || stats.unexpected || stats.skipped || stats.flaky) {
-        return fail('ожидаются шесть стабильных браузерных сценариев без пропусков');
+      const report = JSON.parse(readFileSync(results, 'utf8'));
+      const pw = checkPlaywrightReport(report, step.requiredIds || REQUIRED_R2_E2E_IDS, step.requiredProjects);
+      row.tests = pw.tests;
+      if (!pw.ok) {
+        const extra = pw.missingIds.length ? ` (пропущены обязательные ID: ${pw.missingIds.join(', ')})` : '';
+        return fail('ожидаются стабильные обязательные браузерные сценарии без пропусков' + extra);
       }
     }
   } catch {
@@ -338,7 +422,7 @@ function main() {
     finalReport = {
       startedAt,
       repos,
-      note: 'Характеризационные тесты (W-R2-1, W-R2-2, W-R2-3a, 5.3a) подтверждают воспроизводимость дефектов Q1 и не доказывают исправность продукта.',
+      note: 'Все 5 характеризационных тестов Q1 (W-R2-1, W-R2-2, W-R2-3a, 5.3a, 5.5) инвертированы в строгие регрессии Q2.',
       results,
       ...extra,
     };
