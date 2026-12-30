@@ -56,6 +56,7 @@ export const r2Cases = [
 
 export const metrikaUnitCases = [
   '^Q2-M1: opt-in consent blocks reachGoal',
+  '^Q2-M1: Метрика считает поиск',
   '^Q2-M1: storage failure',
   '^Q2-M1: Metrika\\.tsx has no',
   '^Q2-T4: deleteAccount forwards deleteBotSubscriptions',
@@ -142,10 +143,13 @@ export function buildQ1Plan(opts = {}) {
       cwd: webRoot,
       cmd: [...ps, '-Command', 'pnpm.cmd run check; exit $LASTEXITCODE'],
     },
-    browserCheck('r2-web-browser-e2e', '08-q1-r2-lifecycle', REQUIRED_R2_E2E_IDS, ['laptop']),
+    browserCheck('r2-web-browser-e2e', '08-q1-r2-lifecycle', REQUIRED_R2_E2E_IDS, ['laptop', 'mobile-ios']),
     browserCheck('q2-metrika-browser-e2e', '09-q2-metrika-consent', ['9.1']),
     browserCheck('keeper-browser-e2e', '10-support-amount', ['10.1', '10.2']),
     browserCheck('vk-browser-e2e', '11-vk-local', ['11.1', '11.2'], ['laptop']),
+    browserCheck('player-browser-e2e', '12-player-hold', ['12.1', '12.2', '12.3', '12.4', '12.5', '12.6'], ['laptop', 'mobile-small']),
+    browserCheck('auth-consent-browser-e2e', '13-auth-consent', ['13.1']),
+    browserCheck('profile-browser-e2e', '14-profile-operations', ['14.1'], ['laptop', 'mobile-small']),
     {
       name: 'bot-preflight-offline',
       cwd: botRoot,

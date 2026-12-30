@@ -30,6 +30,16 @@ test('q1-verify не включает Gradle, APK, выкладку и внеш�
   assert.ok(steps.some((s) => s.name === 'r2-web-solo-10'));
   const browserStep = steps.find((s) => s.name === 'r2-web-browser-e2e');
   assert.equal(browserStep?.envOverlay?.QA_OFFLINE, '1');
+  assert.deepEqual(browserStep.requiredProjects, ['laptop', 'mobile-ios']);
+  const player = steps.find(s => s.name === 'player-browser-e2e');
+  assert.deepEqual(player.requiredProjects, ['laptop', 'mobile-small']);
+  assert.deepEqual(player.requiredIds, ['12.1', '12.2', '12.3', '12.4', '12.5', '12.6']);
+  const consent = steps.find(s => s.name === 'auth-consent-browser-e2e');
+  assert.deepEqual(consent.requiredIds, ['13.1']);
+  assert.equal(consent.requiredProjects.length, 5);
+  const profile = steps.find(s => s.name === 'profile-browser-e2e');
+  assert.deepEqual(profile.requiredIds, ['14.1']);
+  assert.deepEqual(profile.requiredProjects, ['laptop', 'mobile-small']);
   const metrikaBrowserStep = steps.find((s) => s.name === 'q2-metrika-browser-e2e');
   assert.equal(metrikaBrowserStep?.envOverlay?.QA_OFFLINE, '1');
   assert.deepEqual(metrikaBrowserStep?.requiredIds, ['9.1']);
@@ -39,7 +49,7 @@ test('q1-verify не включает Gradle, APK, выкладку и внеш�
   assert.equal(keeper.requiredProjects.length, 5);
   const vk = steps.find(s => s.name === 'vk-browser-e2e');
   assert.deepEqual(vk.requiredIds, ['11.1', '11.2']);
-  for (const step of [keeper, vk]) {
+  for (const step of [keeper, vk, player, consent]) {
     assert.equal(step.envOverlay.QA_OFFLINE, '1');
     assert.ok(step.cmd.includes('--retries=0'));
   }
