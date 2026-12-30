@@ -11,9 +11,14 @@ import com.anipulse.app.data.db.EpisodeProgress
 import com.anipulse.app.data.db.Favorite
 import com.anipulse.app.data.db.FavoriteDao
 import com.anipulse.app.data.db.ProgressDao
+import com.anipulse.app.data.db.SyncDeletion
+import com.anipulse.app.data.db.SyncScope
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import retrofit2.HttpException
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -30,6 +35,7 @@ class SyncRepository @Inject constructor(
     private val sessionEventBus: SessionEventBus,
 ) {
     private val mutex = Mutex()
+    private val deletions = db.syncDeletionDao()
 
     private fun clearExpiredSession(token: String) {
         if (settings.authToken != token) return
@@ -57,121 +63,237 @@ class SyncRepository @Inject constructor(
 
     private fun currentProfileId(): String = PlayerUiPrefs.getActiveProfileId(context)
 
-    private suspend fun resolveCurrentUserId(token: String, bearer: String): Long {
+    private suspend fun resolveCurrentUserId(token: String): Long {
         val fromToken = token.substringBefore('.').toLongOrNull()?.takeIf { it > 0L }
-        if (fromToken != null) return fromToken
-        return runCatching { gateway.me(bearer).userId }.getOrDefault(0L)
+        val id = fromToken ?: guardSession401(token) { gateway.me("Bearer $token").userId }
+        check(id > 0L && settings.authToken == token) { "Не удалось подтвердить владельца данных" }
+        return id
+    }
+
+    private suspend fun localScope(): SyncScope = deletions.scope()
+        ?: SyncScope(PlayerUiPrefs.getLastSyncOwnerUserId(context), currentProfileId())
+
+    private suspend fun checkOwner(token: String): SyncScope {
+        val owner = resolveCurrentUserId(token)
+        val local = localScope()
+        check(local.ownerId == 0L || local.ownerId == owner) { "Дождитесь синхронизации аккаунта" }
+        checkSession(token, local.profileId)
+        val scope = local.copy(ownerId = owner)
+        if (scope != deletions.scope()) deletions.selectScope(scope)
+        PlayerUiPrefs.setLastSyncOwnerUserId(context, owner)
+        return scope
+    }
+
+    private suspend fun flush(token: String, scope: SyncScope): SyncPayload? {
+        val pending = deletions.pending(scope.ownerId, scope.profileId)
+        return flushDeletions(scope, pending, send = { merge(token, it) }, acknowledge = deletions::remove)
+    }
+
+    private fun checkSession(token: String, profileId: String) {
+        check(settings.authToken == token && currentProfileId() == profileId) { "Сменился аккаунт или профиль" }
+    }
+
+    private suspend fun merge(token: String, payload: SyncPayload): SyncPayload {
+        checkSession(token, payload.profileId)
+        // Старый шлюз мог подменить удалённый профиль основным даже на POST.
+        // Не отправляем ему данные семейного слота без проверки адресата.
+        if (payload.profileId != "main") {
+            guardSession401(token) { gateway.syncState("Bearer $token", payload.profileId) }
+                .checkedPayload(payload.profileId)
+            checkSession(token, payload.profileId)
+        }
+        val remote = guardSession401(token) { gateway.mergeSyncState("Bearer $token", payload) }
+        checkSession(token, payload.profileId)
+        return remote.checkedPayload(payload.profileId)
+    }
+
+    private suspend fun snapshot(profileId: String) = db.withTransaction {
+        SyncPayload(
+            profileId = profileId,
+            progress = progressDao.allOnce().map(EpisodeProgress::toSynced),
+            favorites = favoriteDao.allOnce().map(Favorite::toSynced),
+            hiddenContinue = continueHiddenDao.allOnce().associate { it.animeId.toString() to it.hiddenAt },
+        )
     }
 
     suspend fun syncAll() = mutex.withLock {
         val token = settings.authToken ?: return@withLock
-        val bearer = "Bearer $token"
-        val currentUserId = resolveCurrentUserId(token, bearer)
-        if (currentUserId > 0L) {
-            val prevOwner = PlayerUiPrefs.getLastSyncOwnerUserId(context)
-            if (prevOwner != 0L && prevOwner != currentUserId) {
-                db.clearAllTables()
+        val owner = resolveCurrentUserId(token)
+        val local = localScope()
+        val switching = local.ownerId != 0L && local.ownerId != owner
+        val scope = SyncScope(owner, if (switching) "main" else local.profileId)
+        check(settings.authToken == token) { "Сменился аккаунт" }
+        withContext(Dispatchers.IO + NonCancellable) {
+            if (switching) db.clearAllTables()
+            if (deletions.scope() != scope) deletions.selectScope(scope)
+            if (switching || currentProfileId() != scope.profileId) {
+                settings.clearRecentSearches()
+                PlayerUiPrefs.setActiveProfileId(context, scope.profileId)
+                localDataChanges.accountChanged()
             }
-            PlayerUiPrefs.setLastSyncOwnerUserId(context, currentUserId)
+            PlayerUiPrefs.setLastSyncOwnerUserId(context, owner)
         }
-        val payload = SyncPayload(
-            profileId = currentProfileId(),
-            progress = progressDao.allOnce().map(EpisodeProgress::toSynced),
-            favorites = favoriteDao.allOnce().map(Favorite::toSynced),
-            hiddenContinue = continueHiddenDao.allOnce().associate { it.animeId.toString() to it.hiddenAt },
-        )
-        apply(guardSession401(token) { gateway.mergeSyncState(bearer, payload) })
+        checkSession(token, scope.profileId)
+        flush(token, scope)
+        apply(merge(token, snapshot(scope.profileId)))
     }
 
-    suspend fun pushProgress(value: EpisodeProgress) = mutex.withLock {
-        val token = settings.authToken ?: return@withLock
-        val bearer = "Bearer $token"
-        apply(guardSession401(token) { gateway.mergeSyncState(bearer, SyncPayload(profileId = currentProfileId(), progress = listOf(value.toSynced()))) })
-    }
-
-    suspend fun deleteProgress(animeId: Long, episode: Int) = mutex.withLock {
-        val token = settings.authToken ?: return@withLock
-        val bearer = "Bearer $token"
-        val tombstone = SyncedProgress(
-            animeId = animeId,
-            episode = episode,
-            updatedAt = System.currentTimeMillis(),
-            deleted = true,
-        )
-        apply(guardSession401(token) { gateway.mergeSyncState(bearer, SyncPayload(profileId = currentProfileId(), progress = listOf(tombstone))) })
-    }
-
-    suspend fun deleteAllProgress(items: List<EpisodeProgress>) = mutex.withLock {
-        val token = settings.authToken ?: return@withLock
-        val bearer = "Bearer $token"
-        if (items.isEmpty()) return@withLock
-        val now = System.currentTimeMillis()
-        val pid = currentProfileId()
-        items.chunked(500).forEach { chunk ->
-            val tombstones = chunk.map {
-                SyncedProgress(
-                    animeId = it.animeId,
-                    episode = it.episode,
-                    updatedAt = now,
-                    deleted = true,
-                )
-            }
-            apply(guardSession401(token) { gateway.mergeSyncState(bearer, SyncPayload(profileId = pid, progress = tombstones)) })
+    private suspend fun updateSlot(payload: suspend (String) -> SyncPayload?) {
+        val token = settings.authToken
+        val account = localDataChanges.revisions.value.account
+        mutex.withLock {
+            if (account != localDataChanges.revisions.value.account || token != settings.authToken) return@withLock
+            val local = localScope()
+            val owner = token?.substringBefore('.')?.toLongOrNull()?.takeIf { it > 0L }
+            if (owner != null && local.ownerId != 0L && owner != local.ownerId) return@withLock
+            val request = payload(local.profileId) ?: return@withLock
+            if (token == null) return@withLock
+            val scope = checkOwner(token)
+            flush(token, scope)
+            apply(merge(token, request))
         }
     }
 
-    suspend fun pushHiddenContinue(animeId: Long, hiddenAt: Long) = mutex.withLock {
-        val token = settings.authToken ?: return@withLock
-        val bearer = "Bearer $token"
-        apply(guardSession401(token) { gateway.mergeSyncState(bearer, SyncPayload(profileId = currentProfileId(), hiddenContinue = mapOf(animeId.toString() to hiddenAt))) })
+    /** Сначала фиксируем намерение и локальное удаление в одной транзакции.
+     * Сеть не нужна в том числе после истечения сессии: владелец известен из Room. */
+    private suspend fun deleteLocal(
+        history: Boolean,
+        delete: suspend (SyncScope, Long) -> List<SyncDeletion>,
+    ) {
+        val account = localDataChanges.revisions.value.account
+        val token = settings.authToken
+        mutex.withLock {
+            if (account != localDataChanges.revisions.value.account || token != settings.authToken) return@withLock
+            val local = localScope()
+            val owner = token?.substringBefore('.')?.toLongOrNull()?.takeIf { it > 0L } ?: local.ownerId
+            check(local.ownerId == 0L || owner == local.ownerId) { "Сменился аккаунт" }
+            val scope = local.copy(ownerId = owner)
+            val queued = db.withTransaction {
+                val rows = delete(scope, System.currentTimeMillis()).filter { it.isSyncable() }
+                if (owner > 0L && rows.isNotEmpty()) {
+                    deletions.selectScope(scope)
+                    deletions.save(rows)
+                    true
+                } else false
+            }
+            if (history) localDataChanges.historyChanged()
+            if (token != null && queued && checkOwner(token) == scope) {
+                flush(token, scope)?.let { apply(it) }
+            }
+        }
     }
 
-    suspend fun pushFavorite(value: Favorite) = mutex.withLock {
-        val token = settings.authToken ?: return@withLock
-        val bearer = "Bearer $token"
-        apply(guardSession401(token) { gateway.mergeSyncState(bearer, SyncPayload(profileId = currentProfileId(), favorites = listOf(value.toSynced()))) })
+    suspend fun pushProgress(value: EpisodeProgress) = updateSlot { profile ->
+        if (progressDao.get(value.animeId, value.episode) != value) return@updateSlot null
+        SyncPayload(profileId = profile, progress = listOf(value.toSynced()))
     }
 
-    suspend fun deleteFavorite(animeId: Long) = mutex.withLock {
-        val token = settings.authToken ?: return@withLock
-        val bearer = "Bearer $token"
-        val tombstone = SyncedFavorite(
-            animeId = animeId,
-            updatedAt = System.currentTimeMillis(),
-            deleted = true,
-        )
-        apply(guardSession401(token) { gateway.mergeSyncState(bearer, SyncPayload(profileId = currentProfileId(), favorites = listOf(tombstone))) })
+    suspend fun deleteProgress(animeId: Long, episode: Int) = deleteLocal(history = true) { scope, now ->
+        require(episode > 0)
+        val existing = progressDao.get(animeId, episode)
+        progressDao.delete(animeId, episode)
+        listOf(scope.deletion(animeId, episode, maxOf(now, existing?.updatedAt ?: 0L)))
     }
 
-    /** Безопасная очистка локальной БД под тем же mutex, чтобы in-flight syncAll не вернул чужие данные. */
+    suspend fun deleteAllProgress() = deleteLocal(history = true) { scope, now ->
+        val rows = progressDao.allOnce().filter { it.episode > 0 }.map {
+            scope.deletion(it.animeId, it.episode, maxOf(now, it.updatedAt))
+        }
+        progressDao.deleteAll()
+        rows
+    }
+
+    suspend fun pushHiddenContinue(animeId: Long, hiddenAt: Long) = updateSlot { profile ->
+        if (continueHiddenDao.hiddenAt(animeId) != hiddenAt) return@updateSlot null
+        SyncPayload(profileId = profile, hiddenContinue = mapOf(animeId.toString() to hiddenAt))
+    }
+
+    suspend fun saveFavorite(value: Favorite) = updateSlot { profile ->
+        favoriteDao.upsert(value)
+        SyncPayload(profileId = profile, favorites = listOf(value.toSynced()))
+    }
+
+    suspend fun deleteFavorite(animeId: Long) = deleteLocal(history = false) { scope, now ->
+        val added = favoriteDao.addedAt(animeId) ?: 0L
+        favoriteDao.delete(animeId)
+        listOf(scope.deletion(animeId, 0, maxOf(now, added)))
+    }
+
+    /** Очистка после явного выхода. При 401 сюда не попадаем. */
     suspend fun clearLocalData() = mutex.withLock {
         if (settings.authToken != null) return@withLock
-        db.clearAllTables()
-        PlayerUiPrefs.setLastSyncOwnerUserId(context, 0L)
+        withContext(Dispatchers.IO + NonCancellable) {
+            db.clearAllTables()
+            PlayerUiPrefs.setLastSyncOwnerUserId(context, 0L)
+            localDataChanges.accountChanged()
+        }
     }
 
-    /**
-     * Переключение семейного профиля под тем же mutex:
-     * 1) пушим текущие изменения на старый слот (при ошибке прерываем, чтобы не потерять данные);
-     * 2) заранее забираем состояние целевого профиля с сервера;
-     * 3) только после успеха очищаем локальные Room-таблицы, меняем activeProfileId и применяем данные.
-     */
-    suspend fun switchFamilyProfile(targetProfileId: String) = mutex.withLock {
-        val token = settings.authToken ?: return@withLock
-        val bearer = "Bearer $token"
-        val prevId = currentProfileId()
-        if (prevId == targetProfileId) return@withLock
-        val payload = SyncPayload(
-            profileId = prevId,
-            progress = progressDao.allOnce().map(EpisodeProgress::toSynced),
-            favorites = favoriteDao.allOnce().map(Favorite::toSynced),
-            hiddenContinue = continueHiddenDao.allOnce().associate { it.animeId.toString() to it.hiddenAt },
+    suspend fun switchFamilyProfile(targetProfileId: String) {
+        val token = checkNotNull(settings.authToken) { "Войдите в аккаунт" }
+        mutex.withLock {
+            checkOwner(token)
+            switchLocked(token, targetProfileId)
+        }
+    }
+
+    /** Проверка активного слота, переключение и удаление сериализованы с обычным синком. */
+    suspend fun deleteFamilyProfile(id: String, token: String): FamilyProfilesResponse = mutex.withLock {
+        checkOwner(token)
+        deleteAfterLeavingProfile(
+            id = id,
+            active = ::currentProfileId,
+            leave = { switchLocked(token, "main") },
+            remove = {
+                check(settings.authToken == token) { "Сменился аккаунт" }
+                guardSession401(token) {
+                    gateway.mutateFamilyProfile("Bearer $token", FamilyProfileMutationRequest(action = "delete", id = id))
+                }
+            },
         )
-        guardSession401(token) { gateway.mergeSyncState(bearer, payload) }
-        val remote = guardSession401(token) { gateway.syncState(bearer, targetProfileId.takeIf { it != "main" }) }
-        db.clearAllTables()
-        PlayerUiPrefs.setActiveProfileId(context, targetProfileId)
-        apply(remote)
+    }
+
+    private suspend fun switchLocked(token: String, targetProfileId: String) {
+        require(targetProfileId == "main" || FAMILY_PROFILE_ID.matches(targetProfileId)) { "Некорректный профиль" }
+        val prevId = currentProfileId()
+        if (prevId == targetProfileId) return
+        val scope = localScope()
+        val before = snapshot(prevId)
+        val change = prepareProfileSwitch(
+            before, targetProfileId,
+            upload = {
+                flush(token, scope)
+                merge(token, before)
+            },
+            download = {
+                checkSession(token, prevId)
+                guardSession401(token) {
+                    gateway.syncState("Bearer $token", targetProfileId.takeIf { it != "main" })
+                }.checkedPayload(targetProfileId)
+            },
+        )
+        checkSession(token, prevId)
+        // Даже при закрытии экрана заканчиваем уже начатую замену. Ошибка записи
+        // откатывает прежние данные вместе с очисткой, профиль не переключается.
+        withContext(NonCancellable) {
+            db.withTransaction {
+                checkSession(token, prevId)
+                // Плеер может записать новую позицию в Room, пока запрос в сети.
+                check(snapshot(prevId) == before) { "Данные профиля изменились, повторите переключение" }
+                if (change.deletedSource) {
+                    deletions.remove(deletions.pending(scope.ownerId, scope.profileId))
+                }
+                progressDao.deleteAll()
+                favoriteDao.deleteAll()
+                continueHiddenDao.deleteAll()
+                apply(change.target)
+                deletions.selectScope(scope.copy(profileId = targetProfileId))
+                checkSession(token, prevId)
+            }
+            settings.clearRecentSearches()
+            PlayerUiPrefs.setActiveProfileId(context, targetProfileId)
+            localDataChanges.accountChanged()
+        }
     }
 
     private suspend fun apply(payload: SyncPayload) {
@@ -233,6 +355,27 @@ class SyncRepository @Inject constructor(
             }
         }
     }
+}
+
+internal val FAMILY_PROFILE_ID = Regex("^p_[a-z0-9]{4,16}$")
+
+internal fun SyncPayload.forExpectedProfile(expected: String): SyncPayload {
+    check(profileId == expected) { "Ответ относится к другому профилю" }
+    return this
+}
+
+internal suspend fun <T> deleteAfterLeavingProfile(
+    id: String,
+    active: () -> String,
+    leave: suspend () -> Unit,
+    remove: suspend () -> T,
+): T {
+    require(FAMILY_PROFILE_ID.matches(id)) { "Нельзя удалить этот профиль" }
+    if (active() == id) {
+        leave()
+        check(active() == "main") { "Не удалось вернуться в основной профиль" }
+    }
+    return remove()
 }
 
 internal fun shouldApplyRemote(remoteUpdatedAt: Long, localUpdatedAt: Long?): Boolean =

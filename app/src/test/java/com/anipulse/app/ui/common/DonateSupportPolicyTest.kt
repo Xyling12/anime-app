@@ -24,6 +24,32 @@ class DonateSupportPolicyTest {
     }
 
     @Test
+    fun keeperDurationFollowsGatewayBetweenPresetsAndNeverDecreases() {
+        assertEquals(listOf(199, 499, 899, 1490), PRESET_AMOUNTS)
+        val examples = listOf(
+            50 to 8, 100 to 15, 198 to 30, 199 to 30, 200 to 30,
+            250 to 40, 350 to 60, 498 to 90, 499 to 90, 500 to 90,
+            519 to 95, 559 to 104, 599 to 113, 699 to 135,
+            898 to 180, 899 to 180, 900 to 180, 1000 to 212, 1200 to 274,
+            1488 to 364, 1489 to 365, 1490 to 365, 1491 to 365, 50_000 to 365,
+        )
+        for ((amount, days) in examples) {
+            assertEquals("$amount ₽", days, supporterDaysForAmount(amount))
+            for (signedIn in listOf(false, true)) {
+                assertTrue("$amount ₽", supportAmountHint(amount, signedIn).contains(" $days дн."))
+            }
+        }
+        var previous = 0
+        for (amount in 0..50_000) {
+            val days = supporterDaysForAmount(amount)
+            assertTrue("$amount ₽", days in previous..365)
+            previous = days
+        }
+        assertEquals(0, supporterDaysForAmount(Int.MIN_VALUE))
+        assertEquals(365, supporterDaysForAmount(Int.MAX_VALUE))
+    }
+
+    @Test
     fun supportAmountHintCovers10_49_50_199ForGuestAndSignedInParityWithWeb() {
         val invalidNull = supportAmountHint(null, isSignedIn = true)
         assertTrue(invalidNull.contains("10"))

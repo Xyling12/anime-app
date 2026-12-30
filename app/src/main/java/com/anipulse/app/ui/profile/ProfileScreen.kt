@@ -203,7 +203,7 @@ private fun ProfileRedesign(
     var playerExpanded by rememberSaveable { mutableStateOf(false) }
     var profileDialog by rememberSaveable { mutableStateOf<String?>(null) }
     var bugReportOpen by rememberSaveable { mutableStateOf(false) }
-    var deleteAccountConfirm by rememberSaveable { mutableStateOf(false) }
+    var deleteAccountConfirm by remember(state.userId, state.email) { mutableStateOf(false) }
     var unlinkProvider by rememberSaveable { mutableStateOf<String?>(null) }
     var bindEmailDialog by rememberSaveable { mutableStateOf(false) }
     var avatarDialog by rememberSaveable { mutableStateOf(false) }

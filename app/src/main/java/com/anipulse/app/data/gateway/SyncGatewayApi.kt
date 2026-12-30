@@ -43,7 +43,26 @@ data class SyncPayload(
     val trialJustGranted: Boolean = false,
 )
 
-typealias SyncResponse = SyncPayload
+/** GET и POST всегда возвращают полный слот, в том числе пустые коллекции.
+ * У запроса сохраняются прежние необязательные поля и формат старых APK. */
+@Serializable
+data class SyncResponse(
+    val profileId: String,
+    val progress: List<SyncedProgress>,
+    val favorites: List<SyncedFavorite>,
+    val hiddenContinue: Map<String, Long>,
+    val trialJustGranted: Boolean = false,
+) {
+    internal fun checkedPayload(expected: String): SyncPayload {
+        check(profileId == expected) { "Ответ относится к другому профилю" }
+        check(progress.all { it.animeId > 0 && it.episode > 0 && it.updatedAt > 0 } &&
+            favorites.all { it.animeId > 0 && it.updatedAt > 0 } &&
+            hiddenContinue.all { (key, ts) -> (key.toLongOrNull() ?: 0L) > 0 && ts > 0 }) {
+            "Повреждён ответ синхронизации"
+        }
+        return SyncPayload(profileId, progress, favorites, hiddenContinue, trialJustGranted)
+    }
+}
 
 @Serializable
 data class ShikimoriImportRequest(
@@ -77,6 +96,7 @@ data class MomentItemDto(
 @Serializable
 data class MomentsResponse(
     val moments: List<MomentItemDto> = emptyList(),
+    val profileId: String = "main",
 )
 
 @Serializable
@@ -282,13 +302,13 @@ interface SyncGatewayApi {
     suspend fun syncState(
         @Header("Authorization") bearer: String,
         @Query("profileId") profileId: String? = null,
-    ): SyncPayload
+    ): SyncResponse
 
     @POST("sync")
     suspend fun mergeSyncState(
         @Header("Authorization") bearer: String,
         @Body body: SyncPayload,
-    ): SyncPayload
+    ): SyncResponse
 
     @GET("profile/export")
     suspend fun exportProfile(

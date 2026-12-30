@@ -14,6 +14,12 @@ interface FavoriteDao {
     @Query("DELETE FROM favorites WHERE animeId = :animeId")
     suspend fun delete(animeId: Long)
 
+    @Query("DELETE FROM favorites")
+    suspend fun deleteAll()
+
+    @Query("SELECT addedAt FROM favorites WHERE animeId = :animeId")
+    suspend fun addedAt(animeId: Long): Long?
+
     @Query("SELECT * FROM favorites ORDER BY addedAt DESC")
     fun all(): Flow<List<Favorite>>
 

@@ -24,6 +24,8 @@ if (hasSigningConfig) {
     keystorePropertiesFile.inputStream().use { keystoreProperties.load(it) }
 }
 
+val localQa = providers.gradleProperty("aniPulseQa").orNull == "true"
+
 android {
     namespace = "com.anipulse.app"
     compileSdk = 35
@@ -96,6 +98,7 @@ android {
             buildConfigField("String", "RELEASE_CERT_SHA256", "\"$expectedFingerprint\"")
         }
         debug {
+            if (localQa) applicationIdSuffix = ".qa"
             // Поле должно существовать во всех вариантах, иначе BuildConfig не скомпилируется.
             // Пустая строка = проверка целостности отключена (отладочная подпись своя у каждого).
             buildConfigField("String", "RELEASE_CERT_SHA256", "\"\"")
@@ -111,6 +114,14 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+    if (localQa) {
+        sourceSets.getByName("debug") {
+            manifest.srcFile("src/qa/AndroidManifest.xml")
+            java.srcDir("src/qa/java")
+            res.srcDir(rootProject.file("qa-report/android-local/res"))
+        }
+    }
+
     buildFeatures {
         compose = true
         buildConfig = true

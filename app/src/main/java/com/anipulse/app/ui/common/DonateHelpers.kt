@@ -19,7 +19,6 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
-import kotlin.math.roundToInt
 
 /** Кэш последней сводки /alapi/donate/config для отображения шкалы серверов и номера кошелька. */
 object DonateConfigCache {
@@ -34,7 +33,8 @@ const val YOOMONEY_RECEIVER = "4100119648189567"
 const val MIN_DONATE_RUB = 10
 const val KEEPER_THRESHOLD_RUB = 50
 
-internal val PRESET_AMOUNTS = listOf(199, 499, 899, 1490)
+private val KEEPER_DURATION_POINTS = listOf(199 to 30, 499 to 90, 899 to 180, 1490 to 365)
+internal val PRESET_AMOUNTS = KEEPER_DURATION_POINTS.map { it.first }
 internal val DONATE_PINK = Color(0xFFFF4D8D)
 internal val DONATE_ON_PINK = Color(0xFF1D0912)
 
@@ -127,10 +127,22 @@ fun supporterFrameColor(frame: String?): Color? = when (frame?.lowercase()) {
     else -> null
 }
 
-/** Расчёт дней статуса «Хранитель» по сумме (зеркало server/donate.js: 199 ₽ = 30 дн., от 50 ₽ — минимум 7 дн.). */
+/** Как в server/donate.js, от нуля до первой точки и далее между соседними точками. */
 fun supporterDaysForAmount(amountRub: Int): Int {
     if (amountRub < KEEPER_THRESHOLD_RUB) return 0
-    return ((amountRub / 199.0) * 30.0).roundToInt().coerceIn(7, 365)
+    var lowerRub = 0
+    var lowerDays = 0
+    for ((upperRub, upperDays) in KEEPER_DURATION_POINTS) {
+        if (amountRub <= upperRub) {
+            // Суммы в приложении целые. Округление половины дня вверх без погрешности Double.
+            val span = upperRub - lowerRub
+            val gain = (amountRub - lowerRub) * (upperDays - lowerDays)
+            return lowerDays + (gain + span / 2) / span
+        }
+        lowerRub = upperRub
+        lowerDays = upperDays
+    }
+    return lowerDays
 }
 
 /** Понятная подпись условий начисления статуса «Хранитель» (единые правила 10/50 ₽ с веб-версией). */
@@ -138,18 +150,12 @@ fun supportAmountHint(amountRub: Int?, isSignedIn: Boolean): String {
     if (amountRub == null || amountRub < MIN_DONATE_RUB || amountRub > 50_000) {
         return "Введите целую сумму от 10 до 50 000 ₽. Поддержать серверы можно от 10 ₽, статус «Хранитель» начисляется от 50 ₽."
     }
-    val days = when (amountRub) {
-        199 -> 30
-        499 -> 90
-        899 -> 180
-        1490 -> 365
-        else -> supporterDaysForAmount(amountRub)
-    }
+    val days = supporterDaysForAmount(amountRub)
     if (days <= 0) {
         return "Поддержка серверов без начисления статуса «Хранитель» (статус выдаётся от 50 ₽ — от 8 дн.)."
     }
     if (!isSignedIn) {
-        return "От 50 ₽ даёт статус «Хранитель» на $days дн., но без входа в аккаунт перевод зачтётся анонимно — войдите перед оплатой."
+        return "Войдите перед оплатой, чтобы получить статус «Хранитель» на $days дн. Перевод без входа зачтётся анонимно."
     }
     return "Статус «Хранитель» на $days дн. без автосписаний. После окончания срока статус, оформление, доска на Главной и тег в @anipulsetv снимаются автоматически (данные сохраняются)."
 }

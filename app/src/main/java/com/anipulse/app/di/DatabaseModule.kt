@@ -58,6 +58,34 @@ object DatabaseModule {
         }
     }
 
+    // v4→v5: сохраняем офлайн-удаления и владельца активного слота в той же транзакции.
+    internal val MIGRATION_4_5 = object : Migration(4, 5) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `sync_deletions` (
+                    `ownerId` INTEGER NOT NULL,
+                    `profileId` TEXT NOT NULL,
+                    `animeId` INTEGER NOT NULL,
+                    `episode` INTEGER NOT NULL,
+                    `deletedAt` INTEGER NOT NULL,
+                    PRIMARY KEY(`ownerId`, `profileId`, `animeId`, `episode`)
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `sync_scope` (
+                    `ownerId` INTEGER NOT NULL,
+                    `profileId` TEXT NOT NULL,
+                    `slot` INTEGER NOT NULL,
+                    PRIMARY KEY(`slot`)
+                )
+                """.trimIndent()
+            )
+        }
+    }
+
     @Provides
     @Singleton
     fun database(
@@ -68,7 +96,7 @@ object DatabaseModule {
         return AppDatabase.build(
             context = context,
             passphrase = passphrase,
-            migrations = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4),
+            migrations = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5),
             pendingRekeyFromPassphrase = settings.consumePendingRekeyPassphrase(),
         )
     }

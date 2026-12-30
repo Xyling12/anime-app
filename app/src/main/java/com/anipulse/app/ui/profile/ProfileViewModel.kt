@@ -12,6 +12,7 @@ import com.anipulse.app.data.SettingsStore
 import com.anipulse.app.data.UnlinkRequest
 import com.anipulse.app.data.db.FavoriteDao
 import com.anipulse.app.data.db.ProgressDao
+import com.anipulse.app.data.localDataChanges
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -127,6 +128,51 @@ data class ProfileState(
     val showLeaderboardDialog: Boolean = false,
 )
 
+internal fun ProfileState.linkedBotsForDeletion(): List<String> = buildList {
+    if (supporter?.tgLinked == true) add("Telegram")
+    if ("vk" in linked) add("VK")
+}
+
+internal fun ProfileState.accountDeletionRequest(password: String?, deleteBotSubscriptions: Boolean) =
+    DeleteAccountRequest(
+        confirm = "DELETE",
+        password = password?.takeIf { it.isNotBlank() },
+        deleteBotSubscriptions = deleteBotSubscriptions && linkedBotsForDeletion().isNotEmpty(),
+    )
+
+/** Контекст запроса живёт только до завершения запроса, вне состояния экрана. */
+internal class ProfileReadScope(
+    private val session: String?,
+    val profileId: String,
+    private val revision: Long,
+) {
+    val query get() = profileId.takeIf { it != "main" }
+
+    fun accepts(current: ProfileReadScope, receivedProfileId: String = profileId): Boolean =
+        session == current.session && profileId == current.profileId && revision == current.revision &&
+            receivedProfileId == profileId
+
+    // Удаление аккаунта и выход глобальны для всех его профилей. Параллельный 401
+    // может обнулить сессию до ответа, при этом локальный слот всё ещё надо очистить.
+    fun canFinishLogout(current: ProfileReadScope): Boolean =
+        session != null && (session == current.session || current.session == null && revision == current.revision)
+}
+
+/** До первого успешного ответа нового профиля не показываем содержимое прежнего. */
+internal fun ProfileState.withActiveProfile(id: String): ProfileState =
+    if (activeProfileId == id) this else copy(
+        activeProfileId = id,
+        moments = emptyList(),
+        profileAnalytics = null,
+        watchedEpisodes = 0,
+        watchTimeMs = 0L,
+        startedTitles = 0,
+        favoritesCount = 0,
+        watchingTitles = 0,
+        plannedTitles = 0,
+        completedTitles = 0,
+    )
+
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @HiltViewModel
 class ProfileViewModel @Inject constructor(
@@ -183,6 +229,11 @@ class ProfileViewModel @Inject constructor(
 
     private var lastResumeRefreshAtMs: Long = 0L
     private var tvQrPollJob: kotlinx.coroutines.Job? = null
+
+    private fun readScope(token: String? = settings.authToken) = ProfileReadScope(
+        token, com.anipulse.app.data.PlayerUiPrefs.getActiveProfileId(context),
+        localDataChanges.revisions.value.account,
+    )
 
     private fun activeProfileQuery(): String? =
         com.anipulse.app.data.PlayerUiPrefs.getActiveProfileId(context).takeIf { it != "main" }
@@ -461,10 +512,13 @@ class ProfileViewModel @Inject constructor(
                 lastSyncedToken = resp.token
                 sessionEventBus.clearSessionExpired()
                 runCatching { syncRepository.syncAll() }
+                if (settings.authToken != resp.token) return@launch
                 refreshLocalStatsNow()
+                if (settings.authToken != resp.token) return@launch
                 refreshStatsAndLeaderboard()
                 _state.update { it.copy(nick = resp.nick, email = resp.email, authBusy = false, authError = null) }
                 runCatching { gateway.me("Bearer ${resp.token}") }.onSuccess { me ->
+                    if (settings.authToken != resp.token) return@onSuccess
                     val resolvedNick = me.nick ?: resp.nick
                     val resolvedEmail = me.email ?: resp.email
                     settings.authNick = resolvedNick
@@ -488,6 +542,8 @@ class ProfileViewModel @Inject constructor(
                         )
                     }
                     if (!resolvedNick.isNullOrBlank()) loadProfileMeta(resp.token, resolvedNick)
+                    refreshMoments()
+                    refreshWave3Data()
                     if (me.admin) {
                         refreshAnalytics()
                         refreshAdminAnnouncement()
@@ -518,12 +574,13 @@ class ProfileViewModel @Inject constructor(
         // Локальная очистка выполняется первой в NonCancellable-корутине, не дожидаясь сети.
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
             runCatching { syncRepository.clearLocalData() }
+            if (settings.authToken != null) return@launch
             runCatching { okHttpClient.cache?.evictAll() }
             runCatching { coil.Coil.imageLoader(context).memoryCache?.clear() }
             runCatching { coil.Coil.imageLoader(context).diskCache?.clear() }
             runCatching { videoCache.clear() }
+            if (settings.authToken != null) return@launch
             runCatching { com.anipulse.app.data.CrashReporter.clearPendingCrash(context) }
-            runCatching { com.anipulse.app.data.PlayerUiPrefs.clearAccountScopedData(context) }
             runCatching {
                 if (deleteDownloads) {
                     downloadManager.deleteAllDownloads()
@@ -548,29 +605,40 @@ class ProfileViewModel @Inject constructor(
         _state.update { it.copy(analyticsBusy = true) }
         viewModelScope.launch {
             runCatching { gateway.adminAnalytics("Bearer $token") }
-                .onSuccess { value -> _state.update { it.copy(analytics = value, analyticsBusy = false) } }
-                .onFailure { _state.update { it.copy(analyticsBusy = false) } }
+                .onSuccess { value ->
+                    if (settings.authToken == token && settings.authAdmin) {
+                        _state.update { it.copy(analytics = value, analyticsBusy = false) }
+                    }
+                }
+                .onFailure {
+                    if (settings.authToken == token) _state.update { it.copy(analyticsBusy = false) }
+                }
         }
     }
 
-    fun deleteAccount(password: String? = null, onSuccess: () -> Unit = {}) {
+    fun deleteAccount(
+        password: String? = null,
+        deleteBotSubscriptions: Boolean = false,
+        onSuccess: () -> Unit = {},
+    ) {
         val token = settings.authToken ?: return
+        val state = _state.value
+        if (state.authBusy) return
+        val request = readScope(token)
+        val body = state.accountDeletionRequest(password, deleteBotSubscriptions)
         _state.update { it.copy(authBusy = true, authError = null) }
         viewModelScope.launch {
             runCatching {
-                gateway.deleteAccount(
-                    "Bearer $token",
-                    DeleteAccountRequest(
-                        confirm = "DELETE",
-                        password = password?.takeIf { it.isNotBlank() },
-                    ),
-                )
+                val response = gateway.deleteAccount("Bearer $token", body)
+                check(response["ok"] == JsonPrimitive(true))
             }
                 .onSuccess {
+                    if (!request.canFinishLogout(readScope())) return@onSuccess
                     logout(deleteDownloads = true)
                     onSuccess()
                 }
                 .onFailure { e ->
+                    if (settings.authToken != token) return@onFailure
                     _state.update { it.copy(authBusy = false, authError = extractHttpError(e) ?: "Не удалось удалить аккаунт") }
                 }
         }
@@ -615,13 +683,14 @@ class ProfileViewModel @Inject constructor(
     /** Отзыв токенов на всех устройствах (сервер повышает версию токена), затем локальный выход. */
     fun logoutAllDevices() {
         val token = settings.authToken ?: return
+        val request = readScope(token)
         viewModelScope.launch {
             try {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
                     runCatching { gateway.logoutAll("Bearer $token") }
                 }
             } finally {
-                logout()
+                if (request.canFinishLogout(readScope())) logout()
             }
         }
     }
@@ -772,6 +841,7 @@ class ProfileViewModel @Inject constructor(
     private fun loadProfileMeta(token: String, nick: String) {
         viewModelScope.launch {
             runCatching { gateway.userCard("Bearer $token", nick) }.onSuccess { card ->
+                if (settings.authToken != token) return@onSuccess
                 _state.update {
                     it.copy(
                         bio = card.bio,
@@ -1103,7 +1173,7 @@ class ProfileViewModel @Inject constructor(
     }
 
     private suspend fun refreshLocalStatsNow() {
-        val token = settings.authToken
+        val scope = readScope()
         val watchedEpisodes = runCatching { progressDao.watchedEpisodes() }.getOrDefault(0)
         val watchTimeMs = runCatching { progressDao.totalWatchTimeMs() }.getOrDefault(0L)
         val startedTitles = runCatching { progressDao.startedTitles() }.getOrDefault(0)
@@ -1111,9 +1181,9 @@ class ProfileViewModel @Inject constructor(
         val watchingTitles = runCatching { favoriteDao.countByStatus("watching") }.getOrDefault(0)
         val plannedTitles = runCatching { favoriteDao.countByStatus("planned") }.getOrDefault(0)
         val completedTitles = runCatching { favoriteDao.countByStatus("completed") }.getOrDefault(0)
-        if (settings.authToken != token) return
+        if (!scope.accepts(readScope())) return
         _state.update {
-            it.copy(
+            it.withActiveProfile(scope.profileId).copy(
                 watchedEpisodes = watchedEpisodes,
                 watchTimeMs = watchTimeMs,
                 startedTitles = startedTitles,
@@ -1175,6 +1245,7 @@ class ProfileViewModel @Inject constructor(
         val token = settings.authToken ?: return
         viewModelScope.launch {
             runCatching { gateway.adminAnnouncement("Bearer $token") }.onSuccess { res ->
+                if (settings.authToken != token || !settings.authAdmin) return@onSuccess
                 _state.update { it.copy(adminAnnActive = res.active) }
             }
         }
@@ -1546,18 +1617,23 @@ class ProfileViewModel @Inject constructor(
 
     fun refreshMoments() {
         val token = settings.authToken ?: return
+        val scope = readScope(token)
         viewModelScope.launch {
-            runCatching { gateway.moments("Bearer $token", profileId = activeProfileQuery()) }.onSuccess { res ->
-                _state.update { it.copy(moments = res.moments) }
+            runCatching { gateway.moments("Bearer $token", profileId = scope.query) }.onSuccess { res ->
+                if (!scope.accepts(readScope(), res.profileId)) return@onSuccess
+                _state.update { it.withActiveProfile(scope.profileId).copy(moments = res.moments) }
             }
         }
     }
 
     fun deleteMoment(id: String) {
         val token = settings.authToken ?: return
+        val scope = readScope(token)
+        if (_state.value.activeProfileId != scope.profileId) return
         _state.update { it.copy(moments = it.moments.filterNot { m -> m.id == id }) }
         viewModelScope.launch {
-            runCatching { gateway.deleteMoment("Bearer $token", id, profileId = activeProfileQuery()) }
+            if (!scope.accepts(readScope())) return@launch
+            runCatching { gateway.deleteMoment("Bearer $token", id, profileId = scope.query) }
         }
     }
 
@@ -1566,38 +1642,44 @@ class ProfileViewModel @Inject constructor(
     fun refreshWave3Data() {
         val token = settings.authToken
         val bearer = token?.let { "Bearer $it" }
-        val activePid = com.anipulse.app.data.PlayerUiPrefs.getActiveProfileId(context)
-        _state.update { it.copy(activeProfileId = activePid) }
+        val scope = readScope(token)
+        _state.update { it.withActiveProfile(scope.profileId) }
         viewModelScope.launch {
             runCatching { gateway.featureVotes(bearer) }.onSuccess { v ->
+                if (!scope.accepts(readScope())) return@launch
                 _state.update { it.copy(featureVotes = v) }
             }
+            if (!scope.accepts(readScope())) return@launch
             if (bearer == null) {
-                _state.update { it.copy(familyProfiles = emptyList(), profileAnalytics = null, customLists = emptyList()) }
+                _state.update {
+                    it.copy(familyProfiles = emptyList(), profileAnalytics = null, customLists = emptyList(), moments = emptyList())
+                }
                 return@launch
             }
             runCatching { gateway.familyProfiles(bearer) }.onSuccess { res ->
+                if (!scope.accepts(readScope())) return@launch
                 _state.update { it.copy(familyProfiles = res.profiles) }
             }
-            runCatching { gateway.profileAnalytics(bearer, activePid.takeIf { it != "main" }) }.onSuccess { an ->
-                _state.update { it.copy(profileAnalytics = an) }
+            runCatching { gateway.profileAnalytics(bearer, scope.query) }.onSuccess { an ->
+                if (!scope.accepts(readScope())) return@launch
+                if (an.profileId == scope.profileId) _state.update { it.copy(profileAnalytics = an) }
             }
             runCatching { gateway.customLists(bearer) }.onSuccess { cl ->
+                if (!scope.accepts(readScope())) return@launch
                 _state.update { it.copy(customLists = cl.lists) }
             }
         }
     }
 
     fun switchFamilyProfile(profileId: String) {
-        if (settings.authToken == null) return
+        val token = settings.authToken ?: return
         _state.update { it.copy(familyProfileBusy = true, familyProfileMessage = null) }
         viewModelScope.launch {
             runCatching { syncRepository.switchFamilyProfile(profileId) }.onSuccess {
-                refreshLocalStatsNow()
+                if (settings.authToken != token || readScope(token).profileId != profileId) return@launch
                 val name = _state.value.familyProfiles.firstOrNull { it.id == profileId }?.name ?: "Основной"
                 _state.update {
-                    it.copy(
-                        activeProfileId = profileId,
+                    it.withActiveProfile(profileId).copy(
                         familyProfileBusy = false,
                         familyProfileMessage = "Активный профиль: $name",
                     )
@@ -1605,7 +1687,9 @@ class ProfileViewModel @Inject constructor(
                 refreshWave3Data()
                 refreshMoments()
                 notifyAuthChanged()
+                refreshLocalStatsNow()
             }.onFailure { e ->
+                if (settings.authToken != token) return@launch
                 _state.update { it.copy(familyProfileBusy = false, familyProfileMessage = extractHttpError(e) ?: e.message ?: "Не удалось переключить профиль") }
             }
         }
@@ -1626,6 +1710,7 @@ class ProfileViewModel @Inject constructor(
                     ),
                 )
             }.onSuccess { res ->
+                if (settings.authToken != token) return@launch
                 _state.update {
                     it.copy(
                         familyProfiles = if (res.profiles.isNotEmpty()) res.profiles else it.familyProfiles,
@@ -1634,6 +1719,7 @@ class ProfileViewModel @Inject constructor(
                     )
                 }
             }.onFailure { e ->
+                if (settings.authToken != token) return@launch
                 _state.update { it.copy(familyProfileBusy = false, familyProfileMessage = extractHttpError(e) ?: e.message ?: "Ошибка сети") }
             }
         }
@@ -1643,21 +1729,20 @@ class ProfileViewModel @Inject constructor(
         val token = settings.authToken ?: return
         _state.update { it.copy(familyProfileBusy = true, familyProfileMessage = null) }
         viewModelScope.launch {
-            if (_state.value.activeProfileId == id) {
-                runCatching { syncRepository.switchFamilyProfile("main") }
-                refreshLocalStatsNow()
+            val result = runCatching { syncRepository.deleteFamilyProfile(id, token) }
+            if (settings.authToken != token) return@launch
+            val active = com.anipulse.app.data.PlayerUiPrefs.getActiveProfileId(context)
+            if (_state.value.activeProfileId != active) {
+                _state.update { it.withActiveProfile(active) }
                 refreshMoments()
+                refreshWave3Data()
                 notifyAuthChanged()
+                refreshLocalStatsNow()
+                if (settings.authToken != token) return@launch
             }
-            runCatching {
-                gateway.mutateFamilyProfile(
-                    "Bearer $token",
-                    com.anipulse.app.data.FamilyProfileMutationRequest(action = "delete", id = id),
-                )
-            }.onSuccess { res ->
+            result.onSuccess { res ->
                 _state.update {
                     it.copy(
-                        activeProfileId = if (it.activeProfileId == id) "main" else it.activeProfileId,
                         familyProfiles = if (res.profiles.isNotEmpty()) res.profiles else it.familyProfiles,
                         familyProfileBusy = false,
                         familyProfileMessage = if (res.ok) "Профиль удалён" else (res.error ?: "Не удалось удалить"),
@@ -1684,6 +1769,7 @@ class ProfileViewModel @Inject constructor(
                     ),
                 )
             }.onSuccess { res ->
+                if (settings.authToken != token) return@launch
                 _state.update {
                     it.copy(
                         customLists = if (res.ok) res.lists else it.customLists,
@@ -1692,6 +1778,7 @@ class ProfileViewModel @Inject constructor(
                     )
                 }
             }.onFailure { e ->
+                if (settings.authToken != token) return@launch
                 _state.update { it.copy(customListBusy = false, customListMessage = extractHttpError(e) ?: "Ошибка сети") }
             }
         }
@@ -1707,6 +1794,7 @@ class ProfileViewModel @Inject constructor(
                     com.anipulse.app.data.CustomListMutationRequest(action = "delete", id = id),
                 )
             }.onSuccess { res ->
+                if (settings.authToken != token) return@launch
                 _state.update {
                     it.copy(
                         customLists = if (res.ok) res.lists else it.customLists,
@@ -1715,6 +1803,7 @@ class ProfileViewModel @Inject constructor(
                     )
                 }
             }.onFailure { e ->
+                if (settings.authToken != token) return@launch
                 _state.update { it.copy(customListBusy = false, customListMessage = extractHttpError(e) ?: "Ошибка сети") }
             }
         }
@@ -1727,6 +1816,7 @@ class ProfileViewModel @Inject constructor(
             runCatching {
                 gateway.toggleFeatureVote("Bearer $token", com.anipulse.app.data.FeatureVoteRequest(featureId))
             }.onSuccess { res ->
+                if (settings.authToken != token) return@launch
                 _state.update {
                     it.copy(
                         featureVotes = if (res.ok) res else it.featureVotes,
@@ -1735,6 +1825,7 @@ class ProfileViewModel @Inject constructor(
                     )
                 }
             }.onFailure { e ->
+                if (settings.authToken != token) return@launch
                 _state.update { it.copy(featureVoteBusy = false, featureVoteMessage = extractHttpError(e) ?: "Не удалось сохранить голос") }
             }
         }

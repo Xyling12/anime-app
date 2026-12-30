@@ -292,8 +292,7 @@ class TitleViewModel @Inject constructor(
         if (enabled && !_state.value.isFavorite) {
             viewModelScope.launch {
                 val favorite = makeFavorite("planned")
-                favoriteDao.upsert(favorite)
-                runCatching { syncRepository.pushFavorite(favorite) }
+                runCatching { syncRepository.saveFavorite(favorite) }
             }
         }
     }
@@ -316,12 +315,10 @@ class TitleViewModel @Inject constructor(
         val s = _state.value
         viewModelScope.launch {
             if (s.isFavorite) {
-                favoriteDao.delete(animeId)
                 runCatching { syncRepository.deleteFavorite(animeId) }
             } else {
                 val favorite = makeFavorite("planned")
-                favoriteDao.upsert(favorite)
-                runCatching { syncRepository.pushFavorite(favorite) }
+                runCatching { syncRepository.saveFavorite(favorite) }
             }
         }
     }
@@ -331,12 +328,10 @@ class TitleViewModel @Inject constructor(
         val s = _state.value
         viewModelScope.launch {
             if (s.status == status) {
-                favoriteDao.delete(animeId)
                 runCatching { syncRepository.deleteFavorite(animeId) }
             } else {
                 val favorite = makeFavorite(status)
-                favoriteDao.upsert(favorite)
-                runCatching { syncRepository.pushFavorite(favorite) }
+                runCatching { syncRepository.saveFavorite(favorite) }
             }
         }
     }

@@ -221,7 +221,7 @@ function offlineCatalogResponse(urlPath) {
     })),
   ];
   const search = new URLSearchParams(urlPath.split('?')[1]);
-  const stream = '/alapi/qa-fixture/stream.m3u8';
+  const stream = (process.env.QA_ANDROID_HTTPS === '1' ? 'https://localhost:18443' : '') + '/alapi/qa-fixture/stream.m3u8';
   if (urlPath.startsWith('/alapi/kodik-dubs')) {
     return json(['Студия 1', 'Студия 2'].map((title, index) => ({
       title, type: 'voice', link: 'qa-voice-' + index, episodesCount: 28,

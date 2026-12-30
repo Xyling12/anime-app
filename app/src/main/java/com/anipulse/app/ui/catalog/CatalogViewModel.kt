@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.anipulse.app.data.AnimeRepository
 import com.anipulse.app.data.NetworkMonitor
+import com.anipulse.app.data.localDataChanges
 import com.anipulse.app.data.shikimori.ShikiAnime
 import com.anipulse.app.data.shikimori.ShikiGenre
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -52,6 +53,12 @@ data class CatalogState(
     val pulseRatings: Map<Long, Double> = emptyMap(),
 )
 
+internal fun CatalogState.withoutPrivateData() = CatalogState(
+    allGenres = allGenres,
+    genresLoading = genresLoading,
+    genresError = genresError,
+)
+
 @HiltViewModel
 class CatalogViewModel @Inject constructor(
     private val repo: AnimeRepository,
@@ -70,6 +77,17 @@ class CatalogViewModel @Inject constructor(
     private var generation = 0
 
     init {
+        var account = localDataChanges.revisions.value.account
+        viewModelScope.launch {
+            localDataChanges.revisions.collect { revision ->
+                if (account == revision.account) return@collect
+                account = revision.account
+                searchJob?.cancel()
+                generation++
+                _state.update { it.withoutPrivateData() }
+                loadNextPage()
+            }
+        }
         loadNextPage()
         loadGenres()
         viewModelScope.launch {
@@ -168,10 +186,12 @@ class CatalogViewModel @Inject constructor(
     }
 
     private fun loadPulseRatings(ids: List<Long>) {
+        val gen = generation
         val missing = ids.filter { it !in _state.value.pulseRatings }
         if (missing.isEmpty()) return
         viewModelScope.launch {
             runCatching { gateway.ratings(missing.joinToString(",")) }.onSuccess { map ->
+                if (gen != generation) return@onSuccess
                 val parsed = map.mapNotNull { (k, v) ->
                     val id = k.toLongOrNull() ?: return@mapNotNull null
                     val avg = v.avg ?: return@mapNotNull null

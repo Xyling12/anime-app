@@ -15,6 +15,7 @@ import com.anipulse.app.data.SupporterInfoDto
 import com.anipulse.app.data.SyncRepository
 import com.anipulse.app.data.db.ContinueHidden
 import com.anipulse.app.data.db.ContinueHiddenDao
+import com.anipulse.app.data.localDataChanges
 import com.anipulse.app.data.db.EpisodeProgress
 import com.anipulse.app.data.db.Favorite
 import com.anipulse.app.data.db.FavoriteDao
@@ -69,6 +70,11 @@ data class HomeState(
 
 data class HomeAiring(val entry: ShikiCalendarEntry, val time: ZonedDateTime)
 
+internal fun HomeState.withoutPrivateData() = copy(
+    meUserId = 0L, meNick = null, meSupporter = null, achievement = null,
+    forYou = emptyList(), pulseRatings = emptyMap(),
+)
+
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -96,9 +102,7 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch {
             val exists = anime.id in favoriteIds.value
             withContext(Dispatchers.IO) {
-                val dao = favoriteDao.get()
                 if (exists) {
-                    dao.delete(anime.id)
                     runCatching { syncRepository.get().deleteFavorite(anime.id) }
                 } else {
                     val fav = Favorite(
@@ -107,8 +111,7 @@ class HomeViewModel @Inject constructor(
                         score = formatShikimoriScore(anime.score) ?: anime.score,
                         status = "planned",
                     )
-                    dao.upsert(fav)
-                    runCatching { syncRepository.get().pushFavorite(fav) }
+                    runCatching { syncRepository.get().saveFavorite(fav) }
                 }
             }
             onResult(!exists)
@@ -182,6 +185,19 @@ class HomeViewModel @Inject constructor(
     val state: StateFlow<HomeState> = _state.asStateFlow()
 
     init {
+        var seen = localDataChanges.revisions.value
+        viewModelScope.launch {
+            localDataChanges.revisions.collect { revision ->
+                if (seen.account != revision.account) {
+                    achievementJob?.cancel()
+                    achievementAccount = null
+                    _state.update { it.withoutPrivateData() }
+                } else if (seen.history != revision.history) {
+                    _state.update { it.copy(forYou = emptyList()) }
+                }
+                seen = revision
+            }
+        }
         refresh(initial = true)
         viewModelScope.launch {
             networkMonitor.onlineEvents.collect {
@@ -198,6 +214,7 @@ class HomeViewModel @Inject constructor(
     private var refreshJob: Job? = null
 
     private fun refresh(initial: Boolean) {
+        val history = localDataChanges.revisions.value.history
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             _state.update { it.copy(isLoading = initial, isRefreshing = !initial, error = null) }
@@ -237,7 +254,7 @@ class HomeViewModel @Inject constructor(
             if (!allEmpty) {
                 loadPulseRatings((ong + popularItems + rankedItems).map { it.id })
             }
-            loadRecommendations()
+            loadRecommendations(history)
             summaries.join()
             scheduleJob.join()
             _state.update { it.copy(isLoading = false, isRefreshing = false) }
@@ -312,7 +329,9 @@ class HomeViewModel @Inject constructor(
      * Кандидат ценнее, если похож сразу на несколько наших тайтлов; просмотренное исключаем.
      */
     private suspend fun loadPulseRatings(ids: List<Long>) {
+        val history = localDataChanges.revisions.value.history
         runCatching { gateway.ratings(ids.distinct().joinToString(",")) }.onSuccess { map ->
+            if (history != localDataChanges.revisions.value.history) return@onSuccess
             val ratings = map.mapNotNull { (id, value) ->
                 val animeId = id.toLongOrNull() ?: return@mapNotNull null
                 val avg = value.avg ?: return@mapNotNull null
@@ -322,14 +341,19 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    private suspend fun loadRecommendations() {
+    private suspend fun loadRecommendations(history: Long) {
+        if (history != localDataChanges.revisions.value.history) return
         val (seeds, seen) = withContext(Dispatchers.IO) {
             val dao = progressDao.get()
             val s = runCatching { dao.recentAnimeIds(3) }.getOrDefault(emptyList())
             val all = if (s.isEmpty()) emptySet() else runCatching { dao.allAnimeIds() }.getOrDefault(emptyList()).toSet()
             s to all
         }
-        if (seeds.isEmpty()) return
+        if (history != localDataChanges.revisions.value.history) return
+        if (seeds.isEmpty()) {
+            _state.update { it.copy(forYou = emptyList()) }
+            return
+        }
         val candidates = mutableMapOf<Long, Pair<ShikiAnime, Int>>() // id -> (тайтл, сколько сидов на него указало)
         val allSimilar = kotlinx.coroutines.coroutineScope {
             seeds.map { seed ->
@@ -349,6 +373,7 @@ class HomeViewModel @Inject constructor(
                     .thenByDescending { it.first.score?.toFloatOrNull() ?: 0f }
             )
             .map { it.first }
+        if (history != localDataChanges.revisions.value.history) return
         _state.update { it.copy(forYou = recs) }
         loadPulseRatings(recs.map { it.id })
     }

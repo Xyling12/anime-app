@@ -336,5 +336,6 @@ object PlayerUiPrefs {
             .filter { it.startsWith("seen_achievements_") }
             .forEach { editor.remove(it) }
         editor.apply()
+        localDataChanges.accountChanged()
     }
 }

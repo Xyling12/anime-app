@@ -30,6 +30,12 @@ interface ContinueHiddenDao {
     @Query("DELETE FROM continue_hidden WHERE animeId = :animeId")
     suspend fun unhide(animeId: Long)
 
+    @Query("DELETE FROM continue_hidden")
+    suspend fun deleteAll()
+
+    @Query("SELECT hiddenAt FROM continue_hidden WHERE animeId = :animeId")
+    suspend fun hiddenAt(animeId: Long): Long?
+
     @Query("SELECT * FROM continue_hidden")
     fun all(): Flow<List<ContinueHidden>>
 

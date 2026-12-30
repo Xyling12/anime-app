@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -31,6 +32,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -54,6 +56,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -375,10 +378,12 @@ internal fun BindEmailDialog(
 internal fun DeleteAccountDialog(
     state: ProfileState,
     onDismiss: () -> Unit,
-    onConfirmDelete: (password: String?, onSuccess: () -> Unit) -> Unit,
+    onConfirmDelete: (password: String?, deleteBotSubscriptions: Boolean, onSuccess: () -> Unit) -> Unit,
 ) {
-    var password by remember { mutableStateOf("") }
-    var showPassword by remember { mutableStateOf(false) }
+    var password by remember(state.userId, state.email) { mutableStateOf("") }
+    var showPassword by remember(state.userId, state.email) { mutableStateOf(false) }
+    val linkedBots = state.linkedBotsForDeletion()
+    var deleteBotSubscriptions by remember(state.userId, linkedBots) { mutableStateOf(false) }
     val requiresPassword = !(state.email.orEmpty().endsWith("@social.anipulse", ignoreCase = true))
     AlertDialog(
         onDismissRequest = { if (!state.authBusy) onDismiss() },
@@ -390,6 +395,41 @@ internal fun DeleteAccountDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text("Будут удалены профиль, аватар, комментарии, оценки и синхронизированные списки. Это действие нельзя отменить.")
+                Text(
+                    "Привязки к аккаунту и связанные с ним уведомления отключатся автоматически.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (linkedBots.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .tvFocusHighlight(RoundedCornerShape(10.dp), scaleFocused = 1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .toggleable(
+                                value = deleteBotSubscriptions,
+                                enabled = !state.authBusy,
+                                role = Role.Checkbox,
+                                onValueChange = { deleteBotSubscriptions = it },
+                            )
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Checkbox(checked = deleteBotSubscriptions, onCheckedChange = null, enabled = !state.authBusy)
+                        Text(
+                            "Также отменить подписки на серии в ${linkedBots.joinToString(" и ")}",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+                Text(
+                    (if (linkedBots.isEmpty()) "Подписки на серии в ботах сохранятся."
+                    else "Без этой отметки самостоятельные подписки на серии сохранятся.") +
+                        " Их можно отменить командой /unsub all в Telegram или в меню бота VK.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 if (requiresPassword) {
                     OutlinedTextField(
                         value = password,
@@ -426,7 +466,7 @@ internal fun DeleteAccountDialog(
             TextButton(
                 enabled = !state.authBusy && (!requiresPassword || password.isNotBlank()),
                 onClick = {
-                    onConfirmDelete(password.takeIf { requiresPassword }) {
+                    onConfirmDelete(password.takeIf { requiresPassword }, deleteBotSubscriptions) {
                         onDismiss()
                     }
                 },

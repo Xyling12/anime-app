@@ -28,13 +28,15 @@ class DatabaseMigrationsTest {
         } as SupportSQLiteDatabase
 
     @Test
-    fun `migrations form contiguous chain from version 1 to 4`() {
+    fun `migrations form contiguous chain from version 1 to 5`() {
         assertEquals(1, DatabaseModule.MIGRATION_1_2.startVersion)
         assertEquals(2, DatabaseModule.MIGRATION_1_2.endVersion)
         assertEquals(2, DatabaseModule.MIGRATION_2_3.startVersion)
         assertEquals(3, DatabaseModule.MIGRATION_2_3.endVersion)
         assertEquals(3, DatabaseModule.MIGRATION_3_4.startVersion)
         assertEquals(4, DatabaseModule.MIGRATION_3_4.endVersion)
+        assertEquals(4, DatabaseModule.MIGRATION_4_5.startVersion)
+        assertEquals(5, DatabaseModule.MIGRATION_4_5.endVersion)
     }
 
     @Test
@@ -56,7 +58,15 @@ class DatabaseMigrationsTest {
         assertEquals(1, sql34.size)
         assertTrue(sql34[0].contains("CREATE TABLE IF NOT EXISTS `continue_hidden`"))
 
-        val allSql = sql12 + sql23 + sql34
+        val sql45 = mutableListOf<String>()
+        DatabaseModule.MIGRATION_4_5.migrate(recordingDb(sql45))
+        assertEquals(2, sql45.size)
+        assertTrue(sql45[0].contains("CREATE TABLE IF NOT EXISTS `sync_deletions`"))
+        assertTrue(sql45[0].contains("PRIMARY KEY(`ownerId`, `profileId`, `animeId`, `episode`)"))
+        assertTrue(sql45[1].contains("CREATE TABLE IF NOT EXISTS `sync_scope`"))
+        assertTrue(sql45.all { it.trimStart().startsWith("CREATE TABLE") })
+
+        val allSql = sql12 + sql23 + sql34 + sql45
         assertFalse(allSql.any { it.contains("DROP TABLE", ignoreCase = true) })
     }
 }

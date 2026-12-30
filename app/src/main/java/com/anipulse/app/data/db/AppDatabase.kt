@@ -10,14 +10,15 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 const val DATABASE_NAME = "anipulse.db"
 
 @Database(
-    entities = [EpisodeProgress::class, Favorite::class, ContinueHidden::class],
-    version = 4,
+    entities = [EpisodeProgress::class, Favorite::class, ContinueHidden::class, SyncDeletion::class, SyncScope::class],
+    version = 5,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun progressDao(): ProgressDao
     abstract fun favoriteDao(): FavoriteDao
     abstract fun continueHiddenDao(): ContinueHiddenDao
+    abstract fun syncDeletionDao(): SyncDeletionDao
 
     companion object {
         @Volatile

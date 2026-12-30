@@ -89,6 +89,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -395,8 +396,12 @@ private fun NativePlayer(
     var lastKnownPositionMs by remember(state.episode) { mutableLongStateOf(0L) }
     var preservePlayWhenReady by remember { mutableStateOf<Boolean?>(null) }
 
+    var holdingSpeed by remember { mutableStateOf(false) }
+    var resumed by remember(lifecycleOwner) { mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
     DisposableEffect(exo, lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) resumed = true
+            if (event == Lifecycle.Event.ON_PAUSE) resumed = false
             if (event == Lifecycle.Event.ON_STOP) {
                 exo.pause()
                 val dur = exo.duration
@@ -738,8 +743,14 @@ private fun NativePlayer(
         onDispose { componentActivity.removeOnUserLeaveHintListener(listener) }
     }
 
-    LaunchedEffect(exo, state.playbackSpeed) {
-        exo.setPlaybackSpeed(state.playbackSpeed)
+    var suppressHeldTap by remember { mutableStateOf(false) }
+    val anyMenuOpen = dubMenu || qualityMenu || speedMenu || settingsMenu || commentsMenu || watchPartyDialog
+    val holdAllowed = !isTv && !screenLocked && !isInPipMode && !overlayActive && !anyMenuOpen && !pipDialogBlocking &&
+        resumed && LocalWindowInfo.current.isWindowFocused && isPlaying && !buffering &&
+        state.watchRoom == null && loadedStreamKey != null && loadedStreamKey == mediaReadyStreamKey
+    val effectiveSpeed = temporaryPlaybackSpeed(state.playbackSpeed, holdingSpeed, holdAllowed)
+    LaunchedEffect(exo, effectiveSpeed) {
+        exo.setPlaybackSpeed(effectiveSpeed)
     }
 
     // Загрузка/смена потока (качество/источник) без пересоздания плеера.
@@ -993,7 +1004,7 @@ private fun NativePlayer(
     var lastSeekAtMs by remember { mutableLongStateOf(0L) }
     var seekTick by remember { mutableIntStateOf(0) }
     var seekFeedbackLabel by remember { mutableStateOf<String?>(null) }
-    val anyMenuOpen = dubMenu || qualityMenu || speedMenu || settingsMenu || commentsMenu || watchPartyDialog
+
     var controlsInteractionTick by remember { mutableIntStateOf(0) }
 
     fun seekBy(deltaMs: Long) {
@@ -1234,7 +1245,9 @@ private fun NativePlayer(
             }
             .pointerInput(screenLocked) {
                 detectTapGestures(
+                    onPress = { suppressHeldTap = false },
                     onTap = {
+                        if (suppressHeldTap) return@detectTapGestures
                         if (screenLocked) {
                             unlockHintVisible = !unlockHintVisible
                         } else {
@@ -1242,11 +1255,15 @@ private fun NativePlayer(
                         }
                     },
                     onDoubleTap = { offset ->
-                        if (screenLocked) return@detectTapGestures
+                        if (screenLocked || suppressHeldTap) return@detectTapGestures
                         val halfW = size.width / 2f
                         if (offset.x < halfW) seekBy(-10_000L) else seekBy(10_000L)
                     },
                 )
+            }
+            .holdPlayback(holdAllowed, loadedStreamKey) {
+                if (it) suppressHeldTap = true
+                holdingSpeed = it
             }
             .pointerInput(audio, screenLocked) {
                 if (screenLocked) return@pointerInput
@@ -1400,6 +1417,14 @@ private fun NativePlayer(
         }
 
         if (buffering) CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
+        if (holdingSpeed && holdAllowed) {
+            Text(
+                "2×", color = Color.White, fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 24.dp)
+                    .background(Color(0xB3000000), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+            )
+        }
 
         if (seekFeedback != 0 && !isInPipMode) {
             Row(

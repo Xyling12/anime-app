@@ -46,9 +46,9 @@ class QrCodeTest {
         assertEquals(8, supporterDaysForAmount(50))
         assertEquals(15, supporterDaysForAmount(100))
         assertEquals(30, supporterDaysForAmount(199))
-        assertEquals(38, supporterDaysForAmount(250))
-        assertEquals(75, supporterDaysForAmount(500))
-        assertEquals(226, supporterDaysForAmount(1500))
+        assertEquals(40, supporterDaysForAmount(250))
+        assertEquals(90, supporterDaysForAmount(500))
+        assertEquals(365, supporterDaysForAmount(1500))
         assertEquals(365, supporterDaysForAmount(2500))
     }
 

@@ -104,7 +104,12 @@ data class ForgotRequest(val email: String)
 data class ResetRequest(val email: String, val code: String, val password: String)
 
 @Serializable
-data class DeleteAccountRequest(val confirm: String = "DELETE", val password: String? = null)
+data class DeleteAccountRequest(
+    // У обязательного подтверждения нет default, иначе сериализатор пропускает его.
+    val confirm: String,
+    val password: String? = null,
+    val deleteBotSubscriptions: Boolean = false,
+)
 
 @Serializable
 data class UnlinkRequest(val provider: String, val password: String? = null)
@@ -177,7 +182,7 @@ interface AuthGatewayApi {
     @POST("auth/delete-account")
     suspend fun deleteAccount(
         @Header("Authorization") bearer: String,
-        @Body body: DeleteAccountRequest = DeleteAccountRequest(),
+        @Body body: DeleteAccountRequest,
     ): JsonObject
 
     @POST("auth/unlink")

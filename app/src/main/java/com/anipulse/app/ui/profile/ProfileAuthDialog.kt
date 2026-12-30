@@ -51,13 +51,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
@@ -86,9 +84,8 @@ import com.anipulse.app.ui.common.rememberIsTv
 import com.anipulse.app.ui.common.topSafePadding
 import com.anipulse.app.ui.common.tvFocusHighlight
 import com.anipulse.app.ui.common.tvFocusOnColoredBorder
-import kotlinx.coroutines.launch
 
-private val ALLOWED_OAUTH_PROVIDERS = setOf("yandex", "vk")
+private val ALLOWED_OAUTH_PROVIDERS = OAuthLoginProvider.values().map { it.slug }.toSet()
 
 /** Открыть OAuth-вход; linkCode — одноразовый код, bearer-токен в URL не передаётся. */
 internal fun openOAuth(
@@ -106,10 +103,9 @@ internal fun openOAuth(
     val state = when {
         linkCode != null -> "link.$linkCode"
         legalAccepted -> "consent.2026-07-22"
-        else -> ""
+        else -> return
     }
-    val url = "${Api.activeOrigin()}/alapi/auth/$cleanProvider" +
-        if (state.isNotEmpty()) "?state=" + Uri.encode(state) else ""
+    val url = "${Api.activeOrigin()}/alapi/auth/$cleanProvider?state=" + Uri.encode(state)
     runCatching {
         onStart()
         ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
@@ -157,8 +153,9 @@ internal fun AuthDialog(
 
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
-    val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
+    val oauth = remember(mode, step, isTv) { OAuthLoginConsent() }
+    val provider = oauth.provider
     val firstFocus = remember { FocusRequester() }
     val coloredFocusBorder = tvFocusOnColoredBorder()
 
@@ -185,12 +182,16 @@ internal fun AuthDialog(
     }
 
     val dismissDialog: () -> Unit = {
-        onCancelTvQr()
-        onDismiss()
+        if (oauth.provider != null) {
+            oauth.select(null)
+        } else {
+            onCancelTvQr()
+            onDismiss()
+        }
     }
 
     val submitPrimary: () -> Unit = {
-        if (!busy) {
+        if (!busy && oauth.provider == null) {
             localError = null
             when {
                 isForgot && !resetCodeSent -> {
@@ -544,11 +545,11 @@ internal fun AuthDialog(
                 ) {
                     Column(
                         Modifier
-                            .verticalScroll(scrollState)
+                            .verticalScroll(if (provider == null) scrollState else rememberScrollState())
                             .padding(if (isTv) 18.dp else 22.dp),
                         verticalArrangement = Arrangement.spacedBy(if (isTv) 9.dp else 12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
+                    ) authContent@{
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -565,6 +566,7 @@ internal fun AuthDialog(
                             }
                             Text(
                                 text = when {
+                                    provider != null -> "Вход через ${provider.title}"
                                     isRegister -> "Создать аккаунт"
                                     isForgot -> "Восстановление пароля"
                                     else -> "Вход"
@@ -574,11 +576,32 @@ internal fun AuthDialog(
                                 modifier = Modifier.weight(1f),
                             )
                         }
+                        if (provider != null) {
+                            OAuthConsentStep(
+                                consent = oauth,
+                                provider = provider,
+                                busy = busy,
+                                onBack = dismissDialog,
+                                onOAuthStart = onOAuthStart,
+                            )
+                            return@authContent
+                        }
                         if (!isTv && !isForgot) {
                             Image(
                                 painter = painterResource(R.drawable.anipulse_ap),
                                 contentDescription = "AniPulse",
                                 modifier = Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)),
+                            )
+                            OAuthMethods(busy = busy) { next ->
+                                focusManager.clearFocus()
+                                localError = null
+                                onClearError()
+                                oauth.select(next)
+                            }
+                            Text(
+                                "или по почте",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
 
@@ -832,61 +855,6 @@ internal fun AuthDialog(
                                 Text(if (isRegister) "Уже есть аккаунт? Войти" else "Нет аккаунта? Регистрация")
                             }
                         }
-                        if (!isForgot && !isTv) {
-                            if (step == "login") {
-                                Text(
-                                    "Для входа или создания аккаунта через Яндекс / VK подтвердите документы:",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center,
-                                )
-                                ConsentCheckboxRow(
-                                    checked = acceptedTerms,
-                                    label = "Принимаю пользовательское соглашение",
-                                    onToggle = { acceptedTerms = !acceptedTerms; localError = null },
-                                    onOpenDoc = { openExternalUrl(context, "${Api.activeOrigin()}/terms") },
-                                )
-                                ConsentCheckboxRow(
-                                    checked = privacyConsent,
-                                    label = "Соглашаюсь на обработку персональных данных",
-                                    onToggle = { privacyConsent = !privacyConsent; localError = null },
-                                    onOpenDoc = { openExternalUrl(context, "${Api.activeOrigin()}/personal-data-consent") },
-                                )
-                            }
-                            Text("или войти через", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                val socialReady = acceptedTerms && privacyConsent && !busy
-                                val onSocialTap: (String) -> Unit = { provider ->
-                                    if (!busy) {
-                                        if (acceptedTerms && privacyConsent) {
-                                            localError = null
-                                            openOAuth(context, provider, null, legalAccepted = true, onStart = onOAuthStart)
-                                        } else {
-                                            localError = "Для входа через Яндекс или VK отметьте оба согласия выше"
-                                            scope.launch {
-                                                scrollState.animateScrollTo((scrollState.maxValue * 0.7f).toInt())
-                                            }
-                                        }
-                                    }
-                                }
-                                SocialButton(
-                                    Modifier
-                                        .weight(1f)
-                                        .alpha(if (socialReady) 1f else 0.45f)
-                                        .tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1.02f)
-                                        .clickable(enabled = !busy) { onSocialTap("yandex") },
-                                    "Яндекс", "Я", Color(0xFFFC3F1D),
-                                )
-                                SocialButton(
-                                    Modifier
-                                        .weight(1f)
-                                        .alpha(if (socialReady) 1f else 0.45f)
-                                        .tvFocusHighlight(RoundedCornerShape(12.dp), scaleFocused = 1.02f)
-                                        .clickable(enabled = !busy) { onSocialTap("vk") },
-                                    "VK", "VK", Color(0xFF0077FF),
-                                )
-                            }
-                        }
                         TextButton(
                             onClick = dismissDialog,
                             modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp), scaleFocused = 1f),
@@ -896,6 +864,69 @@ internal fun AuthDialog(
             }
         }
     }
+}
+
+@Composable
+private fun OAuthMethods(busy: Boolean, onSelect: (OAuthLoginProvider) -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        for (provider in OAuthLoginProvider.values()) {
+            val isVk = provider == OAuthLoginProvider.VK
+            SocialButton(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clickable(enabled = !busy) { onSelect(provider) },
+                label = provider.title,
+                badge = if (isVk) "VK" else "Я",
+                badgeColor = if (isVk) Color(0xFF0077FF) else Color(0xFFFC3F1D),
+            )
+        }
+    }
+}
+
+@Composable
+private fun OAuthConsentStep(
+    consent: OAuthLoginConsent,
+    provider: OAuthLoginProvider,
+    busy: Boolean,
+    onBack: () -> Unit,
+    onOAuthStart: () -> Unit,
+) {
+    val context = LocalContext.current
+    Text(
+        "Если у вас ещё нет аккаунта AniPulse, мы создадим его после входа.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    ConsentCheckboxRow(
+        checked = consent.terms,
+        label = "Принимаю пользовательское соглашение и правила сообщества",
+        onToggle = consent::toggleTerms,
+        onOpenDoc = { openExternalUrl(context, "${Api.activeOrigin()}/terms") },
+    )
+    ConsentCheckboxRow(
+        checked = consent.personalData,
+        label = "Отдельно соглашаюсь на обработку персональных данных",
+        onToggle = consent::togglePersonalData,
+        onOpenDoc = { openExternalUrl(context, "${Api.activeOrigin()}/personal-data-consent") },
+    )
+    if (!consent.ready) {
+        Text(
+            "Чтобы продолжить, отметьте оба пункта.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    Button(
+        enabled = consent.ready && !busy,
+        onClick = {
+            consent.proceed(provider, busy) { slug ->
+                openOAuth(context, slug, null, legalAccepted = true, onStart = onOAuthStart)
+            }
+        },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+    ) { Text("Продолжить через ${provider.title}") }
+    TextButton(onClick = onBack) { Text("Выбрать другой способ") }
 }
 
 @Composable

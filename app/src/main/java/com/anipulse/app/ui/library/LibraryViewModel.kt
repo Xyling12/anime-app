@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.anipulse.app.data.AnimeRepository
 import com.anipulse.app.data.SettingsStore
+import com.anipulse.app.data.localDataChanges
 import com.anipulse.app.data.db.EpisodeProgress
 import com.anipulse.app.data.db.Favorite
 import com.anipulse.app.data.db.FavoriteDao
@@ -122,6 +123,20 @@ class LibraryViewModel @Inject constructor(
     private var subscriptionsJob: Job? = null
 
     init {
+        var account = localDataChanges.revisions.value.account
+        viewModelScope.launch {
+            localDataChanges.revisions.collect { revision ->
+                if (account == revision.account) return@collect
+                account = revision.account
+                subscriptionsJob?.cancel()
+                _query.value = ""
+                _filter.value = "all"
+                _subscriptions.value = emptyList()
+                _subscriptionsError.value = null
+                _subscriptionsLoading.value = false
+                _pulseRatings.value = emptyMap()
+            }
+        }
         viewModelScope.launch {
             runCatching { repository.catalog(page = 1, order = "popularity", status = "ongoing") }
                 .onSuccess { list ->
@@ -131,10 +146,12 @@ class LibraryViewModel @Inject constructor(
         }
         viewModelScope.launch {
             favorites.collect { favs ->
+                val owner = localDataChanges.revisions.value.account
                 val missing = favs.map { it.animeId }.filter { it !in _pulseRatings.value }.distinct()
                 if (missing.isNotEmpty()) {
                     missing.chunked(40).forEach { chunk ->
                         runCatching { gateway.ratings(chunk.joinToString(",")) }.onSuccess { map ->
+                            if (owner != localDataChanges.revisions.value.account) return@onSuccess
                             val parsed = map.mapNotNull { (k, v) ->
                                 val id = k.toLongOrNull() ?: return@mapNotNull null
                                 val avg = v.avg ?: return@mapNotNull null
@@ -158,31 +175,26 @@ class LibraryViewModel @Inject constructor(
     fun setStatus(favorite: Favorite, status: String) {
         viewModelScope.launch {
             val updated = favorite.copy(status = status, addedAt = System.currentTimeMillis())
-            favoriteDao.upsert(updated)
-            runCatching { syncRepository.pushFavorite(updated) }
+            runCatching { syncRepository.saveFavorite(updated) }
         }
     }
 
     fun removeFavorite(animeId: Long) {
         viewModelScope.launch {
-            favoriteDao.delete(animeId)
             runCatching { syncRepository.deleteFavorite(animeId) }
         }
     }
 
     fun removeHistoryItem(animeId: Long, episode: Int) {
         viewModelScope.launch(Dispatchers.IO) {
-            progressDao.delete(animeId, episode)
             runCatching { syncRepository.deleteProgress(animeId, episode) }
             runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(context) }
         }
     }
 
     fun clearHistory() {
-        val snapshot = watchHistory.value
         viewModelScope.launch(Dispatchers.IO) {
-            progressDao.deleteAll()
-            runCatching { syncRepository.deleteAllProgress(snapshot) }
+            runCatching { syncRepository.deleteAllProgress() }
             runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(context) }
         }
     }
@@ -223,6 +235,8 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun refreshSubscriptions() {
+        val owner = localDataChanges.revisions.value.account
+        subscriptionsJob?.cancel()
         val ids = settings.episodeNotifyIds.mapNotNull(String::toLongOrNull).distinct().take(30)
         if (ids.isEmpty()) {
             _subscriptions.value = emptyList()
@@ -230,7 +244,6 @@ class LibraryViewModel @Inject constructor(
             _subscriptionsLoading.value = false
             return
         }
-        subscriptionsJob?.cancel()
         subscriptionsJob = viewModelScope.launch {
             _subscriptionsLoading.value = true
             _subscriptionsError.value = null
@@ -239,6 +252,7 @@ class LibraryViewModel @Inject constructor(
                     chunk.map { id -> async { runCatching { repository.details(id) }.getOrNull() } }.awaitAll()
                 }
             }.filterNotNull().sortedBy { it.russian?.ifBlank { null } ?: it.name }
+            if (owner != localDataChanges.revisions.value.account) return@launch
             _subscriptions.value = loaded
             _subscriptionsError.value = if (loaded.isEmpty()) {
                 "Не удалось загрузить подписки. Проверьте подключение к интернету."
