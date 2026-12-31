@@ -2,7 +2,47 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { execute, plan, localTestEnv } from "./stabilize.mjs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execute, plan, localTestEnv, regressionEnv, regressionSummary } from "./stabilize.mjs";
+
+test("в отчёте регрессии остаются только счётчики и файл со строкой сбоя", t => {
+  const dir = mkdtempSync(join(tmpdir(), "q2-regression-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "events with space.jsonl");
+  const fixture = join(dir, "synthetic.test.mjs");
+  const run = body => {
+    writeFileSync(fixture, 'import test from "node:test";\n' + body);
+    const env = regressionEnv(process.env, file);
+    // Вложенный раннер должен запустить фикстуру как самостоятельный набор.
+    delete env.NODE_TEST_CONTEXT;
+    const child = spawnSync(process.execPath, ["--test", fixture], {
+      env, windowsHide: true, encoding: "utf8",
+    });
+    return { status: child.status, summary: regressionSummary(file) };
+  };
+  assert.equal(regressionSummary(file).ok, false);
+  writeFileSync(file, "broken");
+  assert.equal(regressionSummary(file).ok, false);
+  writeFileSync(file, JSON.stringify({ state: "pass" }));
+  assert.equal(regressionSummary(file).ok, false);
+  assert.equal(run("").summary.ok, false);
+  const passed = run('test("one", () => {});');
+  assert.equal(passed.status, 0);
+  assert.equal(passed.summary.ok, true);
+  assert.equal(passed.summary.counts.pass, 1);
+  const failed = run('test("PRIVATE_CASE", () => { throw Error("PRIVATE_DETAIL") });');
+  assert.equal(failed.status, 1);
+  assert.equal(failed.summary.ok, false);
+  assert.equal(failed.summary.counts.fail, 1);
+  assert.deepEqual(failed.summary.locations, ["synthetic.test.mjs:2"]);
+  assert.ok(!JSON.stringify(failed.summary).includes("PRIVATE"));
+  const skip = run('test("one", () => {}); test.skip("two", () => {});');
+  assert.equal(skip.status, 0);
+  assert.equal(skip.summary.ok, false);
+  assert.equal(skip.summary.counts.skip, 1);
+});
 
 test("офлайн-режим подключает ограничения Node и Python только для дочерних проверок", () => {
   const base = { QA_OFFLINE: "1", PYTHONPATH: "extra" };

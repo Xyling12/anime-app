@@ -232,6 +232,8 @@ test('Q2: отказ от уведомлений после снимка све�
   const options = { deletionJournalFile, requireCore: true, keyFile };
   json(path.join(dataDir, 'donations.json'), { operations: {}, history: [] });
   json(path.join(dataDir, 'sync.json'), { users: { 2: { progress: { untouched: 321 } } } });
+  const botFlag = path.join(outDir, 'bot-reconciliation-required.flag');
+  json(path.join(dataDir, 'bot-reconciliation-required.flag'), { required: true });
   const snap = await createBackup({ ...options, dataDir, backupDir: path.join(root, 'snap') });
   const receivedAt = Date.now();
   assert.equal((await consent(first, false)).supporter.tgPushEnabled, false);
@@ -256,8 +258,8 @@ test('Q2: отказ от уведомлений после снимка све�
     const inbox = (verified, scope = 'disable_telegram_push') => json(withdrawalRegister, {
       restoreId, checkedAt: Date.now(), entries: [{ ...match, verified, scope }],
     });
-    const sign = () => json(withdrawalReview, {
-      restoreId, reviewedAt: Date.now(), linksChecked: true, entries: [{ ...match, scope: 'disable_telegram_push', result: 'reconciled' }],
+    const sign = (result = 'reconciled') => json(withdrawalReview, {
+      restoreId, reviewedAt: Date.now(), linksChecked: true, entries: [{ ...match, scope: 'disable_telegram_push', result }],
     });
     inbox(false);
     sign();
@@ -269,9 +271,80 @@ test('Q2: отказ от уведомлений после снимка све�
     assert.ok(fs.existsSync(flag));
     assert.deepEqual(users(), original);
     if (!attempt) continue;
-    // Имитируем сверку оператором только изменившегося поля с более свежей копией.
+    const dbPath = path.join(outDir, 'users.json');
+    const syncPath = path.join(outDir, 'sync.json');
+    const sync = fs.readFileSync(syncPath);
+    const paused = fs.readFileSync(flag);
+    const cli = (mode, id) => require('node:child_process').spawnSync(process.execPath, [
+      require.resolve('../backup'), mode, '2', '--data-dir', outDir, '--withdrawal-register', withdrawalRegister,
+      '--out-deletion-journal', confirm.outDeletionJournalFile, '--withdrawal-review', withdrawalReview, '--withdrawal-count', '1',
+      ...(id ? ['--withdrawal-plan-id', id] : []),
+    ], { encoding: 'utf8', windowsHide: true });
+    sign('approved');
+    const plannedInput = [withdrawalRegister, withdrawalReview].map(file => JSON.parse(fs.readFileSync(file)));
+    const plan = cli('--plan-withdrawals');
+    assert.equal(plan.status, 0);
+    assert.match(plan.stdout, /changes=1 botCheck=true/);
+    fs.unlinkSync(botFlag);
+    assert.equal(cli('--plan-withdrawals').status, 1);
+    json(botFlag, { required: true });
+    assert.deepEqual(users(), original);
+    assert.deepEqual(fs.readFileSync(flag), paused);
+    inbox(false);
+    sign('approved');
+    const digest = response => response.stdout.match(/planId=([a-f0-9]{64})/)[1];
+    const apply = id => cli('--apply-withdrawals', id).status;
+    assert.equal(apply(digest(plan)), 1);
+    assert.deepEqual(users(), original);
+    // Сохраняем обе исходные даты. Меняем только владельца в двух файлах.
+    for (const [i, file] of [withdrawalRegister, withdrawalReview].entries()) {
+      plannedInput[i].entries[0].userId = 2;
+      json(file, plannedInput[i]);
+    }
+    assert.equal(cli('--plan-withdrawals').status, 0);
+    assert.equal(apply(digest(plan)), 1);
+    assert.deepEqual(users(), original);
+    inbox(true);
+    sign('approved');
+    const id = digest(cli('--plan-withdrawals'));
+    assert.equal(apply(), 1);
+    assert.equal(apply(id), 0);
+    assert.equal(apply(id), 1);
+    assert.equal(cli('--confirm-seq').status, 1);
+    assert.equal(await startup(outDir), 'blocked');
+    sign();
     target.telegramPushEnabled = current.telegramPushEnabled;
-    json(path.join(outDir, 'users.json'), original);
+    assert.deepEqual(users(), original);
+    // Ошибка после применения. Проверяем и подготовку, и повторную
+    // сверку перед снятием паузы, даже если изменён только другой человек.
+    const extra = structuredClone(original);
+    extra.users.find(u => u.id === 2).telegramPushEnabled = false;
+    const rejected = () => {
+      for (const reviewOnly of [true, false]) {
+        assert.throws(() => confirmSeqFloor(outDir, 2, { ...confirm, reviewOnly }), /withdrawal_review_required/);
+        assert.ok(fs.existsSync(flag));
+      }
+    };
+    json(dbPath, extra);
+    rejected();
+    json(dbPath, { ...original, users: [target] });
+    rejected();
+    json(dbPath, original);
+    json(syncPath, { users: {} });
+    rejected();
+    fs.writeFileSync(syncPath, sync);
+    const after = fs.readFileSync(flag);
+    // Прерывание между записью ожидаемого результата и заменой базы.
+    json(dbPath, { ...original, users: [{ ...target, telegramPushEnabled: true }, peer] });
+    rejected();
+    assert.deepEqual(fs.readFileSync(flag), after);
+    json(dbPath, original);
+    // Нельзя занулить обращения в обоих файлах после выполнения.
+    json(withdrawalReview, { restoreId, reviewedAt: Date.now(), linksChecked: true, entries: [] });
+    json(withdrawalRegister, { restoreId, checkedAt: Date.now(), entries: [] });
+    assert.throws(() => confirmSeqFloor(outDir, 2, { ...confirm, withdrawalCount: 0 }), /withdrawal_review_required/);
+    inbox(true);
+    sign();
     const untouched = () => {
       assert.equal(users().users.find(u => u.id === 1).telegramPushEnabled, false);
       assert.deepEqual(users().users.find(u => u.id === 2), peer);
@@ -293,10 +366,18 @@ test('Q2: письменная отвязка Telegram, VK или Яндекса
   const put = (file, value) => fs.writeFileSync(file, JSON.stringify(value), { mode: 0o600 });
   const keyFile = path.join(root, 'source.key');
   fs.writeFileSync(keyFile, require('node:crypto').randomBytes(32));
-  const first = { id: 1, telegramId: 100, telegramUsername: 'Synth', telegramLinkedAt: 123,
+  const first = { id: 1, email: 'synth@example.invalid', pass: 'test:' + '0'.repeat(64),
+    botLinkRevision: '0'.repeat(32), telegramId: 100, telegramUsername: 'Synth', telegramLinkedAt: 123,
     linked: { vk: '91', yandex: '92' } };
-  const peer = { id: 2, telegramId: 200, linked: { vk: '93', yandex: '94' } };
-  put(path.join(input, 'users.json'), { seq: 2, users: [first, peer] });
+  const peer = { id: 2, email: 'synth@social.anipulse', pass: first.pass, telegramId: 200, linked: { vk: '93', yandex: '94' } };
+  const duplicate = { id: 3, linked: { vk: '93', yandex: '95' } };
+  const broken = { id: 4, linked: { vk: 'invalid', yandex: '96' }, email: 'broken@example.invalid',
+    pass: ['scrypt2', '1', '0', '0', 'test', '0'.repeat(64)].join('$') };
+  const invalidCost = { id: 5, linked: { yandex: '97' }, email: 'limit@example.invalid',
+    pass: ['scrypt2', '65536', '8', '1', 'test', '0'.repeat(64)].join('$') };
+  const invalidCase = { id: 6, linked: { yandex: '98' }, email: 'case@example.invalid',
+    pass: ['SCRYPT2', '32768', '8', '1', 'test', '0'.repeat(64)].join('$') };
+  put(path.join(input, 'users.json'), { seq: 6, users: [first, peer, duplicate, broken, invalidCost, invalidCase] });
   put(path.join(input, 'sync.json'), { users: {} });
   put(path.join(input, 'donations.json'), { operations: {}, history: [] });
   const deletionJournalFile = path.join(input, 'account-deletions.jsonl');
@@ -311,22 +392,58 @@ test('Q2: письменная отвязка Telegram, VK или Яндекса
   const rows = ['unlink_telegram', 'unlink_vk', 'unlink_yandex'].map((scope, i) => ({
     seq: i + 1, receivedAt: 100, userId: 1, verified: true, scope,
   }));
-  put(confirm.withdrawalRegister, { restoreId, checkedAt: Date.now(), entries: rows });
-  put(confirm.withdrawalReview, { restoreId, reviewedAt: Date.now(), linksChecked: true,
-    entries: rows.map(({ seq, userId, receivedAt, scope }) => ({ seq, userId, receivedAt, scope, result: 'reconciled' })) });
+  const records = (tickets, result) => {
+    put(confirm.withdrawalRegister, { restoreId, checkedAt: Date.now(), entries: tickets });
+    put(confirm.withdrawalReview, { restoreId, reviewedAt: Date.now(), linksChecked: true,
+      entries: tickets.map(({ seq, userId, receivedAt, scope }) => ({ seq, userId, receivedAt, scope, result })) });
+  };
+  records(rows, 'reconciled');
   const db = users();
-  const target = db.users[0];
   const other = db.users[1];
-  for (const [object, key] of [[target, 'telegramId'], [target, 'telegramUsername'], [target, 'telegramLinkedAt'],
-    [target.linked, 'vk'], [target.linked, 'yandex']]) {
-    assert.throws(() => confirmSeqFloor(outDir, 2, confirm), /withdrawal_review_required/);
+  const botFlag = path.join(outDir, 'bot-reconciliation-required.flag');
+  const attempt = (correction, planId) => confirmSeqFloor(outDir, 6, { ...confirm, correction, planId });
+  assert.throws(() => attempt(), /withdrawal_review_required/);
+  // Последняя строка лишает социальную учётку обоих способов входа.
+  // Даже уже проверенные строки не должны записываться по отдельности.
+  const social = rows.map(row => ({ ...row, userId: 2 }));
+  for (const tickets of [social, [rows[0], social[1], social[2]],
+    [rows[0], rows[1], social[2]], // У второго остался бы дублированный VK.
+    [rows[0], rows[1], { ...rows[2], userId: 4 }], // Непригодны и VK, и пароль.
+    [rows[0], rows[1], { ...rows[2], userId: 5 }],
+    [rows[0], rows[1], { ...rows[2], userId: 6 }],
+    [rows[0], rows[1], { ...rows[2], scope: 'manual' }],
+    [rows[0], rows[1], { ...rows[2], scope: 'delete_account' }]]) {
+    records(tickets, 'approved');
+    assert.throws(() => attempt('plan'), /withdrawal_review_required/);
+    assert.throws(() => attempt('apply'), /withdrawal_review_required/);
     assert.deepEqual(users(), db);
-    delete object[key];
-    put(path.join(outDir, 'users.json'), db);
+    assert.equal(fs.existsSync(botFlag), false);
   }
-  assert.equal(confirmSeqFloor(outDir, 2, confirm).flagRemoved, true);
+  // Единственная оставшаяся привязка социального аккаунта уникальна.
+  records([rows[0], social[1], rows[2]], 'approved');
+  assert.equal(attempt('plan').changes, 3);
+  assert.deepEqual(users(), db);
+  records(rows, 'approved');
+  const planned = attempt('plan');
+  assert.equal(planned.changes, 3);
+  assert.deepEqual(users(), db);
+  assert.equal(attempt('apply', planned.planId).botCheck, true);
+  assert.equal(fs.existsSync(botFlag), true);
+  assert.equal(fs.existsSync(path.join(outDir, 'tg-revocations.json')), false);
+  assert.deepEqual(users().users.slice(1), db.users.slice(1));
+  const target = users().users[0];
+  assert.ok(['telegramId', 'telegramUsername', 'telegramLinkedAt'].every(key => !Object.hasOwn(target, key)));
+  assert.match(target.botLinkRevision, /^[0-9a-f]{32}$/);
+  assert.notEqual(target.botLinkRevision, first.botLinkRevision);
+  assert.deepEqual(target.linked, {});
+  assert.throws(() => attempt(), /withdrawal_review_required/);
+  records(rows, 'reconciled');
+  fs.unlinkSync(botFlag);
+  assert.throws(() => attempt(), /withdrawal_review_required/);
+  put(botFlag, { required: true });
+  assert.equal(attempt().flagRemoved, true);
+  assert.equal(fs.existsSync(botFlag), true);
   assert.deepEqual(users().users[1], other);
-  assert.deepEqual(users().users[0].linked, {});
 });
 
 test('DR: шлюз не запускается между заменой users и replay, повторное восстановление снимает блокировку запуска', async t => {

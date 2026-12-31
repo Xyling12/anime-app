@@ -718,6 +718,8 @@ function restoreBackup(backupFile, options = {}) {
   const registrationPaused = confirmSeqNum === null;
   if (registrationPaused && options.requireCore) {
     flagPayload.restoreReceipt = restoreReceipt(bundle, resolvedOut);
+    flagPayload.withdrawalState = withdrawalChecksum(resolvedOut, usersDb)();
+    flagPayload.botCheck = needsBotReconciliation(resolvedOut);
     flagPayload.withdrawalReviewId = crypto.randomBytes(16).toString("hex");
   }
   if (registrationPaused) writeFileAtomicSync(pauseFlagFile, JSON.stringify(flagPayload), { fsync: true });
@@ -759,7 +761,80 @@ function readWithdrawalFile(dir, file) {
   } finally { fs.closeSync(fd); }
 }
 
-// Только сверка. Письмо не даёт разрешения менять данные аккаунта.
+// Снимок после повторения удалений. Сохраняем только сводную контрольную
+// сумму, без второй копии профилей. Для правок меняется только users.json.
+function withdrawalChecksum(dir, db) {
+  const sums = INCLUDED_DATA_FILES.map(name => {
+    const file = path.join(dir, name);
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat && name !== "users.json") return null;
+    if (!stat?.isFile() || stat.nlink !== 1) throw new Error("withdrawal_review_required");
+    const data = fs.readFileSync(file);
+    if (name === "users.json" && !isDeepStrictEqual(validateUsers(data.toString("utf8")), db)) {
+      throw new Error("withdrawal_review_required");
+    }
+    return name === "users.json" ? null : crypto.createHash("sha256").update(data).digest("hex");
+  });
+  return () => crypto.createHash("sha256").update(JSON.stringify([sums, db])).digest("hex");
+}
+
+function hasRemainingLogin(user, loginCounts) {
+  for (const p of ["vk", "yandex"]) {
+    const id = user.linked?.[p];
+    if (typeof id === "string" && /^[1-9]\d*$/.test(id) && loginCounts.get(p + ":" + id) === 1) return true;
+  }
+  // Технический адрес социального аккаунта и его внутренний пароль
+  // не дают владельцу запасного способа войти. Берём известные форматы шлюза.
+  if (typeof user.email !== "string" || !/^[^@\s]+@[^@\s]+$/.test(user.email) ||
+      user.email.toLowerCase().endsWith("@social.anipulse") || typeof user.pass !== "string" ||
+      loginCounts.get("email:" + user.email.toLowerCase()) !== 1) return false;
+  if (user.pass.startsWith("scrypt2$")) {
+    return /^scrypt2\$(?:16384|32768)\$8\$1\$[^$]+\$[a-fA-F0-9]{64}$/.test(user.pass);
+  }
+  return /^[^:]+:[a-fA-F0-9]{64}$/.test(user.pass);
+}
+
+// Работаем в памяти до проверки всего пакета. Никаких запросов к провайдерам,
+// удалений аккаунтов или отправки отзыва на старый адрес из архива.
+function prepareWithdrawals(targets, db, botCheck) {
+  const loginCounts = new Map();
+  for (const user of db.users) {
+    for (const key of ["email", "vk", "yandex"]) {
+      const value = key === "email" ? user.email : user.linked?.[key];
+      if (typeof value !== "string") continue;
+      const name = key + ":" + value.toLowerCase();
+      loginCounts.set(name, (loginCounts.get(name) || 0) + 1);
+    }
+  }
+  let changes = 0;
+  for (const [user, scopes] of targets) {
+    for (const scope of scopes) {
+      if (withdrawalMatchesUser(scope, user)) continue;
+      if (scope === "disable_telegram_push") user.telegramPushEnabled = false;
+      else if (scope === "unlink_telegram") {
+        delete user.telegramId;
+        delete user.telegramUsername;
+        delete user.telegramLinkedAt;
+      } else if (scope === "unlink_vk" || scope === "unlink_yandex") {
+        if (!user.linked || typeof user.linked !== "object" || Array.isArray(user.linked)) {
+          throw new Error("withdrawal_review_required");
+        }
+        delete user.linked[scope.slice(7)];
+      } else throw new Error("withdrawal_review_required");
+      if (scope === "unlink_vk" || scope === "unlink_telegram") {
+        user.botLinkRevision = crypto.randomBytes(16).toString("hex");
+        botCheck = true;
+      }
+      changes++;
+    }
+    if ((scopes.has("unlink_vk") || scopes.has("unlink_yandex")) && !hasRemainingLogin(user, loginCounts)) {
+      throw new Error("withdrawal_review_required");
+    }
+  }
+  return { changes, botCheck };
+}
+
+// Проверка фактически сохранённых настроек.
 function withdrawalMatchesUser(scope, user) {
   switch (scope) {
     case "unlink_telegram":
@@ -778,6 +853,7 @@ function verifyWithdrawalReview(dir, flag, db, journal, targetSeq, options) {
   const { withdrawalReview, withdrawalRegister, withdrawalCount } = options;
   const fail = () => { throw new Error("withdrawal_review_required"); };
   if (!flag.restoreReceipt && !flag.withdrawalReviewId) {
+    if (options.correction !== undefined) fail();
     if (withdrawalReview !== undefined || withdrawalRegister !== undefined ||
         withdrawalCount !== undefined || options.reviewOnly) fail();
     return;
@@ -801,6 +877,20 @@ function verifyWithdrawalReview(dir, flag, db, journal, targetSeq, options) {
       !Array.isArray(register.entries) || register.entries.length !== withdrawalCount) fail();
   if (!journal || journal.tip !== flag.journalTip || db.lastDeletionEventSeq !== journal.tipSeq) fail();
   const seen = new Set();
+  const correction = options.correction;
+  if (correction !== undefined && (!["plan", "apply"].includes(correction) || options.reviewOnly)) fail();
+  if (typeof flag.botCheck !== "boolean" || (flag.botCheck && !needsBotReconciliation(dir))) fail();
+  const checksum = withdrawalChecksum(dir, db);
+  const receipts = register.entries.map(t => [t?.seq, t?.userId, t?.receivedAt, t?.scope]);
+  const registerHash = crypto.createHash("sha256").update(JSON.stringify(receipts)).digest("hex");
+  const applied = flag.withdrawalCorrection;
+  if (!flag.withdrawalState || (applied !== undefined && (
+      !exact(applied, ["at", "state", "registerHash", "botCheck"]) ||
+      !Number.isSafeInteger(applied.at) || applied.at < flag.pausedAt || applied.at > review.reviewedAt ||
+      applied.registerHash !== registerHash || typeof applied.botCheck !== "boolean" ||
+      (applied.botCheck && !needsBotReconciliation(dir)) || correction !== undefined))) fail();
+  if (checksum() !== (applied ? applied.state : flag.withdrawalState)) fail();
+  const targets = new Map();
   const active = new Map(db.users.map(u => [u.id, u]));
   const removed = new Map(journal.entries.map(e => [e.userId, e.deletedAt]));
   const scopes = new Set(["delete_account", "unlink_telegram", "unlink_vk", "unlink_yandex", "disable_telegram_push", "manual"]);
@@ -825,8 +915,25 @@ function verifyWithdrawalReview(dir, flag, db, journal, targetSeq, options) {
       const expected = ticket.scope === "delete_account" ? "deleted" : "superseded_by_deletion";
       const at = removed.get(entry.userId);
       if (entry.result !== expected || at < entry.receivedAt || at > review.reviewedAt) fail();
-    } else if (entry.result !== "reconciled" || !active.has(entry.userId) ||
-        !withdrawalMatchesUser(ticket.scope, active.get(entry.userId))) fail();
+    } else {
+      const user = active.get(entry.userId);
+      if (!user) fail();
+      if (correction && entry.result === "approved" &&
+          ["disable_telegram_push", "unlink_telegram", "unlink_yandex", "unlink_vk"].includes(ticket.scope)) {
+        if (!targets.has(user)) targets.set(user, new Set());
+        targets.get(user).add(ticket.scope);
+      } else if (entry.result !== "reconciled" || !withdrawalMatchesUser(ticket.scope, user)) fail();
+    }
+  }
+  if (correction) {
+    const { changes, botCheck } = prepareWithdrawals(targets, db, needsBotReconciliation(dir));
+    const planId = crypto.createHash("sha256").update(JSON.stringify([
+      flag.withdrawalReviewId, flag.withdrawalState, journal.tip, targetSeq, registerHash,
+      register.checkedAt, review.reviewedAt, review.entries.map(row => row.result), botCheck,
+    ])).digest("hex");
+    if (correction === "apply" && options.planId !== planId) fail();
+    if (!changes) fail();
+    return { changes, botCheck, state: checksum(), registerHash, planId };
   }
 }
 
@@ -854,7 +961,23 @@ function confirmSeqFloor(dataDir, seq, options = {}) {
   if (targetSeq < existingFloor) {
     throw new Error(`--confirm-seq (${targetSeq}) is lower than current users.json floor (${existingFloor})`);
   }
-  verifyWithdrawalReview(resolvedDir, flag, db, journal, targetSeq, options);
+  const plan = verifyWithdrawalReview(resolvedDir, flag, db, journal, targetSeq, options);
+  if (options.correction !== undefined) {
+    if (!plan) throw new Error("withdrawal_review_required");
+    const { changes, planId, ...receipt } = plan;
+    if (options.correction === "apply") {
+      // Сначала блокируем синхронизацию ботов и фиксируем ожидаемый результат.
+      // При обрыве между заменами файлов запуск останется запрещён.
+      if (receipt.botCheck && !needsBotReconciliation(resolvedDir)) {
+        writeFileAtomicSync(path.join(resolvedDir, BOT_RECONCILIATION_FLAG),
+          JSON.stringify({ required: true }), { fsync: true, exclusive: true });
+      }
+      flag.withdrawalCorrection = { ...receipt, at: Date.now() };
+      writeFileAtomicSync(pauseFlagFile, JSON.stringify(flag), { fsync: true });
+      writeFileAtomicSync(usersFile, JSON.stringify(db), { encoding: "utf8", fsync: true });
+    }
+    return { ok: true, changes, planId, botCheck: receipt.botCheck, flagRemoved: false };
+  }
   if (options.reviewOnly) return { ok: true, flagRemoved: false };
   db.seq = Math.max(existingFloor, targetSeq);
   writeFileAtomicSync(usersFile, JSON.stringify(db), { encoding: "utf8", fsync: true });
@@ -1441,7 +1564,7 @@ if (require.main === module) {
     "  node backup.js --inspect <archive> --out-dir <tmpDir> [--key-file <path>]",
     "  node backup.js --restore <archive> --out-dir <dir> [--key-file <path>] --deletion-journal <path> (--expected-deletion-tip <seq:hash> | --confirm-deletions-complete-as-of <ts>) [--out-deletion-journal <path>] [--min-seq <N>] [--invalidate-sessions]",
     "  node backup.js --restore-avatars <archive> --out-dir <dir> [--key-file <path>] --deletion-journal <path> (--expected-deletion-tip <seq:hash> | --confirm-deletions-complete-as-of <ts>) [--out-deletion-journal <path>]",
-    "  node backup.js (--check-withdrawals <N> | --confirm-seq <N>) [--data-dir <dir>] [--out-deletion-journal <path>] [--withdrawal-register <absolute-file> --withdrawal-review <absolute-file> --withdrawal-count <N>]",
+    "  node backup.js (--plan-withdrawals <N> | --apply-withdrawals <N> | --check-withdrawals <N> | --confirm-seq <N>) [--data-dir <dir>] [--out-deletion-journal <path>] [--withdrawal-register <absolute-file> --withdrawal-review <absolute-file> --withdrawal-count <N>] [--withdrawal-plan-id <digest>]",
   ].join("\n");
 
   const args = process.argv.slice(2);
@@ -1463,6 +1586,7 @@ if (require.main === module) {
   let minSeq;
   let confirmSeq;
   let reviewOnly = false;
+  let correction, planId;
   let withdrawalRegister;
   let withdrawalReview;
   let withdrawalCount;
@@ -1522,14 +1646,20 @@ if (require.main === module) {
       } else if (arg === "--withdrawal-review") {
         if (withdrawalReview !== undefined) throw new Error("Invalid review");
         withdrawalReview = requireArgValue(args, i++, arg);
+      } else if (arg === "--withdrawal-plan-id") {
+        if (planId !== undefined) throw new Error("Invalid plan");
+        planId = requireArgValue(args, i++, arg);
+        if (!/^[a-f0-9]{64}$/.test(planId)) throw new Error("Invalid plan");
       } else if (arg === "--withdrawal-count") {
         if (withdrawalCount !== undefined) throw new Error("Invalid count");
         const count = requireArgValue(args, i++, arg);
         if (!/^(0|[1-9][0-9]*)$/.test(count)) throw new Error("Invalid count");
         withdrawalCount = Number(count);
-      } else if (arg === "--confirm-seq" || arg === "--check-withdrawals") {
+      } else if (["--confirm-seq", "--check-withdrawals", "--plan-withdrawals", "--apply-withdrawals"].includes(arg)) {
         if (confirmSeq !== undefined) throw new Error("Invalid mode");
         reviewOnly = arg === "--check-withdrawals";
+        if (arg === "--plan-withdrawals") correction = "plan";
+        if (arg === "--apply-withdrawals") correction = "apply";
         confirmSeq = requireArgValue(args, i, arg);
         i++;
       } else if (arg === "--invalidate-sessions") {
@@ -1553,7 +1683,9 @@ if (require.main === module) {
       Boolean(backupAvatarsFlag),
       standaloneConfirmSeq,
     ].filter(Boolean).length;
-    if ((reviewOnly || withdrawalRegister !== undefined || withdrawalReview !== undefined || withdrawalCount !== undefined) &&
+    if ((correction === "apply") !== (planId !== undefined)) throw new Error("Invalid plan");
+    if (correction && (!dataDir || !path.isAbsolute(dataDir))) throw new Error("Invalid correction destination");
+    if ((correction || reviewOnly || withdrawalRegister !== undefined || withdrawalReview !== undefined || withdrawalCount !== undefined) &&
         (!standaloneConfirmSeq || !withdrawalRegister || !withdrawalReview || !Number.isSafeInteger(withdrawalCount))) throw new Error("Invalid review");
     if (activeModes > 1) {
       throw new Error("Usage error: cannot combine multiple action flags");
@@ -1625,8 +1757,13 @@ if (require.main === module) {
     if (confirmSeq !== undefined) {
       const targetDataDir = dataDir || process.env.ANIPULSE_DATA_DIR || DEFAULT_DATA_DIR;
       const res = confirmSeqFloor(targetDataDir, confirmSeq, {
-        outDeletionJournalFile, withdrawalRegister, withdrawalReview, withdrawalCount, reviewOnly,
+        outDeletionJournalFile, withdrawalRegister, withdrawalReview, withdrawalCount, reviewOnly, correction, planId,
       });
+      if (correction) {
+        if (correction === "plan") console.log(`[Backup] planId=${res.planId}`);
+        console.log(`[Backup] WITHDRAWALS ${correction.toUpperCase()}: changes=${res.changes} botCheck=${res.botCheck} registration remains paused`);
+        return;
+      }
       console.log(reviewOnly ? "[Backup] WITHDRAWALS OK: registration remains paused" :
         `[Backup] CONFIRM SEQ OK: seq=${res.seq} flagRemoved=${res.flagRemoved}`);
       return;

@@ -53,7 +53,7 @@ test('q1-verify не включает Gradle, APK, выкладку и внеш�
   assert.equal(kodik.envOverlay.QA_OFFLINE, '1');
   const metrikaBrowserStep = steps.find((s) => s.name === 'q2-metrika-browser-e2e');
   assert.equal(metrikaBrowserStep?.envOverlay?.QA_OFFLINE, '1');
-  assert.deepEqual(metrikaBrowserStep?.requiredIds, ['9.1']);
+  assert.deepEqual(metrikaBrowserStep?.requiredIds, ['9.1', '9.2']);
   assert.ok(steps.some(s => s.name === 'keeper-contract'));
   const keeper = steps.find(s => s.name === 'keeper-browser-e2e');
   assert.deepEqual(keeper.requiredIds, ['10.1', '10.2']);
