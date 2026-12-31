@@ -28,6 +28,188 @@ function fixture(t) {
   return { root, dir, read, write, snapshot };
 }
 
+const analytics = require('../analytics-store');
+const telemetry = require('../playback-telemetry');
+const statsName = 'analytics.json';
+const playbackName = 'playback-telemetry.json';
+
+test('Q2: сроки статистики — 120 дат UTC/МСК и 35 дат UTC с сегодняшней, даже без событий', t => {
+  const { dir, read, write, snapshot } = fixture(t);
+  const time = Date.UTC(2026, 11, 28, 22, 30);
+  const days = (n, key) => Object.fromEntries(Array.from({ length: n },
+    (_, i) => [key(time - i * DAY), { count: i }]));
+  const keep = { lastSeen: time - 36 * DAY, platform: 'web', hadAuthenticatedVisit: true };
+  write(statsName, {
+    installs: { expired: { lastSeen: time - 181 * DAY },
+      guest: { lastSeen: time - 36 * DAY, platform: 'web', totalMs: 1000 }, keep },
+    days: days(121, analytics.dayKey), daysMsk: days(121, analytics.dayKeyMsk), totalDownloads: 9,
+  });
+  write(playbackName, { days: days(36, telemetry.dayKey),
+    attempts: { old: { lastSeen: time - DAY }, current: { lastSeen: time } } });
+  const before = snapshot();
+  const preview = maintainData(dir, { nowMs: time });
+  assert.deepEqual(preview[statsName], { days: 2, folded: 0, installs: 2, undated: 0 });
+  assert.deepEqual(preview[playbackName], { days: 1, attempts: 1, undated: 0 });
+  assert.deepEqual(snapshot(), before);
+  assert.deepEqual(maintainData(dir, { nowMs: time, apply: true }), { ...preview, mode: 'apply' });
+  const stats = JSON.parse(read(statsName));
+  assert.deepEqual(stats.days, days(120, analytics.dayKey));
+  assert.deepEqual(stats.daysMsk, days(120, analytics.dayKeyMsk));
+  assert.deepEqual(stats.installs, { keep });
+  assert.equal(stats.archivedInstalls, 2);
+  assert.equal(stats.totalDownloads, 9);
+  assert.deepEqual(JSON.parse(read(playbackName)), {
+    days: days(35, telemetry.dayKey), attempts: { current: { lastSeen: time } },
+  });
+  const after = snapshot();
+  maintainData(dir, { nowMs: time, apply: true });
+  assert.deepEqual(snapshot(), after);
+  maintainData(dir, { nowMs: time + DAY, apply: true });
+  assert.deepEqual(JSON.parse(read(statsName)).days, days(119, analytics.dayKey));
+  assert.deepEqual(JSON.parse(read(statsName)).daysMsk, days(119, analytics.dayKeyMsk));
+  assert.deepEqual(JSON.parse(read(playbackName)), { days: days(34, telemetry.dayKey), attempts: {} });
+});
+
+for (const writing of [false, true]) {
+  test('Q2: сроки статистики — новые события сохраняются при очистке ' +
+      (writing ? 'во время асинхронной записи' : 'до записи буфера'), async t => {
+    const { dir, read, write, snapshot } = fixture(t);
+    for (const key of ['ANIPULSE_ANALYTICS_WRITE_DELAY_MS', 'ANIPULSE_PLAYBACK_WRITE_DELAY_MS']) {
+      const previous = process.env[key];
+      process.env[key] = '60000';
+      t.after(() => {
+        if (previous === undefined) delete process.env[key];
+        else process.env[key] = previous;
+      });
+    }
+    const time = Date.now();
+    const a = path.join(dir, statsName);
+    const p = path.join(dir, playbackName);
+    write(statsName, { installs: {}, days: { [analytics.dayKey(time - 119 * DAY)]: {} }, totalDownloads: 10 });
+    write(playbackName, { days: { [telemetry.dayKey(time - 34 * DAY)]: {} }, attempts: {} });
+    const before = snapshot();
+    analytics.recordDownload(a, time);
+    assert.ok(telemetry.record(p, {
+      attemptId: 'at_111122223333444455556666', animeId: 52991, episode: 1, source: 'anilibria',
+      quality: '1080', playerType: 'hls', deviceType: 'web_desktop', action: 'attempt_start',
+      stallCount: 0, recoveredCount: 0, ts: time,
+    }, time).ok);
+    const preview = maintainData(dir, { nowMs: time + DAY });
+    assert.equal(preview[playbackName].attempts, 1);
+    assert.deepEqual(snapshot(), before);
+    const writes = writing ? [analytics.flushAsync(a), telemetry.flushAsync(p)] : [];
+    maintainData(dir, { nowMs: time + DAY, apply: true });
+    await Promise.all(writes);
+    const stats = JSON.parse(read(statsName));
+    const playback = JSON.parse(read(playbackName));
+    assert.equal(stats.totalDownloads, 11);
+    assert.deepEqual(Object.keys(stats.days), [analytics.dayKey(time)]);
+    assert.equal(stats.days[analytics.dayKey(time)].downloads, 1);
+    assert.deepEqual(Object.keys(playback.days), [telemetry.dayKey(time)]);
+    assert.equal(playback.days[telemetry.dayKey(time)].attempts, 1);
+    assert.deepEqual(playback.attempts, {});
+  });
+}
+
+for (const name of [statsName, playbackName]) {
+  test('Q2: сроки статистики — сбой записи и повтор без двойного удаления в ' + name, t => {
+    const { dir, write, read } = fixture(t);
+    const blocker = path.join(dir, name + '.sync.tmp.' + process.pid);
+    write(name, { days: { '2020-01-01': {} }, installs: { old: { lastSeen: Date.UTC(2020, 0, 1) } }, attempts: {} });
+    const log = { info() {}, error() {} };
+    fs.mkdirSync(blocker);
+    assert.equal(runDaily(dir, 'apply', log), null);
+    assert.ok(JSON.parse(read(name)).days['2020-01-01']);
+    fs.rmdirSync(blocker);
+    assert.equal(runDaily(dir, 'apply', log)[name].days, 0);
+    const saved = JSON.parse(read(name));
+    assert.deepEqual(saved.days, {});
+    if (name === statsName) assert.equal(saved.archivedInstalls, 1);
+  });
+
+  test('Q2: сроки статистики — ограничение размера не стирает строки без даты из ' + name, t => {
+    const { dir, read, write } = fixture(t);
+    const isAnalytics = name === statsName;
+    const module = isAnalytics ? analytics : telemetry;
+    const field = isAnalytics ? 'installs' : 'attempts';
+    const cap = isAnalytics ? analytics.MAX_INSTALLS : telemetry.MAX_ACTIVE_ATTEMPTS;
+    const time = Date.now();
+    const noDate = { missing: {}, seconds: { lastSeen: Math.floor(time / 1000) } };
+    const value = { days: {}, [field]: { ...noDate, older: { lastSeen: time - 1 }, newer: { lastSeen: time } } };
+    const preview = module.prune(value, time, 1, false);
+    assert.deepEqual(module.prune(value, time, 1), preview);
+    assert.deepEqual(value[field], { ...noDate, newer: { lastSeen: time } });
+    assert.equal(preview.undated, 2);
+    assert.equal(preview[field], 1);
+
+    // Через штатную запись и сброс на диск. Исправные строки по-прежнему ограничены.
+    for (let i = 0; i < cap; i++) value[field]['item' + i] = { lastSeen: time - 1000 - i };
+    write(name, value);
+    const file = path.join(dir, name);
+    if (isAnalytics) analytics.recordDownload(file, time);
+    else assert.ok(telemetry.record(file, {
+      attemptId: 'at_111122223333444455556666', animeId: 52991, episode: 1, source: 'anilibria',
+      quality: '1080', playerType: 'hls', deviceType: 'web_desktop', action: 'attempt_start',
+      stallCount: 0, recoveredCount: 0, ts: time,
+    }, time).ok);
+    module.flush(file);
+    const saved = JSON.parse(read(name))[field];
+    assert.deepEqual(saved.missing, noDate.missing);
+    assert.deepEqual(saved.seconds, noDate.seconds);
+    assert.ok(saved.newer);
+    assert.equal(Object.keys(saved).length, cap + 2);
+  });
+
+  test('Q2: сроки статистики — секунды вместо миллисекунд в ' + name, t => {
+    const { dir, write, snapshot } = fixture(t);
+    const field = name === statsName ? 'installs' : 'attempts';
+    const value = { days: {}, [field]: { fresh: { lastSeen: Math.floor(nowMs / 1000) } } };
+    write(name, value);
+    const before = snapshot();
+    assert.equal(maintainData(dir, { nowMs }).undated, 1);
+    assert.throws(() => maintainData(dir, { nowMs, apply: true }), /review_required/);
+    if (name === statsName) assert.throws(() => archiveContent(name, JSON.stringify(value), nowMs), /review_required/);
+    assert.deepEqual(snapshot(), before);
+  });
+
+  test('Q2: сроки статистики — повреждённый раздел не заменяется пустым в ' + name, t => {
+    for (const bad of [{ days: [] }, { days: undefined }, name === statsName ? { daysMsk: 1 } : { attempts: null }]) {
+      const { dir, write, snapshot } = fixture(t);
+      write(audits[0], lines([{ ts: nowMs - 40 * DAY }]));
+      const value = { days: { '2020-01-01': {} }, installs: {}, attempts: {}, ...bad };
+      write(name, value);
+      const before = snapshot();
+      assert.throws(() => maintainData(dir, { nowMs, apply: true }), /invalid_statistics/);
+      if (name === statsName) assert.throws(() => archiveContent(name, JSON.stringify(value), nowMs), /invalid_statistics/);
+      assert.deepEqual(snapshot(), before);
+    }
+  });
+
+  test('Q2: сроки статистики — повреждение после чтения не затирается кешем в ' + name, t => {
+    const { dir, write, snapshot } = fixture(t);
+    write(name, { days: { '2020-01-01': {} }, installs: {}, attempts: {} });
+    assert.equal(maintainData(dir, { nowMs })[name].days, 1);
+    write(name, { days: null, installs: {}, attempts: {} });
+    fs.utimesSync(path.join(dir, name), 1000, 1000);
+    const before = snapshot();
+    assert.throws(() => maintainData(dir, { nowMs, apply: true }), /invalid_statistics/);
+    assert.deepEqual(snapshot(), before);
+  });
+
+  test('Q2: сроки статистики — неверные даты в ' + name + ' блокируют всю очистку', t => {
+    const { dir, write, snapshot } = fixture(t);
+    write(audits[0], lines([{ ts: nowMs - 40 * DAY }]));
+    write(name, { days: { '2020-01-01': {}, '2021-02-29': {}, '!!': {} }, installs: {}, attempts: {} });
+    const before = snapshot();
+    const preview = maintainData(dir, { nowMs });
+    assert.equal(preview.undated, 2);
+    assert.equal(preview[name].days, 1);
+    assert.throws(() => maintainData(dir, { nowMs, apply: true }), /retention_timestamp_review_required/);
+    assert.deepEqual(snapshot(), before);
+    assert.equal(maintainData(dir, { nowMs })[name].days, 1);
+  });
+}
+
 test('Q2: шлюз сохраняет журнал и жалобы в preview, apply очищает их до начала обслуживания', async t => {
   const { buildIsolatedGatewayEnv, verifyOutboundIsolation } = await import('../../scripts/ops-backup-drill.mjs');
   // Вторая запись перейдёт порог 30 дней только при следующем запуске.
@@ -186,6 +368,18 @@ test('Q2: архив с очисткой и восстановление пре�
   write('bug-reports.jsonl', lines([95, 31, 2].map(days => ({
     ts: new Date(now - days * DAY).toISOString(), text: 'fixture', contact: 'qa-contact', userId: 1,
   }))));
+  const fresh = new Date(now).toISOString().slice(0, 10);
+  const old = new Date(now - 125 * DAY).toISOString().slice(0, 10);
+  write('analytics.json', {
+    archivedInstalls: 2, totalDownloads: 17,
+    days: { [fresh]: { totalMs: 200 }, [old]: { totalMs: 500 } },
+    daysMsk: { [fresh]: { totalMs: 10 }, [old]: { totalMs: 20 } },
+    installs: {
+      expired: { lastSeen: now - 181 * DAY },
+      guest: { platform: 'web', lastSeen: now - 36 * DAY, totalMs: 5000 },
+      active: { platform: 'web', lastSeen: now - 36 * DAY, totalMs: 90000 },
+    },
+  });
   const before = snapshot();
   const make = retentionMode => createBackup({ dataDir: dir, keyFile, backupDir: path.join(root, retentionMode),
     deletionJournalFile: journal, retentionMode });
@@ -196,6 +390,12 @@ test('Q2: архив с очисткой и восстановление пре�
   assert.deepEqual(snapshot(), before);
   const check = target => {
     const read = file => fs.readFileSync(path.join(target, file), 'utf8');
+    const stats = JSON.parse(read('analytics.json'));
+    assert.deepEqual(Object.keys(stats.installs), ['active']);
+    assert.equal(stats.archivedInstalls, 4);
+    assert.equal(stats.totalDownloads, 17);
+    assert.deepEqual(stats.days, { [fresh]: { totalMs: 200 } });
+    assert.deepEqual(stats.daysMsk, { [fresh]: { totalMs: 10 } });
     assert.deepEqual(JSON.parse(read('reports.json')).items.map(v => v.id), [2]);
     for (const name of audits) assert.deepEqual(JSON.parse(read(name)), { ts: now });
     const data = read('bug-reports.jsonl').trim().split('\n').map(line => JSON.parse(line));
@@ -205,6 +405,10 @@ test('Q2: архив с очисткой и восстановление пре�
     assert.equal(data[1].userId, 1);
     assert.equal(data[1].contact, 'qa-contact');
   };
+  const beforeCleanup = path.join(root, 'before-cleanup');
+  inspectBackup(original, { outDir: beforeCleanup, keyFile });
+  const archived = JSON.parse(fs.readFileSync(path.join(beforeCleanup, 'analytics.json'), 'utf8'));
+  assert.ok(archived.installs.expired && archived.installs.guest && archived.days[old]);
   const clean = path.join(root, 'inspected');
   inspectBackup(filtered, { outDir: clean, keyFile });
   check(clean);

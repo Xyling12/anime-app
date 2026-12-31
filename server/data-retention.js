@@ -5,6 +5,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const diagnostics = require('./bug-report-store');
+const analytics = require('./analytics-store');
+const statistics = [
+  ['analytics.json', analytics],
+  ['playback-telemetry.json', require('./playback-telemetry')],
+];
 const DAY = 86_400_000;
 const AUDIT = ['admin-audit.jsonl', 'admin-audit.jsonl.1'];
 const COMPLAINTS = 'reports.json';
@@ -91,6 +96,14 @@ function project(name, raw, nowMs) {
 function archiveContent(name, raw, nowMs) {
   if (!validTime(nowMs)) throw new Error('invalid_clock');
   if (name === BUGS) return diagnostics.filteredReportLog(raw, nowMs);
+  if (name === 'analytics.json') {
+    // Не загружаем снимок в кеш работающего шлюза. У прежних версий нет daysMsk.
+    const store = parse(raw);
+    analytics.validateStore(store);
+    const counts = analytics.prune(store, nowMs);
+    if (counts.undated) throw new Error('retention_timestamp_review_required');
+    return counts.days || counts.installs || counts.folded ? JSON.stringify(store) : raw;
+  }
   if (!AUDIT.includes(name) && name !== COMPLAINTS) return raw;
   const result = project(name, raw, nowMs);
   if (result.counts.undated) throw new Error('retention_timestamp_review_required');
@@ -124,10 +137,24 @@ function maintainData(dir, { nowMs = Date.now(), apply = false } = {}) {
     if (counts.removed) pending.push([path.join(dir, name), content]);
   }
   result.payments = paymentReview(read(dir, PAYMENTS), nowMs);
+  // Эти хранилища буферизуют запись. Обход работает с тем же экземпляром, что и шлюз,
+  // и не заменяет свежие события снимком файла. Сначала проверяем обе таблицы без записи.
+  const active = [];
+  for (const [name, store] of statistics) {
+    const file = path.join(dir, name);
+    const info = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (info && (!info.isFile() || info.nlink !== 1)) throw new Error('invalid_store');
+    const counts = store.maintainRetention(file, nowMs);
+    if (!counts) continue;
+    result[name] = counts;
+    result.undated += counts.undated;
+    active.push([file, store]);
+  }
   if (apply && result.undated) throw new Error('retention_timestamp_review_required');
   // При ошибке любой предварительной проверки не трогаем оставшиеся журналы.
   result.diagnostics = diagnostics.maintainReports(path.join(dir, BUGS), { nowMs, apply });
   if (apply) for (const [file, content] of pending) replace(file, content);
+  if (apply) for (const [file, store] of active) store.maintainRetention(file, nowMs, true);
   return result;
 }
 

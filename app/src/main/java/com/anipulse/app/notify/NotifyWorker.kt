@@ -19,6 +19,8 @@ import androidx.work.WorkerParameters
 import com.anipulse.app.MainActivity
 import com.anipulse.app.R
 import com.anipulse.app.data.Api
+import com.anipulse.app.data.GatewayApi
+import com.anipulse.app.data.SessionEventBus
 import com.anipulse.app.data.SettingsStore
 import com.anipulse.app.data.StorageHealth
 import com.anipulse.app.data.db.AppDatabase
@@ -47,9 +49,9 @@ internal class NotificationSession(
     private val currentSession: () -> String?,
 ) {
     private val account = currentAccount()
-    private val session = currentSession()
+    val token = currentSession()
 
-    fun isCurrent() = currentAccount() == account && currentSession() == session
+    fun isCurrent() = currentAccount() == account && currentSession() == token
 
     companion object {
         fun capture(settings: SettingsStore) = NotificationSession(
@@ -88,6 +90,8 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
     interface NotifyEntryPoint {
         fun settingsStore(): SettingsStore
         fun okHttpClient(): OkHttpClient
+        fun gateway(): GatewayApi
+        fun sessionEventBus(): SessionEventBus
     }
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
@@ -113,7 +117,7 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         if (!canPost) return Result.success()
 
         try {
-            checkNewEpisodes(ctx, settings, http)
+            checkNewEpisodes(ctx, settings, http, entryPoint)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -127,6 +131,7 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         ctx: Context,
         settings: SettingsStore,
         http: OkHttpClient,
+        entryPoint: NotifyEntryPoint,
     ) {
         val generation = notices.generation
         val scope = settings.episodeRevision.value
@@ -136,6 +141,21 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             scope == settings.episodeRevision.value && session.isCurrent() && allSubscriptions == settings.episodeNotifyIds
         val subscribed = allSubscriptions.take(30)
         if (subscribed.isEmpty()) return
+        if (withEpisodeOwner(ctx, settings) { stillCurrent() } != true) return
+        val sessionCheck = EpisodeSessionCheck(
+            session = session.token,
+            current = ::stillCurrent,
+            me = { entryPoint.gateway().me(it) },
+            expired = { expected ->
+                settings.expireSession(expected) {
+                    entryPoint.sessionEventBus().notifySessionExpired()
+                    runCatching {
+                        ctx.sendBroadcast(Intent(MainActivity.ACTION_AUTH_CHANGED).setPackage(ctx.packageName))
+                    }
+                }
+            },
+        )
+        if (!sessionCheck.beforeFetch()) return
         val legacy = ctx.getSharedPreferences("anipulse_notify_state", Context.MODE_PRIVATE)
         var rawState: String? = null
         withEpisodeOwner(ctx, settings) {
@@ -173,7 +193,7 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             val status = obj.optString("status")
             val prev = state.optInt(animeId, -1)
             if (prev in 0 until aired && status == "ongoing") {
-                if (!stillCurrent()) return
+                if (!sessionCheck.beforePublish()) return
                 val title = obj.optString("russian").ifBlank { obj.optString("name") }
                 publishEpisode(ctx, settings, animeId, "Вышла серия $aired", title, generation, ::stillCurrent)
                     ?: return

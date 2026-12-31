@@ -43,15 +43,19 @@ function shiftDayKey(isoDay, deltaDays) {
   return new Date(Date.UTC(y, m - 1, d + deltaDays)).toISOString().slice(0, 10);
 }
 
+function validateStore(value) {
+  const record = section => section !== null && typeof section === 'object' && !Array.isArray(section);
+  if (!record(value) || !record(value.installs) || !record(value.days) ||
+      (value.daysMsk !== undefined && !record(value.daysMsk))) throw new Error('invalid_statistics');
+}
+
 function load(file) {
   try {
     const value = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (value && value.installs && value.days) {
-      if (typeof value.archivedInstalls !== 'number') value.archivedInstalls = 0;
-      if (!value.daysMsk || typeof value.daysMsk !== 'object') value.daysMsk = {};
-      return value;
-    }
-    return emptyStore();
+    validateStore(value);
+    if (typeof value.archivedInstalls !== 'number') value.archivedInstalls = 0;
+    if (value.daysMsk === undefined) value.daysMsk = {};
+    return value;
   } catch (error) {
     if (error.code === 'ENOENT') return emptyStore();
     throw error;
@@ -114,13 +118,16 @@ function getEntry(file) {
           lastPruneAt: 0,
         };
         storeCache.set(key, entry);
+      } else {
+        // Не перезаписываем повреждённый или недоступный файл старой копией из памяти.
+        throw error;
       }
     }
   }
   return entry;
 }
 
-function flush(file) {
+function flush(file, now = Date.now()) {
   const key = cacheKey(file);
   const entry = storeCache.get(key);
   if (!entry) return false;
@@ -133,7 +140,6 @@ function flush(file) {
     storeCache.delete(key);
     return false;
   }
-  const now = Date.now();
   if (!entry.lastPruneAt || now - entry.lastPruneAt >= PRUNE_INTERVAL_MS) {
     prune(entry.store, now);
     entry.lastPruneAt = now;
@@ -299,16 +305,24 @@ function finalizeInstallSession(store, install, fallbackTime) {
   install.sessionMskDayKey = null;
 }
 
-function pruneDayMap(map, cutoff, foldCutoff) {
+function pruneDayMap(map, cutoff, foldCutoff, counts, apply) {
   if (!map || typeof map !== 'object') return;
   for (const [key, day] of Object.entries(map)) {
+    const stamp = Date.parse(key);
+    if (!Number.isFinite(stamp) || dayKey(stamp) !== key) {
+      counts.undated++;
+      continue;
+    }
     if (key < cutoff) {
-      delete map[key];
+      counts.days++;
+      if (apply) delete map[key];
       continue;
     }
     // Сворачиваем поимённые active-словари старше 31 дня в скалярные счётчики,
     // сохраняя статистику и сокращая объём analytics.json в разы.
     if (key < foldCutoff && day && day.active && typeof day.active === 'object') {
+      counts.folded++;
+      if (!apply) continue;
       let activeCount = 0;
       let androidCount = 0;
       let webCount = 0;
@@ -325,17 +339,25 @@ function pruneDayMap(map, cutoff, foldCutoff) {
   }
 }
 
-function prune(store, now, maxInstalls = MAX_INSTALLS) {
-  const cutoff = dayKey(now - DAY_RETENTION_DAYS * DAY_MS);
+function prune(store, now, maxInstalls = MAX_INSTALLS, apply = true) {
+  const counts = { days: 0, folded: 0, installs: 0, undated: 0 };
+  // Текущая календарная дата входит в 120 дней. UTC и Москва меняют дату в разные часы.
+  const firstDay = now - (DAY_RETENTION_DAYS - 1) * DAY_MS;
+  const cutoff = dayKey(firstDay);
   const foldCutoff = dayKey(now - DAY_FOLD_AFTER_DAYS * DAY_MS);
-  pruneDayMap(store.days, cutoff, foldCutoff);
-  pruneDayMap(store.daysMsk, dayKeyMsk(now - DAY_RETENTION_DAYS * DAY_MS), dayKeyMsk(now - DAY_FOLD_AFTER_DAYS * DAY_MS));
+  pruneDayMap(store.days, cutoff, foldCutoff, counts, apply);
+  pruneDayMap(store.daysMsk, dayKeyMsk(firstDay), dayKeyMsk(now - DAY_FOLD_AFTER_DAYS * DAY_MS), counts, apply);
   const installCutoff = now - INSTALL_RETENTION_DAYS * DAY_MS;
   const bounceCutoff = now - WEB_BOUNCE_RETENTION_DAYS * DAY_MS;
-  let archived = Number(store.archivedInstalls) || 0;
+  // Записи с неизвестной датой оставляем на сверку за пределами лимита исправных.
+  const dated = [];
   for (const [id, install] of Object.entries(store.installs)) {
-    const seen = Number(install && install.lastSeen);
-    if (!Number.isFinite(seen)) continue;
+    const seen = install?.lastSeen;
+    // Не принимать секунды за миллисекунды и не удалять свежую запись как устаревшую.
+    if (!Number.isSafeInteger(seen) || seen < Date.UTC(2000, 0, 1) || seen >= Date.UTC(2100, 0, 1)) {
+      counts.undated++;
+      continue;
+    }
     const isStale = seen < installCutoff;
     const isOldWebBounce = seen < bounceCutoff
       && install.platform === 'web'
@@ -343,20 +365,38 @@ function prune(store, now, maxInstalls = MAX_INSTALLS) {
       && !install.hadAuthenticatedVisit
       && (Number(install.totalMs) || 0) <= 60_000;
     if (isStale || isOldWebBounce) {
-      delete store.installs[id];
-      archived += 1;
+      if (apply) delete store.installs[id];
+      counts.installs++;
+    } else {
+      dated.push([id, install.lastSeen]);
     }
   }
-  const remaining = Object.entries(store.installs);
-  if (remaining.length > maxInstalls) {
-    remaining.sort((a, b) => (Number(a[1]?.lastSeen) || 0) - (Number(b[1]?.lastSeen) || 0));
-    const excess = remaining.length - maxInstalls;
-    for (let i = 0; i < excess; i++) {
-      delete store.installs[remaining[i][0]];
-      archived += 1;
+  if (dated.length > maxInstalls) {
+    const excess = dated.length - maxInstalls;
+    counts.installs += excess;
+    if (apply) {
+      dated.sort((a, b) => a[1] - b[1]);
+      for (let i = 0; i < excess; i++) delete store.installs[dated[i][0]];
     }
   }
-  store.archivedInstalls = archived;
+  if (!apply) return counts;
+  store.archivedInstalls = (Number(store.archivedInstalls) || 0) + counts.installs;
+  return counts;
+}
+
+function maintainRetention(file, now, apply = false) {
+  if (!storeCache.has(cacheKey(file)) && !fs.existsSync(file)) return null;
+  const entry = getEntry(file);
+  const counts = prune(entry.store, now, MAX_INSTALLS, apply);
+  if (apply && (counts.days || counts.folded || counts.installs)) {
+    entry.lastPruneAt = now;
+    entry.dirty = true;
+    entry.generation++;
+  }
+  // После сбоя записи следующая попытка нужна и при нулевых счётчиках.
+  // Активный flushAsync сам запишет следующее поколение после предыдущего rename.
+  if (apply && entry.dirty && !entry.inFlight) flush(file, now);
+  return counts;
 }
 
 const DEVICE_TYPES = new Set(['phone', 'tablet', 'tv', 'web_mobile', 'web_desktop']);
@@ -761,6 +801,8 @@ module.exports = {
   flushAsync,
   hasInstall,
   isWeeklyReportDue,
+  maintainRetention,
+  validateStore,
   prune,
   recordDownload,
   recordHeartbeat,

@@ -285,11 +285,11 @@ function percentile(sortedAsc, p) {
 function load(file) {
   try {
     const value = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (value && typeof value === 'object' && value.days && typeof value.days === 'object') {
-      if (!value.attempts || typeof value.attempts !== 'object') value.attempts = {};
-      return value;
-    }
-    return emptyStore();
+    const record = section => section !== null && typeof section === 'object' && !Array.isArray(section);
+    if (!record(value) || !record(value.days) ||
+        (value.attempts !== undefined && !record(value.attempts))) throw new Error('invalid_statistics');
+    if (value.attempts === undefined) value.attempts = {};
+    return value;
   } catch (error) {
     if (error && error.code === 'ENOENT') return emptyStore();
     throw error;
@@ -352,35 +352,74 @@ function getEntry(file) {
           lastPruneAt: 0,
         };
         storeCache.set(key, entry);
+      } else {
+        // Не перезаписываем повреждённый или недоступный файл старой копией из памяти.
+        throw error;
       }
     }
   }
   return entry;
 }
 
-function prune(store, now = Date.now(), maxAttempts = MAX_ACTIVE_ATTEMPTS) {
-  const cutoffDay = dayKey(now - DAY_RETENTION_DAYS * DAY_MS);
+function prune(store, now = Date.now(), maxAttempts = MAX_ACTIVE_ATTEMPTS, apply = true) {
+  const counts = { days: 0, attempts: 0, undated: 0 };
+  // 35 календарных дат UTC, включая текущую.
+  const cutoffDay = dayKey(now - (DAY_RETENTION_DAYS - 1) * DAY_MS);
   for (const key of Object.keys(store.days)) {
-    if (key < cutoffDay) delete store.days[key];
+    const stamp = Date.parse(key);
+    if (!Number.isFinite(stamp) || dayKey(stamp) !== key) {
+      counts.undated++;
+      continue;
+    }
+    if (key < cutoffDay) {
+      counts.days++;
+      if (apply) delete store.days[key];
+    }
   }
   const attemptCutoff = now - ATTEMPT_TTL_MS;
+  // Записи с неизвестной датой оставляем на сверку за пределами лимита исправных.
+  const dated = [];
   for (const [id, attempt] of Object.entries(store.attempts)) {
-    const lastSeen = Number(attempt && attempt.lastSeen) || 0;
-    if (!lastSeen || lastSeen < attemptCutoff) {
-      delete store.attempts[id];
+    const lastSeen = attempt?.lastSeen;
+    // Не принимать секунды за миллисекунды и не удалять свежую запись как устаревшую.
+    if (!Number.isSafeInteger(lastSeen) || lastSeen < Date.UTC(2000, 0, 1) || lastSeen >= Date.UTC(2100, 0, 1)) {
+      counts.undated++;
+      continue;
+    }
+    if (lastSeen < attemptCutoff) {
+      counts.attempts++;
+      if (apply) delete store.attempts[id];
+    } else {
+      dated.push([id, attempt.lastSeen]);
     }
   }
-  const remaining = Object.entries(store.attempts);
-  if (remaining.length > maxAttempts) {
-    remaining.sort((a, b) => (Number(a[1] && a[1].lastSeen) || 0) - (Number(b[1] && b[1].lastSeen) || 0));
-    const excess = remaining.length - maxAttempts;
-    for (let i = 0; i < excess; i++) {
-      delete store.attempts[remaining[i][0]];
+  if (dated.length > maxAttempts) {
+    const excess = dated.length - maxAttempts;
+    counts.attempts += excess;
+    if (apply) {
+      dated.sort((a, b) => a[1] - b[1]);
+      for (let i = 0; i < excess; i++) delete store.attempts[dated[i][0]];
     }
   }
+  return counts;
 }
 
-function flush(file) {
+function maintainRetention(file, now, apply = false) {
+  if (!storeCache.has(cacheKey(file)) && !fs.existsSync(file)) return null;
+  const entry = getEntry(file);
+  const counts = prune(entry.store, now, MAX_ACTIVE_ATTEMPTS, apply);
+  if (apply && (counts.days || counts.attempts)) {
+    entry.lastPruneAt = now;
+    entry.dirty = true;
+    entry.generation++;
+  }
+  // После сбоя записи следующая попытка нужна и при нулевых счётчиках.
+  // Не конкурируем с текущей записью. Её цикл уже проверяет generation.
+  if (apply && entry.dirty && !entry.inFlight) flush(file, now);
+  return counts;
+}
+
+function flush(file, now = Date.now()) {
   const key = cacheKey(file);
   const entry = storeCache.get(key);
   if (!entry) return false;
@@ -393,7 +432,6 @@ function flush(file) {
     storeCache.delete(key);
     return false;
   }
-  const now = Date.now();
   if (!entry.lastPruneAt || now - entry.lastPruneAt >= PRUNE_INTERVAL_MS) {
     prune(entry.store, now);
     entry.lastPruneAt = now;
@@ -1020,6 +1058,7 @@ module.exports = {
   flush,
   flushAll,
   flushAsync,
+  maintainRetention,
   percentile,
   prune,
   record,
