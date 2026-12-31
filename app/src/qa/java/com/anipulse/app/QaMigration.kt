@@ -20,14 +20,34 @@ import java.util.UUID
 class QaMigration : Instrumentation() {
     private var coldProbe: String? = null
     private var syncProbe: String? = null
+    private var scenario: String? = null
+    private var noticeGuard: String? = null
 
     override fun onCreate(arguments: Bundle?) {
         coldProbe = arguments?.getString("coldProbe")
         syncProbe = arguments?.getString("syncProbe")
+        scenario = arguments?.getString("scenario")
+        if (scenario != null) {
+            noticeGuard = if (scenario in setOf("notifications", "notifications_resume") && coldProbe == null && syncProbe == null) {
+                runCatching { checkNotificationFixture(targetContext) }.getOrElse { "GUARD" }
+            } else "SCENARIO"
+        }
         start()
     }
 
     override fun onStart() {
+        if (scenario != null) {
+            val code = noticeGuard ?: runCatching {
+                waitForIdleSync()
+                runBlocking {
+                    verifyEpisodeNotifications(targetContext, this@QaMigration.takeIf { scenario == "notifications_resume" })
+                }
+            }.getOrDefault("START")
+            finish(if (code == "PASS") Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
+                putString("notifications", code)
+            })
+            return
+        }
         val result = runCatching {
             runBlocking {
                 syncProbe?.let {

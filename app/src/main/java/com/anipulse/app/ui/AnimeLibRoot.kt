@@ -177,6 +177,8 @@ fun AnimeLibRoot(
     pendingEpisode: Int? = null,
     pendingRoomCode: String? = null,
     onConsumePendingAnimeId: () -> Unit = {},
+    pendingEpisodeNotice: String? = null,
+    openNotice: suspend (String, (Long) -> Unit) -> Unit = { _, _ -> },
     menuViewModel: RootMenuViewModel = androidx.hilt.navigation.compose.hiltViewModel(),
 ) {
     val isDarkTheme by menuViewModel.isDarkTheme.collectAsState()
@@ -200,6 +202,13 @@ fun AnimeLibRoot(
         }
 
         val navController = rememberNavController()
+        androidx.compose.runtime.LaunchedEffect(pendingEpisodeNotice) {
+            pendingEpisodeNotice?.let { stamp ->
+                openNotice(stamp) { id ->
+                    navController.navigate("title/$id") { launchSingleTop = true }
+                }
+            }
+        }
         androidx.compose.runtime.LaunchedEffect(pendingAnimeId, pendingEpisode, pendingRoomCode) {
             val id = pendingAnimeId ?: return@LaunchedEffect
             val ep = pendingEpisode ?: 0

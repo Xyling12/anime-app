@@ -137,15 +137,16 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         val subscribed = allSubscriptions.take(30)
         if (subscribed.isEmpty()) return
         val legacy = ctx.getSharedPreferences("anipulse_notify_state", Context.MODE_PRIVATE)
-        val rawState = synchronized(settings) {
-            if (!stillCurrent()) return
-            migrateEpisodeState(
+        var rawState: String? = null
+        withEpisodeOwner(ctx, settings) {
+            if (!stillCurrent()) return@withEpisodeOwner null
+            rawState = migrateEpisodeState(
                 encrypted = settings.notifyStateJson,
                 legacy = if (settings.ownsLegacyEpisodes) legacy.getString("episodes_state", null) else null,
                 persist = settings::persistNotifyState,
                 removeLegacy = { ctx.deleteSharedPreferences("anipulse_notify_state") },
             )
-        }
+        } ?: return
         val state = JSONObject(rawState ?: "{}")
         var changed = false
 
@@ -174,22 +175,16 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             if (prev in 0 until aired && status == "ongoing") {
                 if (!stillCurrent()) return
                 val title = obj.optString("russian").ifBlank { obj.optString("name") }
-                val sent = synchronized(settings) {
-                    if (!stillCurrent()) return
-                    val stamp = settings.issueEpisodeNotice(animeId) ?: return
-                    notices.publish(generation, episodeNoticeId(animeId), ::stillCurrent) { tag, id ->
-                        notify(ctx, tag, id, stamp, "Вышла серия $aired", title)
-                    }
-                }
-                if (!sent) return
+                publishEpisode(ctx, settings, animeId, "Вышла серия $aired", title, generation, ::stillCurrent)
+                    ?: return
             }
             if (prev != aired) {
                 state.put(animeId, aired)
                 changed = true
             }
         }
-        if (changed) synchronized(settings) {
-            if (!stillCurrent()) return
+        if (changed) withEpisodeOwner(ctx, settings) {
+            if (!stillCurrent()) return@withEpisodeOwner
             check(settings.persistNotifyState(state.toString()))
             if (rawState == null && settings.ownsLegacyEpisodes && legacy.contains("episodes_state")) {
                 ctx.deleteSharedPreferences("anipulse_notify_state")
@@ -204,51 +199,69 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         }
     }.getOrNull()
 
-    private fun notify(
-        ctx: Context,
-        tag: String,
-        id: Int,
-        stamp: String,
-        title: String,
-        text: String,
-    ) {
-        val channelId = EPISODE_CHANNEL
-        val intent = Intent(ctx, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            action = ACTION_EPISODE_NOTICE
-            putExtra(EXTRA_NOTICE, stamp)
-        }
-        val requestCode = stamp.hashCode()
-        val pi = PendingIntent.getActivity(
-            ctx,
-            requestCode,
-            intent,
-            PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT,
-        )
-        val n = NotificationCompat.Builder(ctx, channelId)
-            .setSmallIcon(R.drawable.ic_stat_anipulse)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setAutoCancel(true)
-            .setContentIntent(pi)
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setPublicVersion(
-                NotificationCompat.Builder(ctx, channelId)
-                    .setSmallIcon(R.drawable.ic_stat_anipulse)
-                    .setContentTitle("Новое уведомление AniPulse")
-                    .setContentText("Откройте приложение, чтобы прочитать")
-                    .build()
-            )
-            .build()
-        (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
-            .notify(tag, id, n)
-    }
-
     companion object {
         const val WORK_NAME = "anipulse-notify"
         const val ACTION_EPISODE_NOTICE = "com.anipulse.app.EPISODE_NOTICE"
         const val EXTRA_NOTICE = "episode_notice"
         private val notices = EpisodeNoticeGate { StorageHealth.temporary.value }
+
+        /** Общая граница публикации сетевого ответа и локальной проверки системной карточки. */
+        internal suspend fun publishEpisode(
+            ctx: Context,
+            settings: SettingsStore,
+            animeId: String,
+            title: String,
+            text: String,
+            generation: Long = notices.generation,
+            stillCurrent: () -> Boolean,
+        ): String? = withEpisodeOwner(ctx, settings) {
+            if (generation != notices.generation || !stillCurrent()) return@withEpisodeOwner null
+            val stamp = settings.issueEpisodeNotice(animeId) ?: return@withEpisodeOwner null
+            val sent = notices.publish(generation, episodeNoticeId(animeId), stillCurrent) { tag, id ->
+                notify(ctx, tag, id, stamp, title, text)
+            }
+            stamp.takeIf { sent }
+        }
+
+        private fun notify(
+            ctx: Context,
+            tag: String,
+            id: Int,
+            stamp: String,
+            title: String,
+            text: String,
+        ) {
+            val channelId = EPISODE_CHANNEL
+            val intent = Intent(ctx, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                action = ACTION_EPISODE_NOTICE
+                putExtra(EXTRA_NOTICE, stamp)
+            }
+            val requestCode = stamp.hashCode()
+            val pi = PendingIntent.getActivity(
+                ctx,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT,
+            )
+            val n = NotificationCompat.Builder(ctx, channelId)
+                .setSmallIcon(R.drawable.ic_stat_anipulse)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setPublicVersion(
+                    NotificationCompat.Builder(ctx, channelId)
+                        .setSmallIcon(R.drawable.ic_stat_anipulse)
+                        .setContentTitle("Новое уведомление AniPulse")
+                        .setContentText("Откройте приложение, чтобы прочитать")
+                        .build()
+                )
+                .build()
+            (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+                .notify(tag, id, n)
+        }
 
         /** При смене профиля убираем только карточки эпизодов, не удаляя сами подписки. */
         fun clearShownEpisodes(ctx: Context, animeId: Long? = null) {
@@ -275,9 +288,23 @@ class NotifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             }
         }
 
-        // Совместимость с вызовом из AnimeLibApp. Снимок до открытия БД может устареть.
+        // Вызывает выделенный поток anipulse-init. После остановки между транзакцией
+        // Room и записью профиля могли остаться видимые карточки прежнего владельца.
+        // Смену слота сериализуем только здесь. Обычный syncSchedule уже может
+        // вызываться изнутри historyWrites в момент переключения.
+        @androidx.annotation.WorkerThread
         @Suppress("UNUSED_PARAMETER")
-        fun syncSchedule(ctx: Context, hasSubscriptions: Boolean) = syncSchedule(ctx)
+        fun syncSchedule(ctx: Context, hasSubscriptions: Boolean) {
+            if (StorageHealth.temporary.value) return
+            val settings = EntryPointAccessors.fromApplication(ctx, NotifyEntryPoint::class.java).settingsStore()
+            runCatching {
+                kotlinx.coroutines.runBlocking {
+                    withEpisodeOwner(ctx, settings, onMismatch = { clearShownEpisodes(ctx) }) {
+                        syncSchedule(ctx)
+                    }
+                }
+            }
+        }
 
         /** Планирует фоновую проверку серий только при наличии подписок. */
         fun syncSchedule(ctx: Context, removedId: Long? = null) {

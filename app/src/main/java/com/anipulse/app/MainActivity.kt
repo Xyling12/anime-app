@@ -63,6 +63,7 @@ class MainActivity : ComponentActivity() {
     /** После обмена одноразового App Link-кода токен дополнительно проверяется через /auth/me
      * и сохраняется только после явного подтверждения пользователя. */
     private var pendingLogin by mutableStateOf<Pair<String, com.anipulse.app.data.MeResponse>?>(null)
+    private var pendingEpisodeNotice by mutableStateOf<String?>(null)
     private var pendingWidgetAnimeId by mutableStateOf<Long?>(null)
     private var pendingWidgetEpisode by mutableStateOf<Int?>(null)
     private var pendingWidgetRoomCode by mutableStateOf<String?>(null)
@@ -146,6 +147,9 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) {
             handleAuthDeepLink(intent)
             handleWidgetIntent(intent)
+        } else {
+            // После пересоздания экрана снова проверяем владельца и одноразовую метку.
+            pendingEpisodeNotice = savedInstanceState.getString(STATE_EPISODE_NOTICE)
         }
         settings.firstSeenAtMs
         lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { syncRepository.get().syncAll() } }
@@ -153,6 +157,13 @@ class MainActivity : ComponentActivity() {
             var showLaunchSplash by rememberSaveable { mutableStateOf(savedInstanceState == null) }
             Box {
                 AnimeLibRoot(
+                    pendingEpisodeNotice = pendingEpisodeNotice,
+                    openNotice = { stamp, navigate ->
+                        com.anipulse.app.notify.openEpisodeNotice(applicationContext, settings, stamp) { id ->
+                            if (pendingEpisodeNotice == stamp) navigate(id)
+                        }
+                        if (pendingEpisodeNotice == stamp) pendingEpisodeNotice = null
+                    },
                     pendingAnimeId = pendingWidgetAnimeId,
                     pendingEpisode = pendingWidgetEpisode,
                     pendingRoomCode = pendingWidgetRoomCode,
@@ -380,25 +391,33 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingEpisodeNotice?.let { outState.putString(STATE_EPISODE_NOTICE, it) }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        pendingEpisodeNotice = null
         handleAuthDeepLink(intent)
         handleWidgetIntent(intent)
     }
 
     private fun handleWidgetIntent(intent: Intent?) {
         if (intent == null) return
-        val episode = intent.getIntExtra("extra_episode", 0).takeIf { it > 0 }
-        val animeId = if (intent.action == com.anipulse.app.notify.NotifyWorker.ACTION_EPISODE_NOTICE) {
-            val stamp = intent.getStringExtra(com.anipulse.app.notify.NotifyWorker.EXTRA_NOTICE)
+        if (intent.action == com.anipulse.app.notify.NotifyWorker.ACTION_EPISODE_NOTICE) {
+            // До готовности Room и навигации сохраняем только одноразовую метку.
+            pendingWidgetAnimeId = null
+            pendingWidgetEpisode = null
+            pendingWidgetRoomCode = null
+            pendingEpisodeNotice = intent.getStringExtra(com.anipulse.app.notify.NotifyWorker.EXTRA_NOTICE)
             intent.removeExtra(com.anipulse.app.notify.NotifyWorker.EXTRA_NOTICE)
-            settings.consumeEpisodeNotice(stamp) ?: return
-        } else {
-            // Старые карточки серий не имели метки владельца. Виджет передаёт также номер серии.
-            if (episode == null) return
-            intent.getLongExtra("extra_anime_id", -1L)
+            return
         }
+        // Старые карточки серий не имели метки владельца. Виджет передаёт также номер серии.
+        val episode = intent.getIntExtra("extra_episode", 0).takeIf { it > 0 } ?: return
+        val animeId = intent.getLongExtra("extra_anime_id", -1L)
         if (animeId > 0L) {
             intent.removeExtra("extra_anime_id")
             intent.removeExtra("extra_episode")
@@ -556,6 +575,7 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        private const val STATE_EPISODE_NOTICE = "pending_episode_notice"
         const val ACTION_AUTH_CHANGED = "com.anipulse.app.AUTH_CHANGED"
         private const val OAUTH_CALLBACK_WINDOW_MS = 15 * 60 * 1000L
         private val OAUTH_COMMIT_SCOPE = kotlinx.coroutines.CoroutineScope(
