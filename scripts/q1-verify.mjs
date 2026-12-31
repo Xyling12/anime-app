@@ -61,6 +61,9 @@ export const metrikaUnitCases = [
   '^Q2: регистрация требует двух явных согласий',
   '^Q2: выход завершает ожидающий OAuth',
   '^Q2-M1: storage failure',
+  '^Q2-M1: пропущенный отзыв и повторное согласие',
+  '^Q2-M1: сбой записи номера повторного согласия',
+  '^Q2: старое действие в Моём',
   '^Q2-M1: отзыв в соседней вкладке',
   '^Q2-M1: отзыв согласия при недоступных cookie',
   '^Q2: запоздалый ответ выхода или удаления',
@@ -188,7 +191,7 @@ export function buildQ1Plan(opts = {}) {
       cmd: [...ps, '-Command', 'pnpm.cmd run check; exit $LASTEXITCODE'],
     },
     browserCheck('r2-web-browser-e2e', '08-q1-r2-lifecycle', REQUIRED_R2_E2E_IDS, ['laptop', 'mobile-ios']),
-    browserCheck('q2-metrika-browser-e2e', '09-q2-metrika-consent', ['9.1', '9.2']),
+    browserCheck('q2-metrika-browser-e2e', '09-q2-metrika-consent', ['9.1', '9.2', '9.3']),
     browserCheck('keeper-browser-e2e', '10-support-amount', ['10.1', '10.2']),
     browserCheck('vk-browser-e2e', '11-vk-local', ['11.1', '11.2'], ['laptop']),
     browserCheck('player-browser-e2e', '12-player-hold', ['12.1', '12.2', '12.3', '12.4', '12.5', '12.6'], ['laptop', 'mobile-small']),
@@ -303,7 +306,7 @@ export function webBuildState(cwd) {
   return files.some(file => statSync(join(file.parentPath, file.name)).mtimeMs > builtAt) ? 'stale' : 'current';
 }
 
-export const REQUIRED_R2_E2E_IDS = Object.freeze(['5.1', '5.2', '5.3a', '5.3b', '5.4', '5.5', '5.6']);
+export const REQUIRED_R2_E2E_IDS = Object.freeze(['5.1', '5.2', '5.3a', '5.3b', '5.4', '5.5', '5.6', '5.7']);
 
 export function checkPlaywrightReport(report, requiredIds = REQUIRED_R2_E2E_IDS, projects = ['laptop']) {
   const stats = report?.stats || {};

@@ -51,6 +51,8 @@
 
 ### D02 · Web / PWA (`anipulse-web`)
 
+- [Раздел «Моё»](../../anipulse-web/src/app/my/MyClient.tsx) связывает действие с владельцем списка, профилем и текущей сессией через [sync.ts](../../anipulse-web/src/lib/sync.ts). [Providers](../../anipulse-web/src/components/Providers.tsx) заново проверяет данные сессии после возврата сохранённой страницы. [Смена владельца и очистка истории](../../anipulse-web/e2e/08-q1-r2-lifecycle.spec.ts) проверяются с задержанными событиями и [реальным возвратом в браузере](../../anipulse-web/playwright.q2.config.ts).
+
 - В `web:src/lib/auth.ts` клиент согласует смену сессии через Web Locks. Если операция уже идёт, другая вкладка получает отказ до отправки запроса. Для старых браузеров действует блокировка в одной вкладке. Сценарий 5.6 в `web:e2e/08-q1-r2-lifecycle.spec.ts` проверяет обе границы вместе с контролем владельца на шлюзе.
 - В одиночном плеере `src/app/watch/[id]/[ep]/useHoldToSpeed.ts` меняет `playbackRate` только на время удержания. Выбранная через меню скорость остаётся в `anipulse_playback_speed`. Событие удержания отдельно не отправляется. Действующий расчёт времени просмотра использует фактическую скорость плеера.
 - **Назначение:** SSR-каталог, просмотр видео в браузере, личный кабинет, подтверждение TV QR (`/tv`), правовые страницы и SEO/GEO-входы. **Статус:** Подтверждено исходным кодом и локальным тестом (`q1-account-lifecycle-r2.test.mjs`).
@@ -148,6 +150,8 @@
 - **Основание:** `app:app/src/main/java/com/anipulse/app/data/CrashReporter.kt`, `app:app/src/main/java/com/anipulse/app/data/ClientTelemetry.kt`, `app:server/bug-report-store.js`, `app:server/playback-telemetry.js`.
 
 ### D09 · Собственная и внешняя веб-аналитика
+
+- [Состояние Метрики](../../anipulse-web/src/lib/metrika.ts) включает локальный номер выдачи согласия `anipulse_analytics_consent_revision`. При пропущенном отзыве и новом разрешении [компонент Метрики](../../anipulse-web/src/components/Metrika.tsx) начинает новую очередь. [Проверка двух вкладок](../../anipulse-web/e2e/09-q2-metrika-consent.spec.ts) использует локальную заглушку, [помощник возврата](../../anipulse-web/e2e/helpers/bfcache.ts) требует подтверждённое событие `pageshow.persisted`.
 
 - [Суточная проверка](../server/data-retention.js) учитывает дневные данные D08 и D09 независимо от новых событий. [Дневные группы собственной статистики](../server/analytics-store.js) охватывают 120 дат по UTC и отдельно по Москве. [Телеметрия плеера](../server/playback-telemetry.js) охватывает 35 дат UTC. Сегодняшняя дата входит в оба окна. [Проверка границ](../server/tests/q2-data-retention.test.js).
 - При отзыве в другой вкладке `src/lib/metrika.ts` отключает счётчик, очищает его отложенные команды и доступные записи `_ym_*`. После возврата во вкладку повторно читает выбор. [Два окна одного браузера](../../anipulse-web/e2e/09-q2-metrika-consent.spec.ts) проверяются с локальной заменой внешнего скрипта.

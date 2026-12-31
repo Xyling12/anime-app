@@ -41,6 +41,7 @@ test('q1-verify не включает Gradle, APK, выкладку и внеш�
   const browserStep = steps.find((s) => s.name === 'r2-web-browser-e2e');
   assert.equal(browserStep?.envOverlay?.QA_OFFLINE, '1');
   assert.deepEqual(browserStep.requiredProjects, ['laptop', 'mobile-ios']);
+  assert.ok(browserStep.requiredIds.includes('5.7'));
   const player = steps.find(s => s.name === 'player-browser-e2e');
   assert.deepEqual(player.requiredProjects, ['laptop', 'mobile-small']);
   assert.deepEqual(player.requiredIds, ['12.1', '12.2', '12.3', '12.4', '12.5', '12.6']);
@@ -61,7 +62,7 @@ test('q1-verify не включает Gradle, APK, выкладку и внеш�
   assert.equal(kodik.envOverlay.QA_OFFLINE, '1');
   const metrikaBrowserStep = steps.find((s) => s.name === 'q2-metrika-browser-e2e');
   assert.equal(metrikaBrowserStep?.envOverlay?.QA_OFFLINE, '1');
-  assert.deepEqual(metrikaBrowserStep?.requiredIds, ['9.1', '9.2']);
+  assert.deepEqual(metrikaBrowserStep?.requiredIds, ['9.1', '9.2', '9.3']);
   assert.ok(steps.some(s => s.name === 'keeper-contract'));
   const keeper = steps.find(s => s.name === 'keeper-browser-e2e');
   assert.deepEqual(keeper.requiredIds, ['10.1', '10.2']);
@@ -210,16 +211,16 @@ test('раздельные шаблоны W-R2-1 и W-R2-2 требуют рег
   assert.equal(checkTestEvents(staleChar, [wr21, wr22]).ok, false);
 });
 
-test('проверка Playwright требует обязательные ID 5.1..5.6 и не допускает подмену произвольным сценарием', () => {
+test('проверка Playwright требует обязательные ID 5.1..5.7 и не допускает подмену произвольным сценарием', () => {
   const makeReport = (titles, statsOverrides = {}) => ({
     stats: { expected: titles.length, unexpected: 0, skipped: 0, flaky: 0, ...statsOverrides },
     suites: [{ specs: titles.map(title => ({ title, ok: true, tests: [{
       projectName: 'laptop', expectedStatus: 'passed', status: 'expected', results: [{ status: 'passed' }],
     }] })) }],
   });
-  const base = ['5.1 tabs', '5.2 restart', '5.3a fresh', '5.3b stale', '5.4 profiles', '5.5 auth', '5.6 delete'];
+  const base = ['5.1 tabs', '5.2 restart', '5.3a fresh', '5.3b stale', '5.4 profiles', '5.5 auth', '5.6 delete', '5.7 history'];
   assert.equal(checkPlaywrightReport(makeReport(base)).ok, true);
-  assert.equal(checkPlaywrightReport(makeReport([...base, '5.7 extra'])).ok, false);
+  assert.equal(checkPlaywrightReport(makeReport([...base, '5.8 extra'])).ok, false);
   const expectedFailure = makeReport(base);
   const failed = expectedFailure.suites[0].specs[0].tests[0];
   failed.expectedStatus = 'failed';
@@ -238,7 +239,7 @@ test('проверка Playwright требует обязательные ID 5.1
   assert.equal(checkPlaywrightReport(group, ['9.1'], projects).ok, false);
   runs[1].projectName = 'mobile-ios';
   assert.equal(checkPlaywrightReport(group, ['9.1'], projects).ok, true);
-  const substituted = ['5.1 tabs', '5.2 restart', '5.3a fresh', '5.3b stale', '5.4 profiles', '5.9 arbitrary', '5.6 delete'];
+  const substituted = ['5.1 tabs', '5.2 restart', '5.3a fresh', '5.3b stale', '5.4 profiles', '5.9 arbitrary', '5.6 delete', '5.7 history'];
   const badSub = checkPlaywrightReport(makeReport(substituted));
   assert.equal(badSub.ok, false);
   assert.deepEqual(badSub.missingIds, ['5.5']);
