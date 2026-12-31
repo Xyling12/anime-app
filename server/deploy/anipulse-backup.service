@@ -10,8 +10,7 @@ Environment=ANIPULSE_DATA_DIR=/opt/anipulse
 Environment=ANIPULSE_BACKUP_DIR=/opt/anipulse/backups
 Environment=ANIPULSE_BACKUP_KEY_FILE=/etc/anipulse/backup.key
 Environment=ANIPULSE_DELETION_JOURNAL_FILE=/var/lib/anipulse/account-deletions.jsonl
-ExecStart=/usr/bin/node /opt/anipulse/backup.js --require-core
-ExecStart=/usr/bin/node /opt/anipulse/backup.js --backup-avatars
+ExecStart=/usr/bin/node /opt/anipulse/backup.js --require-core --snapshot-set
 MemoryMax=512M
 NoNewPrivileges=true
 PrivateTmp=true

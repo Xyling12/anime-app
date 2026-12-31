@@ -115,11 +115,16 @@ send_file() {
 
 LATEST_MAIN="$(find_latest_stream "anipulse-backup-*.json.gz.enc")"
 LATEST_DELETIONS="$(find_latest_stream "anipulse-deletions-*.jsonl.gz.enc")"
-LATEST_AVATARS="$(find_latest_stream "anipulse-avatars-*.tar.gz.enc")"
 main_created="$(check_file "$LATEST_MAIN" "$BACKUP_RE")"
 journal_created="$(check_file "$LATEST_DELETIONS" "$DELETIONS_RE")"
+# Изображения относятся к конкретному снимку, включая суффикс повтора.
+# Более свежий файл может остаться от прерванного запуска. Журнал выбираем независимо.
+snapshot_id="${LATEST_MAIN##*/}"
+snapshot_id="${snapshot_id#anipulse-backup-}"
+snapshot_id="${snapshot_id%.json.gz.enc}"
+LATEST_AVATARS="$BACKUP_DIR/anipulse-avatars-${snapshot_id}.tar.gz.enc"
 avatars_created="$(check_file "$LATEST_AVATARS" "$AVATARS_RE")"
-if (( journal_created < main_created || avatars_created < main_created )); then
+if (( journal_created < main_created || avatars_created != main_created )); then
   echo "ERR: recovery streams predate main backup" >&2
   exit 1
 fi

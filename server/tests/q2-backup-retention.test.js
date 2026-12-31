@@ -192,6 +192,66 @@ test('Q2: повторная доставка не меняет mtime, конф�
   assert.deepEqual(fs.readdirSync(backupDir), [name]);
 });
 
+test('Q2: обрывы перед доставкой основной базы не вытесняют последние 13 пар изображений', {
+  skip: !bash && 'Нет Git Bash или Bash',
+}, t => {
+  const { backupDir } = fixture(t);
+  const id = i => '2024-02-29_01-02-' + (i === 1 ? '02-aaaa' : i === 2 ? '02-bbbb' : String(i).padStart(2, '0'));
+  const main = i => 'anipulse-backup-' + id(i) + '.json.gz.enc';
+  const image = i => 'anipulse-avatars-' + id(i) + '.tar.gz.enc';
+  const file = name => path.join(backupDir, name);
+  const initial = Array.from({ length: 14 }, (_, i) => i + 1);
+  for (const i of initial) {
+    fs.writeFileSync(file(main(i)), 'data-' + i);
+    fs.writeFileSync(file(image(i)), 'image-' + i);
+    // У двух старших по возрасту пар секунда общая, файлы картинок копировали в обратном порядке.
+    fs.utimesSync(file(main(i)), 1600000000 + i, 1600000000 + i);
+    fs.utimesSync(file(image(i)), 1600000000 - i, 1600000000 - i);
+  }
+  const checkImages = ids => {
+    assert.deepEqual(fs.readdirSync(backupDir).filter(name => name.startsWith('anipulse-avatars-')).sort(),
+      ids.map(image).sort());
+    for (const i of ids) assert.equal(fs.readFileSync(file(image(i)), 'utf8'), 'image-' + i);
+  };
+  for (let i = 15; i <= 29; i++) {
+    const res = receive(backupDir, image(i), 'image-' + i);
+    assert.equal(res.status, 0, res.stderr);
+    checkImages([...initial.slice(1), i]);
+  }
+  for (const i of initial) assert.equal(fs.readFileSync(file(main(i)), 'utf8'), 'data-' + i);
+  const mtime = fs.statSync(file(image(29))).mtimeMs;
+  assert.equal(receive(backupDir, image(29), 'image-29').status, 0);
+  assert.equal(fs.statSync(file(image(29))).mtimeMs, mtime);
+  assert.equal(receive(backupDir, image(28), 'image-28').status, 1);
+  assert.equal(receive(backupDir, image(0), 'stale').status, 1);
+  checkImages([...initial.slice(1), 29]);
+  // После завершения очередного комплекта его картинки тоже должны быть защищены.
+  assert.equal(receive(backupDir, main(29), 'data-29').status, 0);
+  assert.equal(fs.existsSync(file(main(1))), false);
+  assert.equal(receive(backupDir, image(30), 'image-30').status, 0);
+  checkImages([...initial.slice(2), 29, 30]);
+});
+
+test('Q2: одиночные изображения ротируются по давности, ссылки не участвуют', {
+  skip: !bash && 'Нет Git Bash или Bash',
+}, t => {
+  const { backupDir, dataDir } = fixture(t);
+  const files = seed(backupDir, 'avatars', '.tar.gz.enc');
+  const link = 'anipulse-avatars-2000-01-01_01-00.tar.gz.enc';
+  const junction = 'anipulse-avatars-2000-01-01_02-00.tar.gz.enc';
+  const foreign = 'anipulse-avatars-2000-02-31_01-00.tar.gz.enc';
+  fs.linkSync(path.join(dataDir, 'users.json'), path.join(backupDir, link));
+  fs.symlinkSync(dataDir, path.join(backupDir, junction), process.platform === 'win32' ? 'junction' : 'dir');
+  fs.writeFileSync(path.join(backupDir, foreign), 'foreign');
+  assert.equal(receive(backupDir, 'anipulse-avatars-2024-02-29_01-02.tar.gz.enc', 'recent').status, 0);
+  assertRetention(files);
+  assert.equal(fs.lstatSync(path.join(backupDir, link)).nlink, 2);
+  assert.ok(fs.lstatSync(path.join(backupDir, junction)).isSymbolicLink());
+  assert.equal(fs.readFileSync(path.join(backupDir, foreign), 'utf8'), 'foreign');
+  const linkedData = fs.readFileSync(path.join(dataDir, 'users.json'));
+  assert.equal(receive(backupDir, link, linkedData).status, 1);
+});
+
 test('Q2: DE отклоняет вытесненный архив, не удаляет ссылки и чужие файлы', {
   skip: !bash && 'Нет Git Bash или Bash',
 }, (t) => {

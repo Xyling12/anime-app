@@ -67,8 +67,11 @@ if [[ "$OSTYPE" == linux* ]]; then
   exec 9<"$DEST_DIR"
   flock -x 9
 fi
+regular_archive() {
+  [[ -f "$1" && ! -L "$1" && "$(stat -c '%h' -- "$1")" == 1 ]]
+}
 TARGET="$DEST_DIR/$NAME"
-if [[ -L "$TARGET" || ( -e "$TARGET" && ! -f "$TARGET" ) ]]; then
+if [[ -L "$TARGET" ]] || { [[ -e "$TARGET" ]] && ! regular_archive "$TARGET"; }; then
   echo "ERR: unsafe archive destination" >&2
   exit 1
 fi
@@ -105,21 +108,56 @@ rank_archive() {
 
 shopt -s nullglob
 for file in "$DEST_DIR"/anipulse-*.gz.enc; do
-  [[ "$file" != "$TARGET" && ! -L "$file" && -f "$file" && "${file##*/}" =~ $STREAM_RE ]] || continue
+  [[ "$file" != "$TARGET" && "${file##*/}" =~ $STREAM_RE ]] && regular_archive "$file" || continue
   rank_archive "$file" "${file##*/}" || continue
 done
 rank_archive "$CANDIDATE" "$NAME" || { echo "ERR: invalid backup timestamp" >&2; exit 1; }
-for file in "${ranked[@]:KEEP_COUNT}"; do
-  if [[ "$file" == "$CANDIDATE" ]]; then
-    echo "ERR: received archive outside retention window" >&2
-    exit 1
-  fi
-done
+check_candidate() {
+  local file
+  for file in "${ranked[@]:KEEP_COUNT}"; do
+    if [[ "$file" == "$CANDIDATE" ]]; then
+      echo "ERR: received archive outside retention window" >&2
+      exit 1
+    fi
+  done
+}
+check_candidate
+
+# Картинки приходят до основной базы. Если передача обрывается несколько раз,
+# сохраняем до 13 последних пар, остальные места отдаём самым свежим картинкам.
+# Для пар в одну секунду порядок задаёт mtime основной базы, как при её ротации.
+if [[ "$STREAM_RE" == "$AVATARS_RE" ]] && (( ${#ranked[@]} > KEEP_COUNT )); then
+  images=("${ranked[@]}")
+  ranked=()
+  stamps=()
+  declare -A protected=()
+  for file in "${images[@]}"; do
+    name="${file##*/}"
+    if [[ "$file" == "$CANDIDATE" ]]; then name="$NAME"; fi
+    id="${name#anipulse-avatars-}"
+    main="$DEST_DIR/anipulse-backup-${id%.tar.gz.enc}.json.gz.enc"
+    regular_archive "$main" || continue
+    rank_archive "$main" "${main##*/}" || continue
+  done
+  for main in "${ranked[@]:0:KEEP_COUNT-1}"; do
+    id="${main##*/anipulse-backup-}"
+    protected["anipulse-avatars-${id%.json.gz.enc}.tar.gz.enc"]=1
+  done
+  ranked=()
+  loose=()
+  for file in "${images[@]}"; do
+    name="${file##*/}"
+    if [[ "$file" == "$CANDIDATE" ]]; then name="$NAME"; fi
+    if [[ -n "${protected[$name]:-}" ]]; then ranked+=("$file"); else loose+=("$file"); fi
+  done
+  ranked+=("${loose[@]}")
+  check_candidate
+fi
 if [[ "$CANDIDATE" == "$TMP_FILE" ]]; then
   ln -T -- "$TMP_FILE" "$TARGET"
 fi
 for file in "${ranked[@]:KEEP_COUNT}"; do
-  [[ -f "$file" && ! -L "$file" ]] || continue
+  regular_archive "$file" || continue
   rm -- "$file"
 done
 [[ -f "$TARGET" && ! -L "$TARGET" ]] && cmp -s -- "$TARGET" "$TMP_FILE" || exit 1

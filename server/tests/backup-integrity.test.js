@@ -436,6 +436,250 @@ test('Q2: удаление после основного снимка исклю
   require('./_withdrawal-review.cjs')(dest.outDir, 62);
 });
 
+function pairedArchives(main) {
+  const name = path.basename(main);
+  const stamp = name.slice('anipulse-backup-'.length, -'.json.gz.enc'.length);
+  return {
+    images: path.join(path.dirname(main), 'anipulse-avatars-' + stamp + '.tar.gz.enc'),
+    journal: path.join(path.dirname(main), 'anipulse-deletions-' + stamp + '.jsonl.gz.enc'),
+  };
+}
+
+test('Q2: комплект фиксирует один баннер для базы и tar, даже если его сменили при публикации', async t => {
+  const { src, dest, pictures, media } = imageFixture(t);
+  const file = path.join(pictures, 'banner_2.img');
+  const link = fs.linkSync;
+  const order = [];
+  t.mock.method(fs, 'linkSync', function(from, to) {
+    if (path.dirname(to) === src.backupDir) {
+      order.push(to);
+      if (order.length === 1) fs.writeFileSync(file, 'changed-after-capture');
+    }
+    return link(from, to);
+  });
+  const main = await createBackup({ ...src, snapshotSet: true });
+  const { images, journal } = pairedArchives(main);
+  assert.deepEqual(order, [journal, images, main]);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'changed-after-capture');
+  // В комплект попали только используемые изображения. Сами исходники не трогаем.
+  const key = fs.readFileSync(src.keyFile);
+  const { decryptBackup, parseTarBuffer } = require('../backup');
+  const entries = parseTarBuffer(zlib.gunzipSync(decryptBackup(fs.readFileSync(images), key)));
+  assert.deepEqual(entries.map(item => item.name).sort(), ['2.img', 'banner_2.img']);
+  assert.ok(fs.existsSync(path.join(pictures, '99.img')));
+  const restore = { ...dest, deletionJournalFile: journal };
+  restoreBackup(main, restore);
+  restoreAvatars(images, restore);
+  require('./_withdrawal-review.cjs')(dest.outDir, 50);
+  assert.equal(fs.readFileSync(path.join(media, 'banner_2.img'), 'utf8'), 'saved-banner_2.img');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dest.outDir, 'users.json'))).users.some(u => u.id === 1), false);
+});
+
+test('Q2: смена ревизии изображения во время чтения повторяет весь снимок, непрерывная смена останавливает его', async t => {
+  const { src, dest, pictures, media } = imageFixture(t);
+  const file = path.join(pictures, '2.img');
+  const users = path.join(src.dataDir, 'users.json');
+  const read = fs.readFileSync;
+  let changes = 0, continuous = false;
+  const hook = t.mock.method(fs, 'readFileSync', function(f, ...args) {
+    const data = read(f, ...args);
+    if (f === file && (!changes || continuous)) {
+      const db = JSON.parse(read(users));
+      db.users[1].avatarRev = ++changes;
+      fs.writeFileSync(file, 'avatar-' + changes);
+      fs.writeFileSync(users, JSON.stringify(db));
+    }
+    return data;
+  });
+  const main = await createBackup({ ...src, snapshotSet: true });
+  const before = fs.readdirSync(src.backupDir).sort();
+  continuous = true;
+  await assert.rejects(createBackup({ ...src, snapshotSet: true }), /revision changed/);
+  hook.mock.restore();
+  assert.deepEqual(fs.readdirSync(src.backupDir).sort(), before);
+  restoreBackup(main, dest);
+  restoreAvatars(pairedArchives(main).images, dest);
+  const db = JSON.parse(fs.readFileSync(path.join(dest.outDir, 'users.json')));
+  assert.equal(db.users.find(u => u.id === 2).avatarRev, 1);
+  assert.equal(fs.readFileSync(path.join(media, '2.img'), 'utf8'), 'avatar-1');
+});
+
+test('Q2: сбой на каждом шаге комплекта не ротирует 14 предыдущих копий, повтор согласует все имена', async t => {
+  const { src } = imageFixture(t);
+  const create = () => createBackup({ ...src, snapshotSet: true });
+  const mains = [];
+  for (let i = 0; i < 14; i++) mains.push(await create());
+  const before = fs.readdirSync(src.backupDir);
+  assert.equal(before.length, 42);
+  for (const main of mains) {
+    const { images, journal } = pairedArchives(main);
+    assert.ok(fs.existsSync(images) && fs.existsSync(journal));
+  }
+  for (const part of ['deletions', 'avatars', 'backup']) {
+    const link = fs.linkSync;
+    const failure = t.mock.method(fs, 'linkSync', function(from, to) {
+      if (path.basename(to).startsWith('anipulse-' + part + '-')) throw new Error('test interruption');
+      return link(from, to);
+    });
+    await assert.rejects(create(), /test interruption/);
+    failure.mock.restore();
+    for (const name of before) assert.ok(fs.existsSync(path.join(src.backupDir, name)));
+    assert.equal(fs.readdirSync(src.backupDir).filter(n => n.startsWith('anipulse-backup-')).length, 14);
+  }
+  const main = await create();
+  const after = fs.readdirSync(src.backupDir);
+  assert.equal(after.length, 42);
+  assert.ok(after.includes(path.basename(main)));
+  for (const name of after.filter(n => n.startsWith('anipulse-backup-'))) {
+    const pair = pairedArchives(path.join(src.backupDir, name));
+    assert.ok(fs.existsSync(pair.images) && fs.existsSync(pair.journal));
+  }
+});
+
+test('Q2: неполный запуск не вытесняет изображения предыдущих пар с разницей меток в секунду', async t => {
+  const { src } = imageFixture(t);
+  fs.mkdirSync(src.backupDir);
+  const old = [];
+  for (let day = 1; day <= 14; day++) {
+    const stamp = '2020-01-' + String(day).padStart(2, '0') + '_10-30-';
+    const main = 'anipulse-backup-' + stamp + '01.json.gz.enc';
+    const images = 'anipulse-avatars-' + stamp + '02.tar.gz.enc';
+    fs.writeFileSync(path.join(src.backupDir, main), 'old-main');
+    fs.writeFileSync(path.join(src.backupDir, images), 'old-images');
+    old.push({ main, images });
+  }
+  fs.writeFileSync(path.join(src.backupDir, 'anipulse-avatars-2021-01-01_10-30-01.tar.gz.enc'), 'partial');
+  await createBackup({ ...src, snapshotSet: true });
+  const retained = fs.readdirSync(src.backupDir);
+  assert.equal(retained.filter(name => name.startsWith('anipulse-avatars-')).length, 14);
+  for (const { main, images } of old.slice(1)) {
+    assert.ok(retained.includes(main));
+    assert.ok(retained.includes(images));
+  }
+});
+
+test('Q2: удаление без аватара во время упаковки не теряется в журнале снимка', async t => {
+  const { src, dest, pictures } = imageFixture(t);
+  const read = fs.readFileSync;
+  let latest;
+  const hook = t.mock.method(fs, 'readFileSync', function(f, ...args) {
+    const data = read(f, ...args);
+    if (!latest && f === path.join(pictures, 'banner_2.img')) {
+      latest = appendDeletionJournalEntry(src.deletionJournalFile, { userId: 3, seqFloor: 60 });
+    }
+    return data;
+  });
+  const main = await createBackup({ ...src, snapshotSet: true });
+  hook.mock.restore();
+  const { images, journal } = pairedArchives(main);
+  const opts = { ...dest, expectedDeletionTip: latest.tip, deletionJournalFile: journal };
+  restoreBackup(main, opts);
+  restoreAvatars(images, opts);
+  require('./_withdrawal-review.cjs')(dest.outDir, 60);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dest.outDir, 'users.json'))).users.map(u => u.id), [2, 4]);
+});
+
+test('Q2: повреждение тега архива картинок не публикует файлы и не меняет паузу', async t => {
+  const { root, src, dest, media, flag } = imageFixture(t);
+  const main = await createBackup({ ...src, snapshotSet: true });
+  const { images } = pairedArchives(main);
+  restoreBackup(main, dest);
+  const pause = fs.readFileSync(flag);
+  const invalid = path.join(root, 'damaged.tar.gz.enc');
+  const raw = fs.readFileSync(images);
+  raw[12] ^= 1;
+  fs.writeFileSync(invalid, raw);
+  assert.throws(() => restoreAvatars(invalid, dest));
+  assert.equal(fs.existsSync(media), false);
+  assert.deepEqual(fs.readFileSync(flag), pause);
+  restoreAvatars(images, dest);
+  require('./_withdrawal-review.cjs')(dest.outDir, 50);
+  assert.equal(fs.readFileSync(path.join(media, '2.img'), 'utf8'), 'saved-2.img');
+});
+
+test('Q2: из принятых шифрованных файлов восстанавливаются изображения B и удаление A после обрыва', async t => {
+  const { root, src, dest, pictures, media } = imageFixture(t);
+  const bash = process.platform === 'win32' ? path.join(process.env.ProgramFiles, 'Git/bin/bash.exe') : 'bash';
+  const deploy = file => path.resolve(__dirname, '../deploy', file).replaceAll('\\', '/');
+  const received = path.join(root, 'received');
+  const send = () => {
+    const command = [
+      'function ssh() { exit 91; }',
+      'recv="$2"',
+      'function local_send() { SSH_ORIGINAL_COMMAND="${!#}" ANIPULSE_BACKUP_RECV_DIR="$PWD/received" bash --noprofile --norc "$recv"; }',
+      'ANIPULSE_BACKUP_DIR="$PWD/archives"',
+      'ANIPULSE_BACKUP_SYNC_SSH=local_send',
+      'source "$1"',
+    ].join('\n');
+    const result = spawnSync(bash, ['--noprofile', '--norc', '-c', command, 'test',
+      deploy('anipulse-backup-sync.sh'), deploy('anipulse-backup-recv.sh')],
+      { cwd: root, windowsHide: true, timeout: 30000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0);
+  };
+  const main = await createBackup({ ...src, snapshotSet: true });
+  const first = pairedArchives(main);
+  // Имитируем старую базу до удаления. Следующий комплект сохранит удаление,
+  // но не успеет опубликовать новый основной файл.
+  const newer = appendDeletionJournalEntry(src.deletionJournalFile, { userId: 3, seqFloor: 60 });
+  fs.writeFileSync(path.join(pictures, 'banner_2.img'), 'next-cycle');
+  const link = fs.linkSync;
+  const fail = t.mock.method(fs, 'linkSync', function(from, to) {
+    if (path.basename(to).startsWith('anipulse-backup-')) throw new Error('test interruption');
+    return link(from, to);
+  });
+  await assert.rejects(createBackup({ ...src, snapshotSet: true }), /test interruption/);
+  fail.mock.restore();
+  // Разводим mtime даже на файловых системах с низкой точностью часов.
+  const earlier = new Date(Date.now() - 3000);
+  fs.utimesSync(first.journal, earlier, earlier);
+  send();
+  const names = fs.readdirSync(received).sort();
+  assert.equal(names.length, 3);
+  assert.ok(names.includes(path.basename(main)) && names.includes(path.basename(first.images)));
+  assert.ok(!names.includes(path.basename(first.journal)));
+  const mtimes = () => names.map(name => fs.statSync(path.join(received, name)).mtimeMs);
+  const before = mtimes();
+  send();
+  assert.deepEqual(mtimes(), before);
+  for (const name of names) {
+    assert.deepEqual(fs.readFileSync(path.join(received, name)), fs.readFileSync(path.join(src.backupDir, name)));
+  }
+  const journal = names.find(name => name.startsWith('anipulse-deletions-'));
+  const opts = { ...dest, expectedDeletionTip: newer.tip, deletionJournalFile: path.join(received, journal) };
+  restoreBackup(path.join(received, path.basename(main)), opts);
+  restoreAvatars(path.join(received, path.basename(first.images)), opts);
+  require('./_withdrawal-review.cjs')(dest.outDir, 60);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dest.outDir, 'users.json'))).users.map(u => u.id), [2, 4]);
+  assert.equal(fs.readFileSync(path.join(media, 'banner_2.img'), 'utf8'), 'saved-banner_2.img');
+  assert.deepEqual(fs.readdirSync(media).sort(), ['2.img', 'banner_2.img']);
+});
+
+test('Q2: юнит одним вызовом создаёт три зашифрованных архива, без журнала публикации нет', t => {
+  const { src } = coreFixture(t);
+  const unit = fs.readFileSync(path.join(__dirname, '../deploy/anipulse-backup.service'), 'utf8');
+  const commands = [...unit.matchAll(/^ExecStart=\S+ \S+\/backup\.js (.+)$/gm)];
+  const run = () => {
+    for (const [, args] of commands) {
+      const result = spawnSync(process.execPath, [require.resolve('../backup'), ...args.trim().split(/\s+/),
+        '--backup-dir', src.backupDir, '--key-file', src.keyFile, '--data-dir', src.dataDir,
+        '--deletion-journal', src.deletionJournalFile], { windowsHide: true });
+      if (result.status !== 0) return result.status;
+    }
+    return 0;
+  };
+  assert.equal(commands.length, 1);
+  const journal = fs.readFileSync(src.deletionJournalFile);
+  fs.unlinkSync(src.deletionJournalFile);
+  assert.equal(run(), 1);
+  assert.deepEqual(fs.readdirSync(src.backupDir), []);
+  fs.writeFileSync(src.deletionJournalFile, journal);
+  assert.equal(run(), 0);
+  const names = fs.readdirSync(src.backupDir);
+  assert.equal(names.length, 3);
+  assert.ok(names.every(name => name.endsWith('.enc')));
+});
+
 test('Q2: пропажа или пустой баннер не ротируют последнюю исправную копию', async t => {
   const { src, pictures } = imageFixture(t);
   const main = await createBackup(src);

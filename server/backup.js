@@ -8,6 +8,8 @@ const os = require("node:os");
 const path = require("node:path");
 const { archiveContent } = require("./data-retention");
 const zlib = require("node:zlib");
+const { Readable } = require("node:stream");
+const { pipeline } = require("node:stream/promises");
 
 const {
   resolveDeletionJournalFile,
@@ -21,6 +23,7 @@ const {
 const DEFAULT_DATA_DIR = path.join(__dirname, "..", "data");
 const DEFAULT_BACKUP_DIR = path.join(__dirname, "..", "backups");
 const MAX_BACKUPS = 14;
+const MAX_DELIVERY_BYTES = 64 * 1024 * 1024;
 const PRE_BACKUP_FLUSH_TIMEOUT_MS = 5000;
 const AVATAR_ENTRY_RE = /^(\d+|banner_\d+)\.img$/;
 const MAX_AVATAR_ENTRY_BYTES = 16 * 1024 * 1024;
@@ -167,7 +170,10 @@ function decryptBackup(encryptedBuf, key) {
   const ciphertext = encryptedBuf.subarray(28);
   const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
   decipher.setAuthTag(authTag);
-  return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  const data = decipher.update(ciphertext);
+  // Сначала обязательно проверяем тег, затем отдаём проверенные данные.
+  const tail = decipher.final();
+  return tail.length ? Buffer.concat([data, tail]) : data;
 }
 
 function isJsonlEntryName(name) {
@@ -1129,6 +1135,10 @@ function listStreamArchives(backupDir, filterFn, publishedFile) {
       const fullPath = path.join(backupDir, f);
       const stat = fs.lstatSync(fullPath, { bigint: true });
       if (!stat.isFile()) return null;
+      if (stat.nlink !== 1n) {
+        if (f.startsWith("anipulse-deletions-")) throw new Error("Linked deletion archive");
+        return null;
+      }
       return { name: f, path: fullPath, created, modified: stat.mtimeNs, published: publishedFile === fullPath };
     })
     .filter(Boolean)
@@ -1137,16 +1147,65 @@ function listStreamArchives(backupDir, filterFn, publishedFile) {
       Number(b.published) - Number(a.published) || b.name.localeCompare(a.name));
 }
 
-function rotateBackupStream(backupDir, filterFn, publishedFile) {
+function rotationPlan(backupDir, filterFn, publishedFile) {
   const all = listStreamArchives(backupDir, filterFn, publishedFile);
   if (!all.slice(0, MAX_BACKUPS).some(entry => entry.published)) {
     throw new Error("New archive falls outside retention window; check backup clock");
   }
+  return all;
+}
+
+function applyRotation(all) {
   for (const old of all.slice(MAX_BACKUPS)) {
-    if (!fs.lstatSync(old.path, { throwIfNoEntry: false })?.isFile()) continue;
+    const stat = fs.lstatSync(old.path, { throwIfNoEntry: false, bigint: true });
+    if (!stat?.isFile() || stat.nlink !== 1n || stat.mtimeNs !== old.modified) continue;
     fs.unlinkSync(old.path);
     console.log(`[Backup] Removed old backup: ${old.name}`);
   }
+}
+
+function rotateBackupStream(backupDir, filterFn, publishedFile) {
+  applyRotation(rotationPlan(backupDir, filterFn, publishedFile));
+}
+
+function prioritizePairs(files, retained, stream, type) {
+  const names = new Set(files.map(entry => entry.name));
+  const order = retained.map(({ name }) => name.replace("anipulse-backup-", "anipulse-" + stream + "-")
+    .replace(".json.gz", "." + type + ".gz"));
+  const keep = new Set(order.filter(name => names.has(name)));
+  if (stream === "avatars") {
+    // Старый таймер сохранял картинки чуть позже базы. Только при ротации
+    // бережём первый подходящий архив до следующей базы. Это не доказательство
+    // соответствия для отправки либо восстановления.
+    const ascending = [...files].reverse();
+    for (const [i, main] of retained.entries()) {
+      if (keep.has(order[i])) continue;
+      const next = retained[i - 1]?.created ?? Infinity;
+      const candidate = ascending.find(file => file.created >= main.created && file.created < next &&
+        !keep.has(file.name) && file.name.endsWith(".enc") === main.name.endsWith(".enc"));
+      if (candidate) keep.add(candidate.name);
+    }
+  }
+  files.sort((a, b) => Number(keep.has(b.name)) - Number(keep.has(a.name)));
+}
+
+function rotateSnapshotSet(backupDir, set) {
+  const list = (stream, type, published) => rotationPlan(backupDir,
+    f => f.startsWith("anipulse-" + stream + "-") && (f.endsWith("." + type + ".gz") || f.endsWith("." + type + ".gz.enc")),
+    published);
+  const mains = list("backup", "json", set.main);
+  const journals = list("deletions", "jsonl", set.journal);
+  const images = list("avatars", "tar", set.images);
+  // При одновременном запуске не удалять более свежий журнал или изображения.
+  if (![mains, journals, images].every(files => files[0].published)) {
+    throw new Error("Newer archive detected before snapshot rotation");
+  }
+  const retained = mains.slice(0, MAX_BACKUPS);
+  prioritizePairs(journals, retained, "deletions", "jsonl");
+  prioritizePairs(images, retained, "avatars", "tar");
+  applyRotation(mains);
+  applyRotation(images);
+  applyRotation(journals);
 }
 
 function prepareDeletionJournal({ dataDir, backupDir, deletionJournalFile, key, useEncryption, timestamp }) {
@@ -1179,7 +1238,7 @@ function prepareDeletionJournal({ dataDir, backupDir, deletionJournalFile, key, 
   const outFile = allocateUniqueBackupPath(backupDir, "anipulse-deletions", timestamp, ext);
   const compressed = zlib.gzipSync(Buffer.from(rawText, "utf8"));
   const output = useEncryption ? encryptBackup(compressed, key) : compressed;
-  return { outFile, output };
+  return { outFile, output, journalFile: resolvedJournal, tip: current.tip };
 }
 
 function readSnapshotRevision(dataDir) {
@@ -1231,7 +1290,96 @@ function collectSnapshot(dataDir, journalOptions) {
   throw new Error("Snapshot revision changed during both attempts");
 }
 
+// Основной файл завершает комплект. Общий суффикс резервируем для всех
+// потоков, даже если предыдущая попытка успела записать только журнал.
+function allocateSnapshotSet(backupDir, timestamp) {
+  for (let attempt = 0; attempt < 33; attempt++) {
+    const id = attempt ? timestamp + "-" + crypto.randomBytes(2).toString("hex") : timestamp;
+    const files = {
+      main: path.join(backupDir, "anipulse-backup-" + id + ".json.gz.enc"),
+      journal: path.join(backupDir, "anipulse-deletions-" + id + ".jsonl.gz.enc"),
+      images: path.join(backupDir, "anipulse-avatars-" + id + ".tar.gz.enc"),
+    };
+    if (Object.values(files).every(file => !fs.lstatSync(file, { throwIfNoEntry: false }))) return files;
+  }
+  throw new Error("Cannot allocate snapshot set");
+}
+
+function imageRevisions(db) {
+  return db.users.filter(u => u.customAvatar || u.customBanner).map(u => [
+    u.id, !!u.customAvatar, u.avatarRev, !!u.customBanner, u.bannerRev,
+  ]);
+}
+
+// И опись, и tar получают одни и те же байты. Не переносим оставшиеся
+// на диске старые аватары и посторонние файлы. На диске их не меняем.
+function* captureImages(dataDir, db, hashes) {
+  const folder = path.join(dataDir, "avatars");
+  const names = requiredImages(db);
+  if (names.size > MAX_AVATAR_ARCHIVE_ENTRIES) throw new Error("Too many images");
+  if (names.size && !fs.lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error("avatar_review_required: missing directory");
+  }
+  for (const name of names) {
+    const file = path.join(folder, name);
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat?.isFile() || stat.nlink !== 1 || stat.size > MAX_AVATAR_ENTRY_BYTES) {
+      throw new Error("avatar_review_required: missing or invalid image");
+    }
+    const data = fs.readFileSync(file);
+    hashes[name] = imageHash(data);
+    yield { name, data, mtimeSec: Math.floor(stat.mtimeMs / 1000) };
+  }
+}
+
+// Не держим одновременно все исходники, полный tar и его сжатую копию.
+// Заголовок тот же, что в encryptBackup. Лимит задаёт off-site приёмник.
+async function encryptImages(entries, key) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const chunks = [];
+  let size = 28;
+  await pipeline(Readable.from(tarChunks(entries)), zlib.createGzip(), cipher, async source => {
+    for await (const chunk of source) {
+      size += chunk.length;
+      if (size > MAX_DELIVERY_BYTES) throw new Error("Images exceed delivery limit");
+      chunks.push(chunk);
+    }
+  });
+  return Buffer.concat([iv, cipher.getAuthTag(), ...chunks]);
+}
+
+async function captureSnapshotSet(dataDir, options) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const snapshot = collectSnapshot(dataDir, options);
+    if (!snapshot.journalSnapshot) throw new Error("Missing deletion journal");
+    requireCoreStores(snapshot.bundle, true);
+    const db = validateUsers(snapshot.bundle["users.json"]);
+    const hashes = {};
+    let images, failure;
+    try {
+      images = await encryptImages(captureImages(dataDir, db, hashes), options.key);
+    } catch (error) {
+      failure = error;
+    }
+    // Между чтением базы и последним файлом могла смениться картинка
+    // или исчезнуть сам аккаунт. Повторяем весь снимок, включая журнал.
+    const current = validateUsers(fs.readFileSync(path.join(dataDir, "users.json"), "utf8"));
+    const { journalFile, tip } = snapshot.journalSnapshot;
+    if (!isDeepStrictEqual(imageRevisions(db), imageRevisions(current)) ||
+        readAndVerifyDeletionJournal(journalFile).tip !== tip) continue;
+    if (failure) throw failure;
+    db.backupImageHashes = hashes;
+    snapshot.bundle["users.json"] = JSON.stringify(db);
+    return { ...snapshot, images };
+  }
+  throw new Error("Image revision changed during both attempts");
+}
+
 async function createBackup(options = {}) {
+  if (options.snapshotSet && (!options.requireCore || options.allowUnencrypted)) {
+    throw new Error("Snapshot set requires encrypted core stores");
+  }
   const dataDir = options.dataDir || process.env.ANIPULSE_DATA_DIR || DEFAULT_DATA_DIR;
   const backupDir = options.backupDir || process.env.ANIPULSE_BACKUP_DIR || DEFAULT_BACKUP_DIR;
   const keyFile = options.keyFile !== undefined ? options.keyFile : process.env.ANIPULSE_BACKUP_KEY_FILE;
@@ -1256,26 +1404,29 @@ async function createBackup(options = {}) {
   const key = useEncryption ? loadEncryptionKey(keyFile) : null;
   const timestamp = formatDate();
   const ext = useEncryption ? ".json.gz.enc" : ".json.gz";
-  const backupFile = allocateUniqueBackupPath(backupDir, "anipulse-backup", timestamp, ext);
+  const set = options.snapshotSet ? allocateSnapshotSet(backupDir, timestamp) : null;
+  const backupFile = set?.main ?? allocateUniqueBackupPath(backupDir, "anipulse-backup", timestamp, ext);
 
   console.log(`[Backup] Starting backup from ${dataDir} to ${backupFile}...`);
 
-  const { bundle, journalSnapshot } = collectSnapshot(dataDir, {
+  const journalOptions = {
     applyRetention: retentionMode === "apply",
     dataDir, backupDir, deletionJournalFile: options.deletionJournalFile, key, useEncryption, timestamp,
-  });
+  };
+  const { bundle, journalSnapshot, images } = set
+    ? await captureSnapshotSet(dataDir, journalOptions)
+    : collectSnapshot(dataDir, journalOptions);
 
   if (options.requireCore) {
-    requireCoreStores(bundle, useEncryption);
-    const db = validateUsers(bundle["users.json"]);
-    const required = requiredImages(db);
-    if (required.size) {
-      const present = new Set(existingImages(dataDir));
-      db.backupImageHashes = Object.fromEntries([...required].map(name => {
-        if (!present.has(name)) throw new Error("avatar_review_required: missing image");
-        return [name, imageHash(fs.readFileSync(path.join(dataDir, "avatars", name)))];
-      }));
-      bundle["users.json"] = JSON.stringify(db);
+    if (!set) {
+      requireCoreStores(bundle, useEncryption);
+      const db = validateUsers(bundle["users.json"]);
+      const hashes = {};
+      for (const entry of captureImages(dataDir, db, hashes)) { /* нужна только опись */ }
+      if (Object.keys(hashes).length) {
+        db.backupImageHashes = hashes;
+        bundle["users.json"] = JSON.stringify(db);
+      }
     }
     // При preview сохраняем исходный снимок, но до публикации и ротации
     // проверяем те же даты, которые потребуются при восстановлении.
@@ -1287,23 +1438,33 @@ async function createBackup(options = {}) {
   const jsonStr = JSON.stringify(bundle);
   const compressed = zlib.gzipSync(Buffer.from(jsonStr, "utf8"));
   const output = useEncryption ? encryptBackup(compressed, key) : compressed;
+  if (set) {
+    if (Math.max(output.length, journalSnapshot.output.length) > MAX_DELIVERY_BYTES) {
+      throw new Error("Snapshot exceeds delivery limit");
+    }
+    assertRestoreComplete(dataDir);
+    journalSnapshot.outFile = set.journal;
+  }
   // Готовый журнал публикуем первым. Не ротируем ни один поток при частичной записи.
   if (journalSnapshot) writeFileAtomicSync(journalSnapshot.outFile, journalSnapshot.output, { fsync: true, exclusive: true });
+  if (set) writeFileAtomicSync(set.images, images, { fsync: true, exclusive: true });
   writeFileAtomicSync(backupFile, output, { fsync: true, exclusive: true });
-  if (journalSnapshot) {
+  if (set) {
+    rotateSnapshotSet(backupDir, set);
+  } else {
+    if (journalSnapshot) {
+      rotateBackupStream(
+        backupDir,
+        f => f.startsWith("anipulse-deletions-") && (f.endsWith(".jsonl.gz") || f.endsWith(".jsonl.gz.enc")),
+        journalSnapshot.outFile,
+      );
+    }
     rotateBackupStream(
       backupDir,
-      (f) => f.startsWith("anipulse-deletions-") && (f.endsWith(".jsonl.gz") || f.endsWith(".jsonl.gz.enc")),
-      journalSnapshot.outFile,
+      f => f.startsWith("anipulse-backup-") && (f.endsWith(".json.gz") || f.endsWith(".json.gz.enc")),
+      backupFile,
     );
   }
-  // Ротация основного потока: храним последние MAX_BACKUPS копий.
-  rotateBackupStream(
-    backupDir,
-    (f) => f.startsWith("anipulse-backup-") && (f.endsWith(".json.gz") || f.endsWith(".json.gz.enc")),
-    backupFile,
-  );
-
   console.log("[Backup] Saved " + backupFile + " (files=" + Object.keys(bundle).length + ")");
   return backupFile;
 }
@@ -1322,7 +1483,10 @@ function writeTarOctal(buf, offset, length, value) {
 }
 
 function createTarBuffer(entries) {
-  const chunks = [];
+  return Buffer.concat([...tarChunks(entries)]);
+}
+
+function* tarChunks(entries) {
   for (const { name, data, mtimeSec = Math.floor(Date.now() / 1000) } of entries) {
     if (!AVATAR_ENTRY_RE.test(name)) {
       throw new Error(`Refusing to archive invalid avatar entry name: ${name}`);
@@ -1350,17 +1514,14 @@ function createTarBuffer(entries) {
     header[154] = 0;
     header[155] = 0x20;
 
-    chunks.push(header);
+    yield header;
     if (payload.length > 0) {
-      chunks.push(payload);
+      yield payload;
       const rem = payload.length % 512;
-      if (rem !== 0) {
-        chunks.push(Buffer.alloc(512 - rem, 0));
-      }
+      if (rem !== 0) yield Buffer.alloc(512 - rem, 0);
     }
   }
-  chunks.push(Buffer.alloc(1024, 0)); // end-of-archive two zero blocks
-  return Buffer.concat(chunks);
+  yield Buffer.alloc(1024, 0);
 }
 
 function isZeroBlock(buf, offset) {
@@ -1377,7 +1538,7 @@ function readTarString(buf, offset, length) {
   return buf.toString("utf8", offset, end);
 }
 
-function parseTarBuffer(tarBuf) {
+function parseTarBuffer(tarBuf, { copy = true } = {}) {
   if (!Buffer.isBuffer(tarBuf) || tarBuf.length < 1024 || tarBuf.length % 512 !== 0) {
     throw new Error("Invalid tar archive size");
   }
@@ -1435,9 +1596,10 @@ function parseTarBuffer(tarBuf) {
       throw new Error(`Truncated tar entry data for ${fullName}`);
     }
 
+    const view = tarBuf.subarray(dataStart, dataEnd);
     entries.push({
       name: fullName,
-      data: Buffer.from(tarBuf.subarray(dataStart, dataEnd)),
+      data: copy ? Buffer.from(view) : view,
     });
     if (entries.length > MAX_AVATAR_ARCHIVE_ENTRIES) {
       throw new Error("Avatar archive exceeds maximum allowed entry count");
@@ -1552,6 +1714,12 @@ async function backupAvatars(options = {}) {
   return archiveFile;
 }
 
+function readAvatarPayload(archiveFile, keyFile) {
+  const raw = fs.readFileSync(archiveFile);
+  if (!archiveFile.endsWith(".enc")) return raw;
+  return decryptBackup(raw, loadEncryptionKey(keyFile === undefined ? process.env.ANIPULSE_BACKUP_KEY_FILE : keyFile));
+}
+
 /**
  * Восстанавливает отдельный архив аватаров в `<outDir>/avatars/` с правами 0600.
  * Требует `deletionJournalFile`, проверяет цепочку журнала и требует
@@ -1584,18 +1752,8 @@ function restoreAvatars(archiveFile, options = {}) {
     }
   }
 
-  const raw = fs.readFileSync(archiveFile);
   const encrypted = archiveFile.endsWith(".enc");
-  let compressed;
-  if (encrypted) {
-    const resolvedKeyFile = options.keyFile !== undefined ? options.keyFile : process.env.ANIPULSE_BACKUP_KEY_FILE;
-    const key = loadEncryptionKey(resolvedKeyFile);
-    compressed = decryptBackup(raw, key);
-  } else {
-    compressed = raw;
-  }
-  const tarBuf = zlib.gunzipSync(compressed);
-  const entries = parseTarBuffer(tarBuf);
+  const entries = parseTarBuffer(zlib.gunzipSync(readAvatarPayload(archiveFile, options.keyFile)), { copy: false });
 
   const avatarsOutDir = path.join(resolvedOut, "avatars");
   const required = strict ? requiredImages(db) : null;
@@ -1700,6 +1858,7 @@ function requireArgValue(args, index, flag) {
 if (require.main === module) {
   const USAGE = [
     "Usage:",
+    "  --snapshot-set: create journal, active images and main archive together (requires --require-core)",
     "  --require-core: require encrypted users, sync and donations for snapshot or --verify (always enforced on --restore)",
     "  --restore invalidates sessions and requires a separate --confirm-seq with --withdrawal-register, --withdrawal-review and --withdrawal-count",
     "  node backup.js [--allow-unencrypted] [--key-file <path>] [--data-dir <dir>] [--backup-dir <dir>] [--deletion-journal <path>]",
@@ -1714,6 +1873,7 @@ if (require.main === module) {
   const args = process.argv.slice(2);
   let allowUnencrypted = false;
   let requireCore = false;
+  let snapshotSet = false;
   let backupAvatarsFlag = false;
   let verifyTarget = "";
   let inspectTarget = "";
@@ -1743,6 +1903,8 @@ if (require.main === module) {
         allowUnencrypted = true;
       } else if (arg === "--require-core") {
         requireCore = true;
+      } else if (arg === "--snapshot-set") {
+        snapshotSet = true;
       } else if (arg === "--backup-avatars") {
         backupAvatarsFlag = true;
       } else if (arg === "--verify") {
@@ -1831,6 +1993,7 @@ if (require.main === module) {
     if (correction && (!dataDir || !path.isAbsolute(dataDir))) throw new Error("Invalid correction destination");
     if ((correction || reviewOnly || withdrawalRegister !== undefined || withdrawalReview !== undefined || withdrawalCount !== undefined) &&
         (!standaloneConfirmSeq || !withdrawalRegister || !withdrawalReview || !Number.isSafeInteger(withdrawalCount))) throw new Error("Invalid review");
+    if (snapshotSet && (!requireCore || activeModes)) throw new Error("Invalid snapshot set mode");
     if (activeModes > 1) {
       throw new Error("Usage error: cannot combine multiple action flags");
     }
@@ -1912,7 +2075,7 @@ if (require.main === module) {
         `[Backup] CONFIRM SEQ OK: seq=${res.seq} flagRemoved=${res.flagRemoved}`);
       return;
     }
-    await createBackup({ requireCore, allowUnencrypted, keyFile, dataDir, backupDir, deletionJournalFile: deletionJournalFile || undefined });
+    await createBackup({ snapshotSet, requireCore, allowUnencrypted, keyFile, dataDir, backupDir, deletionJournalFile: deletionJournalFile || undefined });
   })().catch((err) => {
     console.error("[Backup] Fatal error:", backupErrorCategory(err));
     process.exit(1);
