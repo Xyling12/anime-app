@@ -13,6 +13,7 @@
     5. (По флагу -RemoteStat) Read-only проверка прав доступа (stat chmod/owner) на обоих VPS.
 
   Флаг -Strict переводит предупреждения бэклога харденинга ([WARN]) в ошибки ([FAIL]).
+  Флаг -Offline или QA_OFFLINE=1 исключает сетевой аудит зависимостей и несовместим с -RemoteStat.
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File e:\project\project\anime-app\scripts\security-check.ps1
@@ -22,12 +23,18 @@
 param(
   [switch]$Strict,
   [switch]$RemoteStat,
-  [string]$RootDir = (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
+  [string]$RootDir = (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)),
+  [switch]$Offline
 )
 
 $ErrorActionPreference = "Stop"
 $script:Fails = 0
 $script:Warns = 0
+$localOnly = $Offline -or $env:QA_OFFLINE -eq '1'
+if ($localOnly -and $RemoteStat) {
+  Write-Host "[FAIL] -RemoteStat несовместим с -Offline или QA_OFFLINE=1"
+  exit 2
+}
 
 function Write-Ok([string]$Msg)   { Write-Host "  [OK]   $Msg" -ForegroundColor Green }
 function Write-Fail([string]$Msg) { $script:Fails++; Write-Host "  [FAIL] $Msg" -ForegroundColor Red }
@@ -297,26 +304,36 @@ if ($maskedSemgrep.Count -gt 0) {
 }
 
 # Проверка pnpm audit --prod в anipulse-web
-Push-Location $WebRepo
-try {
-  $auditOut = & pnpm.cmd audit --prod --json 2>$null | Out-String
-  if ($auditOut) {
-    $auditJson = $auditOut | ConvertFrom-Json -ErrorAction SilentlyContinue
+if ($localOnly) {
+  Write-Host "  [SKIP] pnpm audit --prod (offline). Сетевой аудит зависимостей не выполнен." -ForegroundColor Yellow
+} else {
+  Push-Location $WebRepo
+  try {
+    $auditOut = & pnpm.cmd audit --prod --json 2>$null | Out-String
+    $auditExit = $LASTEXITCODE
+    $auditJson = $auditOut | ConvertFrom-Json -ErrorAction Stop
     $meta = $auditJson.metadata.vulnerabilities
-    if ($meta) {
-      $critHigh = ([int]$meta.critical) + ([int]$meta.high)
-      $modLow   = ([int]$meta.moderate) + ([int]$meta.low)
-      if ($critHigh -gt 0) {
-        Write-Fail "anipulse-web pnpm audit: critical=$($meta.critical), high=$($meta.high), moderate=$($meta.moderate)"
-      } elseif ($modLow -gt 0) {
-        Write-Finding "anipulse-web pnpm audit: 0 high/critical, но есть moderate=$($meta.moderate), low=$($meta.low)"
-      } else {
-        Write-Ok "anipulse-web pnpm audit: 0 известных уязвимостей в prod-зависимостях"
-      }
+    foreach ($level in 'critical', 'high', 'moderate', 'low') {
+      if ($meta.$level -isnot [int] -and $meta.$level -isnot [long]) { throw 'audit_incomplete' }
+      if ($meta.$level -lt 0) { throw 'audit_invalid' }
     }
+    $critHigh = $meta.critical + $meta.high
+    $modLow = $meta.moderate + $meta.low
+    if ($auditJson.error -or ($auditExit -ne 0 -and $critHigh -eq 0 -and $modLow -eq 0)) {
+      throw 'audit_unavailable'
+    }
+    if ($critHigh -gt 0) {
+      Write-Fail "anipulse-web pnpm audit: critical=$($meta.critical), high=$($meta.high), moderate=$($meta.moderate), low=$($meta.low)"
+    } elseif ($modLow -gt 0) {
+      Write-Finding "anipulse-web pnpm audit: 0 high/critical, но есть moderate=$($meta.moderate), low=$($meta.low)"
+    } else {
+      Write-Ok "anipulse-web pnpm audit: 0 известных уязвимостей в prod-зависимостях"
+    }
+  } catch {
+    Write-Fail "anipulse-web pnpm audit: audit_unavailable. Не получен корректный отчёт."
+  } finally {
+    Pop-Location
   }
-} finally {
-  Pop-Location
 }
 
 if ($RemoteStat) {

@@ -308,6 +308,20 @@ function requireCoreStores(bundle, encrypted) {
   }
 }
 
+// Строгое восстановление не должно подмешивать переписку, оценки или
+// диагностику из другой копии. Ничего не удаляем из каталога назначения.
+function checkRestoreTarget(bundle, outDir) {
+  for (const name of INCLUDED_DATA_FILES) {
+    const stat = fs.lstatSync(path.join(outDir, name), { throwIfNoEntry: false });
+    if (!stat) continue;
+    // Для повторного восстановления очередь сверяется с журналом ниже.
+    const covered = Object.hasOwn(bundle, name) || name === "tg-revocations.json";
+    if (!covered || !stat.isFile() || stat.nlink !== 1) {
+      throw new Error("restore_target_conflict: " + name);
+    }
+  }
+}
+
 function verifyBackup(backupFile, options = {}) {
   const { bundle, encrypted, totalBytes } = readBackupBundle(backupFile, options);
   if (options.requireCore) requireCoreStores(bundle, encrypted);
@@ -536,6 +550,7 @@ function restoreBackup(backupFile, options = {}) {
   const { bundle, encrypted } = readBackupBundle(backupFile, options);
   if (options.requireCore) requireCoreStores(bundle, encrypted);
   const { entriesToRestore, skipped } = validateAndCollectBundleEntries(bundle, resolvedOut, "restore");
+  if (options.requireCore) checkRestoreTarget(bundle, resolvedOut);
   // Осмотр остаётся точной копией. При восстановлении не возвращаем данные
   // с истёкшим сроком даже из снимков до введения ограничений.
   const restoredAt = Date.now();
@@ -719,7 +734,7 @@ async function triggerPreBackupFlush(dataDir) {
     if (err && err.code === "ENOENT") {
       return { attempted: false, ok: false, reason: "no_token_file" };
     }
-    console.warn(`[Backup] Could not read ${tokenFile}: ${err.message}; continuing offline`);
+    console.warn("[Backup] Pre-backup flush configuration unavailable; continuing offline");
     return { attempted: false, ok: false, reason: err.code || "read_error" };
   }
 
@@ -768,7 +783,7 @@ async function triggerPreBackupFlush(dataDir) {
       req.destroy(new Error("timeout"));
     });
     req.on("error", (err) => {
-      console.warn(`[Backup] Pre-backup loopback flush skipped (${err.code || err.message}); continuing`);
+      console.warn("[Backup] Pre-backup loopback flush failed; continuing");
       resolve({ attempted: true, ok: false, reason: err.code || err.message });
     });
     req.end();
@@ -923,7 +938,15 @@ async function createBackup(options = {}) {
     dataDir, backupDir, deletionJournalFile: options.deletionJournalFile, key, useEncryption, timestamp,
   });
 
-  if (options.requireCore) requireCoreStores(bundle, useEncryption);
+  if (options.requireCore) {
+    requireCoreStores(bundle, useEncryption);
+    // При preview сохраняем исходный снимок, но до публикации и ротации
+    // проверяем те же даты, которые потребуются при восстановлении.
+    if (retentionMode === "preview") {
+      const now = Date.now();
+      for (const [file, raw] of Object.entries(bundle)) archiveContent(file, raw, now);
+    }
+  }
   const jsonStr = JSON.stringify(bundle);
   const compressed = zlib.gzipSync(Buffer.from(jsonStr, "utf8"));
   const output = useEncryption ? encryptBackup(compressed, key) : compressed;
@@ -1220,6 +1243,21 @@ function restoreAvatars(archiveFile, options = {}) {
   };
 }
 
+// Исключения JSON, файловой системы и архиватора могут содержать фрагменты
+// данных, пути и пользовательский ввод. В журнал выводим только категорию.
+function backupErrorCategory(err) {
+  if (err instanceof SyntaxError) return "invalid_json";
+  if (["ENOENT", "EACCES", "EPERM", "ENOSPC", "EROFS", "EIO"].includes(err?.code)) return err.code;
+  const message = String(err?.message || "");
+  if (message.startsWith("restore_target_conflict:")) return "restore_target_conflict";
+  if (/retention_timestamp|report retention|invalid_timestamp/i.test(message)) return "retention_review_required";
+  if (/journal|deletion.tip|deletions.complete/i.test(message)) return "check_deletion_journal";
+  if (/seq|pause|incomplete restore/i.test(message)) return "check_registration_state";
+  if (/key|encrypt|authenticate|decrypt/i.test(message)) return "check_key_and_archive";
+  if (/users\.json|sync\.json|donations\.json|обязательные данные/i.test(message)) return "invalid_core";
+  return "backup_failed";
+}
+
 function requireArgValue(args, index, flag) {
   const next = args[index + 1];
   if (!next || next.startsWith("--")) {
@@ -1347,7 +1385,7 @@ if (require.main === module) {
       throw new Error("Usage error: --inspect, --restore, and --restore-avatars require --out-dir <dir>");
     }
   } catch (err) {
-    console.error(`[Backup] ${err.message}\n${USAGE}`);
+    console.error("[Backup] Usage error\n" + USAGE);
     process.exit(1);
   }
 
@@ -1408,12 +1446,13 @@ if (require.main === module) {
     }
     await createBackup({ requireCore, allowUnencrypted, keyFile, dataDir, backupDir, deletionJournalFile: deletionJournalFile || undefined });
   })().catch((err) => {
-    console.error("[Backup] Fatal error:", err && err.message ? err.message : err);
+    console.error("[Backup] Fatal error:", backupErrorCategory(err));
     process.exit(1);
   });
 }
 
 module.exports = {
+  backupErrorCategory,
   assertRestoreComplete,
   createBackup,
   backupAvatars,

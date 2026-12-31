@@ -972,6 +972,7 @@ export async function runBackupRestoreDrill(options = {}) {
   let reconciliation = null;
   const httpErrors = [];
   let drillError = null;
+  let drillCategory = 'drill_failed';
 
   try {
     if (resolvedSource.mode === 'archive') {
@@ -1191,7 +1192,11 @@ export async function runBackupRestoreDrill(options = {}) {
 
     reconciliation = reconcileAggregates({ fileAggregates, gatewaySummary });
   } catch (err) {
-    drillError = err instanceof Error ? err.message : String(err);
+    // У старых комплектов шлюза ещё нет классификатора. Даже там исключение
+    // JSON не должно переносить содержимое снимка в отчёт.
+    drillCategory = err instanceof SyntaxError ? 'invalid_json' :
+      (backup.backupErrorCategory?.(err) ?? 'drill_failed');
+    drillError = err instanceof SyntaxError ? drillCategory : (err?.message || drillCategory);
   } finally {
     const tCleanup0 = performance.now();
     await stopChildCleanly(child);
@@ -1212,6 +1217,7 @@ export async function runBackupRestoreDrill(options = {}) {
 
   if (drillError) {
     const err = new Error(drillError);
+    err.drillCategory = drillCategory;
     err.cleanup = cleanup;
     throw err;
   }
@@ -1345,7 +1351,7 @@ if (isMain) {
     // Дождаться полной записи JSON в канал даже при медленном чтении отчёта.
     process.exitCode = result.ok ? 0 : 1;
   })().catch((err) => {
-    console.error(`[ops-backup-drill] Ошибка: ${err && err.message ? err.message : err}`);
+    console.error('[ops-backup-drill] Ошибка:', err?.drillCategory || 'check_inputs');
     process.exitCode = 1;
   });
 }

@@ -77,7 +77,7 @@ export function buildQ1Plan(opts = {}) {
     {
       name: 'pipeline-tests',
       cwd: appRoot,
-      cmd: [process.execPath, '--test', 'scripts/q1-verify.test.mjs'],
+      cmd: [process.execPath, '--test', 'scripts/q1-verify.test.mjs', 'scripts/security-check.test.mjs'],
     },
     {
       name: 'inventory-tests',

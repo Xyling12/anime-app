@@ -22,6 +22,7 @@ test('q1-verify не включает Gradle, APK, выкладку и внеш�
   const flatCmd = steps.map((s) => s.cmd.join(' ')).join('\n');
   assert.doesNotMatch(flatCmd, /gradlew|assemble|adb|deploy|publish|qa-canary|ssh/i);
   assert.ok(steps.some((s) => s.name === 'inventory-and-links'));
+  assert.ok(steps.find(s => s.name === 'pipeline-tests').cmd.includes('scripts/security-check.test.mjs'));
   assert.ok(steps.some((s) => s.name === 'pre-commit-hooks'));
   assert.ok(steps.some((s) => s.name === 'r1-backup-restore'));
   assert.ok(steps.some((s) => s.name === 'q2-deletion-replay'));

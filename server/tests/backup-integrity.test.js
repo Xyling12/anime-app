@@ -7,7 +7,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const { test } = require('node:test');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const {
   createBackup, backupAvatars, restoreAvatars, verifyBackup, restoreBackup, confirmSeqFloor, encryptBackup,
 } = require('../backup');
@@ -32,6 +32,99 @@ function fixture(t) {
     dest: { outDir, keyFile, deletionJournalFile, expectedDeletionTip: tip },
   };
 }
+
+function coreFixture(t) {
+  const { src, dest, root } = fixture(t);
+  fs.writeFileSync(path.join(src.dataDir, 'sync.json'), '{"users":{}}');
+  fs.writeFileSync(path.join(src.dataDir, 'donations.json'), '{"operations":{},"history":[]}');
+  return { src: { ...src, requireCore: true }, dest: { ...dest, requireCore: true }, root };
+}
+
+test('Q2: DR не смешивает чужие данные с восстановленным снимком, отказ до первой записи', async t => {
+  const { src, dest } = coreFixture(t);
+  const archive = await createBackup(src);
+  fs.mkdirSync(dest.outDir);
+  const users = path.join(dest.outDir, 'users.json');
+  const old = '{"seq":71,"users":[]}';
+  fs.writeFileSync(users, old);
+  for (const name of ['dms.json', 'friends.json', 'admin-audit.jsonl.1', 'bug-reports.jsonl']) {
+    const file = path.join(dest.outDir, name);
+    fs.writeFileSync(file, '{}');
+    assert.throws(() => restoreBackup(archive, dest), /restore_target_conflict/);
+    assert.equal(fs.readFileSync(users, 'utf8'), old);
+    assert.equal(fs.readFileSync(file, 'utf8'), '{}');
+    assert.deepEqual(fs.readdirSync(dest.outDir).sort(), [name, 'users.json'].sort());
+    fs.unlinkSync(file);
+  }
+  assert.equal(restoreBackup(archive, dest).seqFloor, 71);
+  assert.equal(restoreBackup(archive, dest).seqFloor, 71);
+});
+
+test('Q2: DR не вытесняет пригодный комплект снимком, который нельзя восстановить из-за даты', async t => {
+  const { src } = coreFixture(t);
+  const file = path.join(src.dataDir, 'admin-audit.jsonl');
+  const line = JSON.stringify({ ts: Date.now() - 31 * 86400000 }) + '\n';
+  fs.writeFileSync(file, line);
+  for (let n = 0; n < 14; n++) await createBackup({ ...src, retentionMode: 'preview' });
+  const before = fs.readdirSync(src.backupDir).sort();
+  const malformed = JSON.stringify({ ts: Math.floor(Date.now() / 1000) }) + '\n';
+  fs.writeFileSync(file, malformed);
+  await assert.rejects(createBackup({ ...src, retentionMode: 'preview' }), /review_required/);
+  assert.deepEqual(fs.readdirSync(src.backupDir).sort(), before);
+  assert.equal(fs.readFileSync(file, 'utf8'), malformed);
+  for (const name of before.filter(n => n.startsWith('anipulse-backup-'))) {
+    assert.ok(verifyBackup(path.join(src.backupDir, name), src).ok);
+  }
+});
+
+test('Q2: DR отказывает с чужим ключом, с копией ключа восстанавливает без исходного файла', async t => {
+  const { src, dest, root } = coreFixture(t);
+  const archive = await createBackup(src);
+  const journal = path.join(src.backupDir, fs.readdirSync(src.backupDir).find(n => n.startsWith('anipulse-deletions-')));
+  const other = path.join(root, 'other.key');
+  const copy = path.join(root, 'copy.key');
+  fs.writeFileSync(other, crypto.randomBytes(32));
+  fs.copyFileSync(src.keyFile, copy);
+  fs.unlinkSync(src.keyFile);
+  const live = path.join(root, 'state', 'account-deletions.jsonl');
+  const command = (key, action) => spawnSync(process.execPath, [
+    require.resolve('../backup'), action, archive, '--key-file', key, '--require-core',
+    ...(action === '--restore' ? ['--out-dir', dest.outDir, '--deletion-journal', journal,
+      '--expected-deletion-tip', dest.expectedDeletionTip, '--out-deletion-journal', live] : []),
+  ], { encoding: 'utf8', windowsHide: true });
+  for (const action of ['--verify', '--restore']) {
+    const result = command(other, action);
+    assert.equal(result.status, 1);
+    assert.ok(result.stderr.includes('check_key_and_archive'));
+    assert.ok(!result.stderr.includes(other));
+    assert.equal(fs.existsSync(dest.outDir), false);
+    assert.equal(fs.existsSync(live), false);
+  }
+  assert.equal(command(copy, '--verify').status, 0);
+  assert.equal(command(copy, '--restore').status, 0);
+  assert.equal(readAndVerifyDeletionJournal(live).tip, dest.expectedDeletionTip);
+  const db = JSON.parse(fs.readFileSync(path.join(dest.outDir, 'users.json')));
+  assert.deepEqual(db.users.map(u => u.id), [2, 3, 4]);
+  assert.equal(db.seq, 50);
+});
+
+test('Q2: DR при ошибке JSON в архиве обе команды завершаются без фрагментов данных', t => {
+  const { src, root } = coreFixture(t);
+  const archive = path.join(root, 'anipulse-backup-2026-01-01_00-00.json.gz.enc');
+  const marker = 'Q2_PRIVATE';
+  const bundle = { 'users.json': marker, 'sync.json': '{"users":{}}',
+    'donations.json': '{"operations":{},"history":[]}' };
+  fs.writeFileSync(archive, encryptBackup(zlib.gzipSync(JSON.stringify(bundle)), fs.readFileSync(src.keyFile)));
+  const result = [
+    [require.resolve('../backup'), '--verify', archive, '--require-core'],
+    [require.resolve('../../scripts/ops-backup-drill.mjs'), '--source', archive, '--tmp-dir', root, '--json'],
+  ].map(args => {
+    const run = spawnSync(process.execPath, [...args, '--key-file', src.keyFile], { encoding: 'utf8', windowsHide: true });
+    const output = run.stdout + run.stderr;
+    return [run.status, output.includes(marker), output.includes('invalid_json')];
+  });
+  assert.deepEqual(result, [[1, false, true], [1, false, true]]);
+});
 
 test('DR: обязательное ядро — шифрование, история и операции поддержки до публикации и восстановления', async t => {
   const { src, dest, root, usersFile } = fixture(t);
