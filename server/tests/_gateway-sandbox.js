@@ -65,8 +65,8 @@ async function sandbox(t, { source, users } = {}) {
     await start(delay);
   }
 
-  function send(route, auth, payload, method = payload === undefined ? 'GET' : 'POST') {
-    const headers = { 'Content-Type': 'application/json' };
+  function send(route, auth, payload, method = payload === undefined ? 'GET' : 'POST', extraHeaders = {}) {
+    const headers = { 'Content-Type': 'application/json', ...extraHeaders };
     if (auth) headers.Authorization = 'Bearer ' + auth;
     return fetch(base + route, {
       method,
@@ -87,7 +87,7 @@ async function sandbox(t, { source, users } = {}) {
     assert.equal(typeof registered.token, 'string');
     return registered.token;
   }
-  return { api, send, register, restart };
+  return { api, send, register, restart, dataDir: dir };
 }
 
 module.exports = { sandbox, loopback };

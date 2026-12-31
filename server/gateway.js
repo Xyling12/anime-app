@@ -2531,9 +2531,17 @@ function requestedSyncSlot(user, parsedUrl, body) {
   return ids.every(id => !id || id === slot.profileId) ? slot : null;
 }
 
+// Проверяем именно владельца локальных данных. Cookie может уже принадлежать
+// другой вкладке. Для старых приложений с отдельным токеном заголовок необязателен.
+function matchesCollectionOwner(req, userId) {
+  const owner = req.headers['x-anipulse-owner'];
+  return owner === undefined ? !extractAuthToken(req).viaCookie : owner === String(userId);
+}
+
 async function handleSync(req, res) {
   const user = authUser(req);
   if (!user) return jsonRes(res, 401, { error: 'auth' });
+  if (!matchesCollectionOwner(req, user.id)) return jsonRes(res, 409, { error: 'account_changed' });
   const parsedUrl = new URL(req.url, 'http://local');
   const resolveEntry = (store, { profileId, slotKey }) => {
     store.users = store.users || {};
@@ -2554,6 +2562,7 @@ async function handleSync(req, res) {
   if (deletingUserIds.has(user.id)) return jsonRes(res, 409, { error: 'account_deleting' });
   if (tooMany(userActionHits, 'sync:' + user.id, 180, 60 * 60 * 1000)) return jsonRes(res, 429, { error: 'rate limit' });
   const body = await readBody(req, SYNC_MAX_BODY);
+  if (verifyToken(extractAuthToken(req).token) !== user.id) return jsonRes(res, 401, { error: 'auth' });
   if (req._bodyTooLarge) return jsonRes(res, 413, { error: 'payload too large' });
   if (deletingUserIds.has(user.id)) return jsonRes(res, 409, { error: 'account_deleting' });
   // Перечитываем актуального пользователя ПОСЛЕ await (без зомби-фолбэка `|| user`).
@@ -4722,13 +4731,21 @@ async function handleImportShikimori(req, res) {
   if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
   if (deletingUserIds.has(user.id)) return jsonRes(res, 409, { error: 'account_deleting' });
   if (isBanned(user)) return jsonRes(res, 403, { error: banMessage(user) });
+  const { token, viaCookie } = extractAuthToken(req);
+  const b = await readBody(req, 8192);
+  if ((viaCookie || b?.expectedUserId !== undefined) && b?.expectedUserId !== user.id) {
+    return jsonRes(res, 409, { error: 'account_changed' });
+  }
+  // Импорт ждёт внешнего ответа. Отозванная за это время сессия не даёт
+  // права на следующий запрос и запись в коллекцию.
+  const stillSignedIn = () => verifyToken(token) === user.id;
+  if (!stillSignedIn()) return jsonRes(res, 401, { error: 'auth' });
   if (!supporterPublicInfo(user).plusActive) {
     return jsonRes(res, 403, { error: 'Импорт списка с Shikimori доступен со статусом «Хранитель»' });
   }
   if (tooMany(userActionHits, 'imp-shiki:' + user.id, 3, 10 * 60 * 1000)) {
     return jsonRes(res, 429, { error: 'Подождите несколько минут перед повторным импортом' });
   }
-  const b = await readBody(req, 8192);
   const rawNick = String(b && b.nickname || '').trim();
   if (!/^[A-Za-z0-9_.\- ]{2,40}$/.test(rawNick)) {
     return jsonRes(res, 400, { error: 'Укажите корректный ник на Shikimori (от 2 до 40 символов)' });
@@ -4743,6 +4760,7 @@ async function handleImportShikimori(req, res) {
   let shikiUser;
   try {
     await shikiTurn();
+    if (!stillSignedIn()) return jsonRes(res, 401, { error: 'auth' });
     const uResp = await fetchFollow(`${UPSTREAMS.shikimori}/api/users/${encodeURIComponent(rawNick)}`, {
       headers: { Accept: 'application/json' },
       maxBytes: 128 * 1024,
@@ -4762,6 +4780,7 @@ async function handleImportShikimori(req, res) {
   let rates;
   try {
     await shikiTurn();
+    if (!stillSignedIn()) return jsonRes(res, 401, { error: 'auth' });
     const rResp = await fetchFollow(`${UPSTREAMS.shikimori}/api/users/${shikiId}/anime_rates?limit=500&censored=false`, {
       headers: { Accept: 'application/json' },
       maxBytes: 2 * 1024 * 1024,
@@ -4785,6 +4804,7 @@ async function handleImportShikimori(req, res) {
   const nowMs = Date.now();
   // Перечитываем актуального пользователя ПОСЛЕ внешних await (без зомби-фолбэка `|| user`).
   if (deletingUserIds.has(user.id)) return jsonRes(res, 409, { error: 'account_deleting' });
+  if (!stillSignedIn()) return jsonRes(res, 401, { error: 'auth' });
   const liveUser = loadUsersReadOnly()._byId.get(user.id);
   if (!liveUser || isBanned(liveUser)) return jsonRes(res, 401, { error: 'Не авторизован' });
   const slot = requestedSyncSlot(liveUser, parsedUrl, b);
@@ -4853,6 +4873,7 @@ async function handleImportShikimori(req, res) {
   return jsonRes(res, 200, {
     ok: true,
     profileId,
+    ...(viaCookie || b.expectedUserId !== undefined ? { userId: user.id } : {}),
     nick: sanitizeText(shikiUser.nickname || rawNick, 60),
     imported,
     skipped,
@@ -5918,6 +5939,7 @@ async function handleProfileExport(req, res) {
   const user = authUser(req);
   if (!user) return jsonRes(res, 401, { error: 'auth' });
   if (req.method !== 'GET') return jsonRes(res, 405, { error: 'method' });
+  if (!matchesCollectionOwner(req, user.id)) return jsonRes(res, 409, { error: 'account_changed' });
   if (tooMany(userActionHits, 'export:' + user.id, 15, 10 * 60 * 1000)) {
     return jsonRes(res, 429, { error: 'Слишком много экспортов, подождите пару минут' });
   }
@@ -5943,6 +5965,7 @@ async function handleProfileExport(req, res) {
   return jsonRes(res, 200, {
     ok: true,
     exportedAt: new Date().toISOString(),
+    ...(req.headers['x-anipulse-owner'] !== undefined ? { userId: user.id } : {}),
     nick: fullUser.nick,
     profileId,
     favorites,
@@ -6053,7 +6076,7 @@ async function route(req, res) {
   if (isAllowedOrigin(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Credentials', 'true');
-    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-AniPulse-Client');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-AniPulse-Client, X-AniPulse-Owner');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
     res.setHeader('Access-Control-Expose-Headers', 'X-Session-Cookie, Retry-After');
     res.setHeader('Access-Control-Max-Age', '86400');

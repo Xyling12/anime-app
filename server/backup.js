@@ -742,23 +742,51 @@ function restoreBackup(backupFile, options = {}) {
 
 // Сверка вне каталога восстановления. В приложение не передаются письма,
 // контакты или данные автора обращения. Содержимое файла не пишем в журнал.
+function readWithdrawalFile(dir, file) {
+  if (typeof file !== "string" || !path.isAbsolute(file)) throw new Error("withdrawal_review_required");
+  const relative = path.relative(fs.realpathSync(dir), fs.realpathSync(file));
+  const link = fs.lstatSync(file);
+  if (!link.isFile() || link.nlink !== 1 ||
+      !(relative.startsWith(".." + path.sep) || path.isAbsolute(relative))) throw new Error("withdrawal_review_required");
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.dev !== link.dev || stat.ino !== link.ino ||
+        stat.size > 8 * 1024 * 1024 || (process.platform !== "win32" && (stat.mode & 0o077) !== 0)) {
+      throw new Error("withdrawal_review_required");
+    }
+    return JSON.parse(fs.readFileSync(fd, "utf8"));
+  } finally { fs.closeSync(fd); }
+}
+
+// Только сверка. Письмо не даёт разрешения менять данные аккаунта.
+function withdrawalMatchesUser(scope, user) {
+  switch (scope) {
+    case "unlink_telegram":
+      return ["telegramId", "telegramUsername", "telegramLinkedAt"].every(k => !Object.hasOwn(user, k));
+    case "unlink_vk":
+    case "unlink_yandex":
+      return user.linked === undefined || (user.linked !== null && typeof user.linked === "object" &&
+        !Array.isArray(user.linked) && !Object.hasOwn(user.linked, scope.slice(7)));
+    case "disable_telegram_push": return user.telegramPushEnabled === false;
+    case "manual": return true;
+    default: return false;
+  }
+}
+
 function verifyWithdrawalReview(dir, flag, db, journal, targetSeq, options) {
-  const { withdrawalReview, withdrawalCount } = options;
+  const { withdrawalReview, withdrawalRegister, withdrawalCount } = options;
   const fail = () => { throw new Error("withdrawal_review_required"); };
   if (!flag.restoreReceipt && !flag.withdrawalReviewId) {
-    if (withdrawalReview !== undefined || withdrawalCount !== undefined) fail();
+    if (withdrawalReview !== undefined || withdrawalRegister !== undefined ||
+        withdrawalCount !== undefined || options.reviewOnly) fail();
     return;
   }
-  if (!flag.withdrawalReviewId || typeof withdrawalReview !== "string" ||
-      !path.isAbsolute(withdrawalReview) || !Number.isSafeInteger(withdrawalCount) || withdrawalCount < 0) fail();
-  let review;
+  if (!flag.withdrawalReviewId || !Number.isSafeInteger(withdrawalCount) || withdrawalCount < 0) fail();
+  let review, register;
   try {
-    const stat = fs.lstatSync(withdrawalReview);
-    const relative = path.relative(fs.realpathSync(dir), fs.realpathSync(withdrawalReview));
-    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 8 * 1024 * 1024 ||
-        (process.platform !== "win32" && (stat.mode & 0o077) !== 0) ||
-        !(relative.startsWith(".." + path.sep) || path.isAbsolute(relative))) fail();
-    review = JSON.parse(fs.readFileSync(withdrawalReview, "utf8"));
+    register = readWithdrawalFile(dir, withdrawalRegister);
+    review = readWithdrawalFile(dir, withdrawalReview);
   } catch { fail(); }
   const exact = (obj, fields) => obj && typeof obj === "object" && !Array.isArray(obj) &&
     Object.keys(obj).length === fields.length && fields.every(k => Object.hasOwn(obj, k));
@@ -767,23 +795,38 @@ function verifyWithdrawalReview(dir, flag, db, journal, targetSeq, options) {
       !Number.isSafeInteger(review.reviewedAt) || review.reviewedAt < flag.pausedAt ||
       review.reviewedAt > Date.now() || !Array.isArray(review.entries) ||
       review.entries.length !== withdrawalCount) fail();
+  if (!exact(register, ["restoreId", "checkedAt", "entries"]) ||
+      register.restoreId !== flag.withdrawalReviewId || !Number.isSafeInteger(register.checkedAt) ||
+      register.checkedAt < flag.pausedAt || register.checkedAt > review.reviewedAt ||
+      !Array.isArray(register.entries) || register.entries.length !== withdrawalCount) fail();
   if (!journal || journal.tip !== flag.journalTip || db.lastDeletionEventSeq !== journal.tipSeq) fail();
   const seen = new Set();
-  const active = new Set(db.users.map(u => u.id));
-  const removed = new Set(journal.entries.map(e => e.userId));
+  const active = new Map(db.users.map(u => [u.id, u]));
+  const removed = new Map(journal.entries.map(e => [e.userId, e.deletedAt]));
+  const scopes = new Set(["delete_account", "unlink_telegram", "unlink_vk", "unlink_yandex", "disable_telegram_push", "manual"]);
   // Письма и журнал независимы. Даже при нуле обращений нельзя открывать
   // восстановленную базу, если в неё снова попал удалённый аккаунт.
-  for (const id of removed) if (active.has(id)) fail();
+  for (const id of removed.keys()) if (active.has(id)) fail();
   for (const [i, entry] of review.entries.entries()) {
-    if (!exact(entry, ["seq", "userId", "receivedAt", "result"]) || entry.seq !== i + 1 ||
+    if (!exact(entry, ["seq", "userId", "receivedAt", "scope", "result"]) || entry.seq !== i + 1 ||
         !Number.isSafeInteger(entry.userId) || entry.userId < 1 || entry.userId > targetSeq ||
         !Number.isSafeInteger(entry.receivedAt) || entry.receivedAt < 1 || entry.receivedAt > review.reviewedAt) fail();
-    const request = entry.userId + ":" + entry.receivedAt;
+    const ticket = register.entries[i];
+    if (!exact(ticket, ["seq", "userId", "receivedAt", "scope", "verified"]) ||
+        ticket.verified !== true || ticket.seq !== entry.seq || ticket.userId !== entry.userId ||
+        ticket.scope !== entry.scope || !scopes.has(ticket.scope) ||
+        ticket.receivedAt !== entry.receivedAt || ticket.receivedAt > register.checkedAt) fail();
+    const request = entry.userId + ":" + entry.receivedAt + ":" + entry.scope;
     if (seen.has(request)) fail();
     seen.add(request);
-    if (entry.result === "deleted") {
-      if (active.has(entry.userId) || !removed.has(entry.userId)) fail();
-    } else if (entry.result !== "reconciled" || !active.has(entry.userId) || removed.has(entry.userId)) fail();
+    if (removed.has(entry.userId)) {
+      // Самостоятельное удаление после обращения может сделать отвязку
+      // неактуальной. Не выдаём такой отзыв за запрос на удаление аккаунта.
+      const expected = ticket.scope === "delete_account" ? "deleted" : "superseded_by_deletion";
+      const at = removed.get(entry.userId);
+      if (entry.result !== expected || at < entry.receivedAt || at > review.reviewedAt) fail();
+    } else if (entry.result !== "reconciled" || !active.has(entry.userId) ||
+        !withdrawalMatchesUser(ticket.scope, active.get(entry.userId))) fail();
   }
 }
 
@@ -812,6 +855,7 @@ function confirmSeqFloor(dataDir, seq, options = {}) {
     throw new Error(`--confirm-seq (${targetSeq}) is lower than current users.json floor (${existingFloor})`);
   }
   verifyWithdrawalReview(resolvedDir, flag, db, journal, targetSeq, options);
+  if (options.reviewOnly) return { ok: true, flagRemoved: false };
   db.seq = Math.max(existingFloor, targetSeq);
   writeFileAtomicSync(usersFile, JSON.stringify(db), { encoding: "utf8", fsync: true });
 
@@ -1390,14 +1434,14 @@ if (require.main === module) {
   const USAGE = [
     "Usage:",
     "  --require-core: require encrypted users, sync and donations for snapshot or --verify (always enforced on --restore)",
-    "  --restore invalidates sessions and requires a separate --confirm-seq with --withdrawal-review and --withdrawal-count",
+    "  --restore invalidates sessions and requires a separate --confirm-seq with --withdrawal-register, --withdrawal-review and --withdrawal-count",
     "  node backup.js [--allow-unencrypted] [--key-file <path>] [--data-dir <dir>] [--backup-dir <dir>] [--deletion-journal <path>]",
     "  node backup.js --backup-avatars [--allow-unencrypted] [--key-file <path>] [--data-dir <dir>] [--backup-dir <dir>]",
     "  node backup.js --verify <archive> [--key-file <path>]",
     "  node backup.js --inspect <archive> --out-dir <tmpDir> [--key-file <path>]",
     "  node backup.js --restore <archive> --out-dir <dir> [--key-file <path>] --deletion-journal <path> (--expected-deletion-tip <seq:hash> | --confirm-deletions-complete-as-of <ts>) [--out-deletion-journal <path>] [--min-seq <N>] [--invalidate-sessions]",
     "  node backup.js --restore-avatars <archive> --out-dir <dir> [--key-file <path>] --deletion-journal <path> (--expected-deletion-tip <seq:hash> | --confirm-deletions-complete-as-of <ts>) [--out-deletion-journal <path>]",
-    "  node backup.js --confirm-seq <N> [--data-dir <dir>] [--out-deletion-journal <path>] [--withdrawal-review <absolute-file> --withdrawal-count <N>]",
+    "  node backup.js (--check-withdrawals <N> | --confirm-seq <N>) [--data-dir <dir>] [--out-deletion-journal <path>] [--withdrawal-register <absolute-file> --withdrawal-review <absolute-file> --withdrawal-count <N>]",
   ].join("\n");
 
   const args = process.argv.slice(2);
@@ -1418,6 +1462,8 @@ if (require.main === module) {
   let confirmDeletionsCompleteAsOf = "";
   let minSeq;
   let confirmSeq;
+  let reviewOnly = false;
+  let withdrawalRegister;
   let withdrawalReview;
   let withdrawalCount;
   let invalidateSessions = true;
@@ -1470,14 +1516,21 @@ if (require.main === module) {
       } else if (arg === "--min-seq") {
         minSeq = requireArgValue(args, i, "--min-seq");
         i++;
+      } else if (arg === "--withdrawal-register") {
+        if (withdrawalRegister !== undefined) throw new Error("Invalid register");
+        withdrawalRegister = requireArgValue(args, i++, arg);
       } else if (arg === "--withdrawal-review") {
+        if (withdrawalReview !== undefined) throw new Error("Invalid review");
         withdrawalReview = requireArgValue(args, i++, arg);
       } else if (arg === "--withdrawal-count") {
+        if (withdrawalCount !== undefined) throw new Error("Invalid count");
         const count = requireArgValue(args, i++, arg);
         if (!/^(0|[1-9][0-9]*)$/.test(count)) throw new Error("Invalid count");
         withdrawalCount = Number(count);
-      } else if (arg === "--confirm-seq") {
-        confirmSeq = requireArgValue(args, i, "--confirm-seq");
+      } else if (arg === "--confirm-seq" || arg === "--check-withdrawals") {
+        if (confirmSeq !== undefined) throw new Error("Invalid mode");
+        reviewOnly = arg === "--check-withdrawals";
+        confirmSeq = requireArgValue(args, i, arg);
         i++;
       } else if (arg === "--invalidate-sessions") {
         invalidateSessions = true;
@@ -1500,8 +1553,8 @@ if (require.main === module) {
       Boolean(backupAvatarsFlag),
       standaloneConfirmSeq,
     ].filter(Boolean).length;
-    if ((withdrawalReview !== undefined || withdrawalCount !== undefined) &&
-        (!standaloneConfirmSeq || !withdrawalReview || !Number.isSafeInteger(withdrawalCount))) throw new Error("Invalid review");
+    if ((reviewOnly || withdrawalRegister !== undefined || withdrawalReview !== undefined || withdrawalCount !== undefined) &&
+        (!standaloneConfirmSeq || !withdrawalRegister || !withdrawalReview || !Number.isSafeInteger(withdrawalCount))) throw new Error("Invalid review");
     if (activeModes > 1) {
       throw new Error("Usage error: cannot combine multiple action flags");
     }
@@ -1571,8 +1624,11 @@ if (require.main === module) {
     }
     if (confirmSeq !== undefined) {
       const targetDataDir = dataDir || process.env.ANIPULSE_DATA_DIR || DEFAULT_DATA_DIR;
-      const res = confirmSeqFloor(targetDataDir, confirmSeq, { outDeletionJournalFile, withdrawalReview, withdrawalCount });
-      console.log(`[Backup] CONFIRM SEQ OK: dataDir=${res.dataDir} seq=${res.seq} flagRemoved=${res.flagRemoved}`);
+      const res = confirmSeqFloor(targetDataDir, confirmSeq, {
+        outDeletionJournalFile, withdrawalRegister, withdrawalReview, withdrawalCount, reviewOnly,
+      });
+      console.log(reviewOnly ? "[Backup] WITHDRAWALS OK: registration remains paused" :
+        `[Backup] CONFIRM SEQ OK: seq=${res.seq} flagRemoved=${res.flagRemoved}`);
       return;
     }
     await createBackup({ requireCore, allowUnencrypted, keyFile, dataDir, backupDir, deletionJournalFile: deletionJournalFile || undefined });

@@ -64,6 +64,9 @@ export const metrikaUnitCases = [
   '^Q2-M1: отзыв согласия при недоступных cookie',
   '^Q2: запоздалый ответ выхода или удаления',
   '^Q2: операции смены сессии',
+  '^Q2: синхронизация закрепляет владельца',
+  '^Q2: синхронизация после импорта',
+  '^Q2: экспорт коллекции и импорт Shikimori',
   '^Q2-M1: Metrika\\.tsx has no',
   '^Q2-T4: deleteAccount forwards deleteBotSubscriptions',
 ];
@@ -71,13 +74,15 @@ export const metrikaUnitCases = [
 export function buildQ1Plan(opts = {}) {
   const ps = ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass'];
   const matrix = ['mobile-small', 'mobile-ios', 'tablet', 'laptop', 'desktop-fhd'];
-  const browserCheck = (name, spec, requiredIds, requiredProjects = matrix) => ({
+  const browserCheck = (name, spec, requiredIds, requiredProjects = matrix, grep) => ({
     name, cwd: webRoot, isBrowser: true, requiredIds, requiredProjects,
     skip: Boolean(opts.skipBrowser),
     skipReason: opts.skipBrowser ? 'отключено флагом --skip-browser' : undefined,
     envOverlay: { QA_OFFLINE: '1', QA_FRONT_PORT: '3105', QA_NEXT_PORT: '3106', QA_SANDBOX_PORT: '8199' },
     cmd: [process.execPath, 'scripts/qa-playwright.mjs', '--reporter=list,json', '--workers=1', '--retries=0',
-      ...requiredProjects.map(project => '--project=' + project), 'e2e/' + spec + '.spec.ts'],
+      ...requiredProjects.map(project => '--project=' + project),
+      ...(grep ? ['--grep', grep] : []),
+      ...[spec].flat().map(file => 'e2e/' + file + '.spec.ts')],
   });
   const steps = [
     {
@@ -127,7 +132,7 @@ export function buildQ1Plan(opts = {}) {
       cmd: [process.execPath, '--test', 'server/tests/q2-deletion-replay.test.js',
         'server/tests/backup-integrity.test.js', 'server/tests/q2-reconciliation-restore.test.js',
         'server/tests/q2-restore-startup.test.js', 'server/tests/ops-backup-drill.test.js',
-        'server/tests/q2-recovery-delivery.test.js'],
+        'server/tests/q2-recovery-delivery.test.js', 'server/tests/family-profile-conflict.test.js'],
     },
     {
       name: 'q2-retention-and-notices',
@@ -175,6 +180,8 @@ export function buildQ1Plan(opts = {}) {
     browserCheck('player-browser-e2e', '12-player-hold', ['12.1', '12.2', '12.3', '12.4', '12.5', '12.6'], ['laptop', 'mobile-small']),
     browserCheck('auth-consent-browser-e2e', '13-auth-consent', ['13.1']),
     browserCheck('profile-browser-e2e', '14-profile-operations', ['14.1'], ['laptop', 'mobile-small']),
+    browserCheck('collection-browser-e2e', ['05-plus-support-wave3', '15-q2-cross-client-sync'],
+      ['14.2', '14.3'], ['laptop', 'mobile-small'], '14[.][23] '),
     browserCheck('kodik-browser-e2e', '15-kodik-retry', ['15.1', '15.2'], ['laptop', 'mobile-small']),
     {
       name: 'bot-preflight-offline',

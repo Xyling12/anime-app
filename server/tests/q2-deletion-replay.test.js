@@ -788,6 +788,79 @@ test('КП-2 (Q2-B4a): DR restore pauses new registrations by default while keep
 // =============================================================================
 // КП-2 (часть 2): Epoch-инвалидация сессий tv=0->1->2 (без смены и со сменой auth-secret)
 // =============================================================================
+test('Q2: старый снимок не возвращает отозванный вход по QR или незабранное подтверждение ТВ', async t => {
+  const root = mkTmp('anipulse-dr-qr-');
+  const dataDir = path.join(root, 'source');
+  const outDir = path.join(root, 'restored');
+  const backupDir = path.join(root, 'backups');
+  const keyFile = path.join(root, 'synthetic.key');
+  const deletionJournalFile = path.join(dataDir, 'account-deletions.jsonl');
+  let gateway;
+  t.after(async () => {
+    try { if (gateway) await gateway.stop(); }
+    finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+  fs.mkdirSync(dataDir);
+  fs.writeFileSync(keyFile, crypto.randomBytes(32), { mode: 0o600 });
+  fs.writeFileSync(path.join(dataDir, 'auth-secret'), crypto.randomBytes(32).toString('hex'), { mode: 0o600 });
+  fs.writeFileSync(path.join(dataDir, 'sync.json'), '{"users":{}}');
+  fs.writeFileSync(path.join(dataDir, 'donations.json'), '{"operations":{},"history":[]}');
+  gateway = await startGateway(dataDir);
+  const post = (route, body, token) => apiJson(gateway.baseUrl, '/alapi/auth/' + route, {
+    method: 'POST', body, token,
+  });
+  const me = token => apiJson(gateway.baseUrl, '/alapi/auth/me', { token });
+  const approve = async phone => {
+    const issued = await post('tv-code', {});
+    assert.equal(issued.status, 200);
+    const { code, pollSecret } = issued.json;
+    assert.equal((await post('tv-approve', { code }, phone)).status, 200);
+    return { code, pollSecret };
+  };
+  const signInTv = async phone => {
+    const polled = await post('tv-poll', await approve(phone));
+    assert.equal(polled.status, 200);
+    assert.equal(polled.json.status, 'approved');
+    assert.equal(polled.json.userId, 1);
+    assert.equal((await me(polled.json.token)).status, 200);
+    return polled.json.token;
+  };
+  const registered = await post('register', {
+    nick: 'TvRecovery', email: 'tv-recovery@example.com', password: SYNTH_PASS,
+    acceptTerms: true, privacyConsent: true,
+  });
+  assert.equal(registered.status, 200);
+  const phone = registered.json.token;
+  const snapshot = await createBackup({ dataDir, backupDir, keyFile, deletionJournalFile, requireCore: true });
+  const revoked = await signInTv(phone);
+  const outstanding = await approve(phone);
+  assert.equal((await post('logoutall', {}, phone)).status, 200);
+  assert.equal((await me(revoked)).status, 401);
+  await gateway.stop();
+  gateway = null;
+
+  const journal = readAndVerifyDeletionJournal(deletionJournalFile);
+  assert.equal(journal.entries.length, 0);
+  const recovered = restoreBackup(snapshot, {
+    outDir, keyFile, requireCore: true, deletionJournalFile, expectedDeletionTip: journal.tip,
+  });
+  assert.equal(recovered.withdrawalReviewRequired, true);
+  assert.deepEqual(recovered.replayedUserIds, []);
+  require('./_withdrawal-review.cjs')(outDir, 1);
+  // Тот же тестовый ключ подписи. Проверяем именно смену версии сеансов.
+  fs.copyFileSync(path.join(dataDir, 'auth-secret'), path.join(outDir, 'auth-secret'));
+  gateway = await startGateway(outDir);
+  assert.equal((await me(phone)).status, 401);
+  assert.equal((await me(revoked)).status, 401);
+  const expired = await post('tv-poll', outstanding);
+  assert.equal(expired.status, 410);
+  assert.equal(expired.json.status, 'expired');
+  assert.ok(!expired.json.token);
+  const fresh = await post('login', { login: 'TvRecovery', password: SYNTH_PASS });
+  assert.equal(fresh.status, 200);
+  await signInTv(fresh.json.token);
+});
+
 test('КП-2 (Q2-B4a): DR restore epoch u.tv invalidates tv=0->1->2 tokens even without rotating auth-secret, and also with rotated auth-secret', async () => {
   const root = mkTmp('anipulse-kp2-tv-');
   const liveDir = path.join(root, 'live');

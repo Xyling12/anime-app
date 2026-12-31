@@ -42,6 +42,11 @@ test('q1-verify не включает Gradle, APK, выкладку и внеш�
   const profile = steps.find(s => s.name === 'profile-browser-e2e');
   assert.deepEqual(profile.requiredIds, ['14.1']);
   assert.deepEqual(profile.requiredProjects, ['laptop', 'mobile-small']);
+  const collection = steps.find(s => s.name === 'collection-browser-e2e');
+  assert.deepEqual(collection.requiredIds, ['14.2', '14.3']);
+  assert.deepEqual(collection.requiredProjects, ['laptop', 'mobile-small']);
+  assert.ok(collection.cmd.includes('e2e/05-plus-support-wave3.spec.ts'));
+  assert.ok(collection.cmd.includes('e2e/15-q2-cross-client-sync.spec.ts'));
   const kodik = steps.find(s => s.name === 'kodik-browser-e2e');
   assert.deepEqual(kodik.requiredIds, ['15.1', '15.2']);
   assert.deepEqual(kodik.requiredProjects, ['laptop', 'mobile-small']);
@@ -55,7 +60,7 @@ test('q1-verify не включает Gradle, APK, выкладку и внеш�
   assert.equal(keeper.requiredProjects.length, 5);
   const vk = steps.find(s => s.name === 'vk-browser-e2e');
   assert.deepEqual(vk.requiredIds, ['11.1', '11.2']);
-  for (const step of [keeper, vk, player, consent]) {
+  for (const step of [keeper, vk, player, consent, collection]) {
     assert.equal(step.envOverlay.QA_OFFLINE, '1');
     assert.ok(step.cmd.includes('--retries=0'));
   }
