@@ -116,6 +116,12 @@ test('матрица Q2 и регламент инцидентов Q2.4 обяз
   const collected = collectEcosystemMarkdownPaths(virtualAppRoot, { checkExists: () => true, readDirectory });
   assert.ok(collected.includes(matrixPath));
   const privacyPath = resolve(virtualAppRoot, 'docs/Q2_PERSONAL_DATA_REVIEW.md');
+  const devicePath = resolve(virtualAppRoot, 'docs/Q2_DEVICE_CHECK.md');
+  assert.ok(collected.includes(devicePath));
+  assert.throws(
+    () => collectEcosystemMarkdownPaths(virtualAppRoot, { checkExists: p => p !== devicePath, readDirectory }),
+    /Нет обязательного документа.*Q2_DEVICE_CHECK\.md/,
+  );
   assert.ok(collected.includes(privacyPath));
   assert.throws(
     () => collectEcosystemMarkdownPaths(virtualAppRoot, { checkExists: p => p !== privacyPath, readDirectory }),

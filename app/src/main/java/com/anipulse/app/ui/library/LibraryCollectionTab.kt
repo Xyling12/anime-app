@@ -97,6 +97,11 @@ internal fun LibrarySubscriptionsTab(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                if (error != null) {
+                    item(key = "subscription_error") {
+                        Text(error, color = MaterialTheme.colorScheme.error)
+                    }
+                }
                 items(uniqueSubscriptions, key = { "subscription_${it.id}" }) { anime ->
                     LibraryCard(
                         id = anime.id,

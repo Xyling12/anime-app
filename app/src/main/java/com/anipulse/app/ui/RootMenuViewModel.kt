@@ -171,13 +171,8 @@ class RootMenuViewModel @Inject constructor(
         }
     }
 
-    private fun handleSessionExpired(expiredToken: String) {
-        if (settings.authToken != expiredToken) return
+    private fun handleSessionExpired(expiredToken: String) = settings.expireSession(expiredToken) {
         lastObservedToken = null
-        settings.authToken = null
-        settings.authNick = null
-        settings.authEmail = null
-        settings.authAdmin = false
         nick.value = null
         userId.value = 0L
         supporter.value = null

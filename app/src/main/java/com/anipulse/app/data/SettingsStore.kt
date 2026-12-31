@@ -20,15 +20,28 @@ internal const val PENDING_REKEY = "pending_db_rekey"
 private const val KEY_REAUTH_NOTICE = "reauth_notice_pending"
 
 @SuppressLint("ApplySharedPref")
-internal fun writeConfirmedSession(store: SharedPreferences, value: String?): Boolean {
+internal fun writeConfirmedSession(
+    store: SharedPreferences,
+    value: String?,
+    prepare: (SharedPreferences.Editor) -> Unit = {},
+): Boolean {
     val saved = try {
-        store.edit().putString("auth_token", value).commit()
+        store.edit().putString("auth_token", value).also(prepare).commit()
     } catch (_: Exception) {
         false
     }
     // Даже при отказе диска commit мог изменить значение в памяти.
     if (!saved) runCatching { store.edit().remove("auth_token").commit() }
     return saved
+}
+
+/** Просроченный ответ не должен сбрасывать новую сессию между проверкой и очисткой. */
+internal fun clearIfCurrentSession(
+    monitor: Any, expected: String, current: () -> String?, clear: () -> Unit,
+): Boolean = synchronized(monitor) {
+    if (current() != expected) return@synchronized false
+    clear()
+    true
 }
 
 /**
@@ -41,7 +54,7 @@ internal fun writeConfirmedSession(store: SharedPreferences, value: String?): Bo
  */
 @Singleton
 class SettingsStore @Inject constructor(
-    @ApplicationContext context: Context,
+    @ApplicationContext private val context: Context,
 ) {
     @Volatile
     private var prefs: SharedPreferences = openPreferences(context)
@@ -175,8 +188,27 @@ class SettingsStore @Inject constructor(
         set(v) { persistSession(v) }
 
     // До возврата из входа запись должна пережить остановку процесса, в том числе на ТВ.
-    @Synchronized
-    internal fun persistSession(value: String?): Boolean = writeConfirmedSession(prefs, value)
+    internal fun persistSession(value: String?): Boolean {
+        val saved = synchronized(this) {
+            writeConfirmedSession(prefs, value) { edit ->
+                if (!StorageHealth.temporary.value) episodes().sessionChanging(edit, value)
+            }.also { episodeRevision.value++ }
+        }
+        refreshEpisodeNotifications()
+        return saved
+    }
+
+    internal fun expireSession(expected: String, onExpired: () -> Unit) {
+        val cleared = clearIfCurrentSession(this, expected, { authToken }) {
+            writeConfirmedSession(prefs, null) { edit ->
+                if (!StorageHealth.temporary.value) episodes().sessionChanging(edit, null)
+                edit.remove("auth_nick").remove("auth_email").remove("auth_admin")
+            }
+            episodeRevision.value++
+            onExpired()
+        }
+        if (cleared) refreshEpisodeNotifications()
+    }
 
     var authNick: String?
         get() = prefs.getString("auth_nick", null)
@@ -199,14 +231,54 @@ class SettingsStore @Inject constructor(
         get() = prefs.getLong("pending_oauth_at_ms", 0L)
         set(v) = prefs.edit().putLong("pending_oauth_at_ms", v).apply()
 
-    /** Состояние уведомлений о вышедших сериях в шифрованном хранилище. */
-    @set:Synchronized
-    var notifyStateJson: String?
-        get() = prefs.getString("notify_state_json", null)
-        set(v) {
-            if (v == null) prefs.edit().remove("notify_state_json").apply()
-            else prefs.edit().putString("notify_state_json", v).apply()
-        }
+    private fun episodes() = EpisodeSubscriptions(
+        prefs, PlayerUiPrefs.getLastSyncOwnerUserId(context), PlayerUiPrefs.getActiveProfileId(context),
+    )
+
+    @get:Synchronized
+    internal val notifyStateJson: String? get() = episodes().state
+
+    @get:Synchronized
+    internal val ownsLegacyEpisodes: Boolean get() = episodes().ownsLegacy
+
+    @Synchronized
+    internal fun issueEpisodeNotice(animeId: String): String? =
+        if (StorageHealth.temporary.value) null else episodes().issue(animeId)
+
+    @Synchronized
+    internal fun consumeEpisodeNotice(stamp: String?): Long? =
+        if (StorageHealth.temporary.value) null else runCatching { episodes().consume(stamp) }.getOrNull()
+
+    internal val episodeRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
+
+    internal fun refreshEpisodeNotifications() {
+        if (StorageHealth.temporary.value) return
+        runCatching { com.anipulse.app.notify.NotifyWorker.syncSchedule(context) }
+    }
+
+    @Synchronized
+    internal fun invalidateEpisodeNotices() {
+        if (!StorageHealth.temporary.value) episodes().leaveProfile()
+    }
+
+    @Synchronized
+    internal fun activeEpisodeNotices(): Set<String> {
+        if (StorageHealth.temporary.value) return emptySet()
+        val data = episodes()
+        return data.ids.filterTo(mutableSetOf(), data::hasReceipt)
+    }
+
+    @Synchronized
+    internal fun deleteEpisodeProfile(id: String, expectedSession: String) {
+        if (!StorageHealth.temporary.value && authToken == expectedSession) episodes().deleteProfile(id)
+    }
+
+    @SuppressLint("ApplySharedPref")
+    @Synchronized
+    internal fun clearAccountEpisodes() {
+        if (!StorageHealth.temporary.value) prefs.edit().also(episodes()::clearOwner).commit()
+        episodeRevision.value++
+    }
 
     /** Удалять прежнее состояние уведомлений можно лишь после подтверждённой записи. */
     @SuppressLint("ApplySharedPref")
@@ -214,7 +286,7 @@ class SettingsStore @Inject constructor(
     internal fun persistNotifyState(json: String): Boolean {
         if (StorageHealth.temporary.value || prefs is SessionPreferences) return false
         return try {
-            prefs.edit().putString("notify_state_json", json).commit()
+            episodes().saveState(json)
         } catch (_: Exception) {
             false
         }
@@ -231,11 +303,10 @@ class SettingsStore @Inject constructor(
             .remove("auth_admin")
             .remove("pending_oauth_at_ms")
             .remove("avatar_id")
-            .remove("episode_notify_ids")
-            .remove("notify_state_json")
+            .also { if (!StorageHealth.temporary.value) episodes().clearOwner(it) }
             .remove("recent_searches")
             .remove("chat_notify_mode")
-            .commit()
+            .commit().also { episodeRevision.value++ }
     } catch (_: Exception) {
         // База уже могла быть открыта. Не меняем тип хранилища посреди сеанса.
         false
@@ -254,16 +325,16 @@ class SettingsStore @Inject constructor(
             return generated
         }
 
-    var episodeNotifyIds: Set<String>
-        get() = prefs.getStringSet("episode_notify_ids", emptySet())?.toSet() ?: emptySet()
-        set(v) = prefs.edit().putStringSet("episode_notify_ids", v.toSet()).apply()
+    @get:Synchronized
+    val episodeNotifyIds: Set<String>
+        get() = if (StorageHealth.temporary.value) emptySet() else episodes().ids
 
-    fun toggleEpisodeNotify(animeId: Long): Boolean {
-        val ids = episodeNotifyIds.toMutableSet()
-        val enabled = if (animeId.toString() in ids) { ids.remove(animeId.toString()); false }
-        else { ids.add(animeId.toString()); true }
-        episodeNotifyIds = ids
-        return enabled
+    @Synchronized
+    internal fun changeEpisodeNotification(animeId: Long, revision: Long, toggle: Boolean): EpisodeChange {
+        if (StorageHealth.temporary.value) return EpisodeChange.FAILED
+        return runCatching {
+            episodes().change(animeId, toggle, revision, episodeRevision.value)
+        }.getOrDefault(EpisodeChange.FAILED)
     }
 
     /** Пресет аватара 0–11 (работает и у гостя, у аккаунта синхронизируется с сервером). */

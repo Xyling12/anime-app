@@ -38,17 +38,14 @@ class SyncRepository @Inject constructor(
     private val deletions = db.syncDeletionDao()
 
     private fun clearExpiredSession(token: String) {
-        if (settings.authToken != token) return
-        // Не удаляем Room БД, подписки и lastSyncOwnerUserId — при повторном входе локальные данные сохранятся.
-        settings.authToken = null
-        settings.authNick = null
-        settings.authEmail = null
-        settings.authAdmin = false
-        sessionEventBus.notifySessionExpired()
-        runCatching {
-            context.sendBroadcast(
-                Intent(MainActivity.ACTION_AUTH_CHANGED).setPackage(context.packageName),
-            )
+        // Сохраняем Room, подписки и lastSyncOwnerUserId до повторного входа.
+        settings.expireSession(token) {
+            sessionEventBus.notifySessionExpired()
+            runCatching {
+                context.sendBroadcast(
+                    Intent(MainActivity.ACTION_AUTH_CHANGED).setPackage(context.packageName),
+                )
+            }
         }
     }
 
@@ -62,6 +59,24 @@ class SyncRepository @Inject constructor(
     }
 
     private fun currentProfileId(): String = PlayerUiPrefs.getActiveProfileId(context)
+
+    private fun activateLocalProfile(token: String, profileId: String) {
+        try {
+            synchronized(settings) {
+                check(settings.authToken == token) { "Сменился аккаунт" }
+                settings.clearRecentSearches()
+                settings.invalidateEpisodeNotices()
+                try {
+                    PlayerUiPrefs.setActiveProfileId(context, profileId)
+                } finally {
+                    settings.episodeRevision.value++
+                    localDataChanges.accountChanged()
+                }
+            }
+        } finally {
+            if (settings.authToken == token) settings.refreshEpisodeNotifications()
+        }
+    }
 
     private suspend fun resolveCurrentUserId(token: String): Long {
         val fromToken = token.substringBefore('.').toLongOrNull()?.takeIf { it > 0L }
@@ -83,9 +98,7 @@ class SyncRepository @Inject constructor(
             historyWrites.exclusive {
                 withContext(Dispatchers.IO + NonCancellable) {
                     check(settings.authToken == token && deletions.scope() == local)
-                    settings.clearRecentSearches()
-                    localDataChanges.accountChanged()
-                    PlayerUiPrefs.setActiveProfileId(context, local.profileId)
+                    activateLocalProfile(token, local.profileId)
                 }
             }
         }
@@ -146,9 +159,7 @@ class SyncRepository @Inject constructor(
                 if (switching) db.clearAllTables()
                 if (deletions.scope() != scope) deletions.selectScope(scope)
                 if (switching || currentProfileId() != scope.profileId) {
-                    settings.clearRecentSearches()
-                    localDataChanges.accountChanged()
-                    PlayerUiPrefs.setActiveProfileId(context, scope.profileId)
+                    activateLocalProfile(token, scope.profileId)
                 }
                 PlayerUiPrefs.setLastSyncOwnerUserId(context, owner)
             }
@@ -313,7 +324,7 @@ class SyncRepository @Inject constructor(
                 check(settings.authToken == token) { "Сменился аккаунт" }
                 guardSession401(token) {
                     gateway.mutateFamilyProfile("Bearer $token", FamilyProfileMutationRequest(action = "delete", id = id))
-                }
+                }.also { if (it.ok) settings.deleteEpisodeProfile(id, token) }
             },
         )
     }
@@ -356,9 +367,7 @@ class SyncRepository @Inject constructor(
                     deletions.selectScope(scope.copy(profileId = targetProfileId))
                     checkSession(token, prevId)
                 }
-                settings.clearRecentSearches()
-                localDataChanges.accountChanged()
-                PlayerUiPrefs.setActiveProfileId(context, targetProfileId)
+                activateLocalProfile(token, targetProfileId)
             }
         }
     }

@@ -106,8 +106,9 @@ class LibraryViewModel @Inject constructor(
     private val _sort = MutableStateFlow(LibrarySort.RECENT)
     val sort: StateFlow<LibrarySort> = _sort.asStateFlow()
 
-    private val _subscriptions = MutableStateFlow<List<ShikiAnimeDetails>>(emptyList())
-    val subscriptions: StateFlow<List<ShikiAnimeDetails>> = _subscriptions.asStateFlow()
+    internal data class SubscriptionList(val revision: Long = -1L, val items: List<ShikiAnimeDetails> = emptyList())
+    private val _subscriptions = MutableStateFlow(SubscriptionList())
+    internal val subscriptions = _subscriptions.asStateFlow()
 
     private val _ongoingAired = MutableStateFlow<Map<Long, Int>>(emptyMap())
     val ongoingAired: StateFlow<Map<Long, Int>> = _ongoingAired.asStateFlow()
@@ -124,14 +125,18 @@ class LibraryViewModel @Inject constructor(
 
     init {
         var account = localDataChanges.revisions.value.account
+        var episodeRevision = settings.episodeRevision.value
         viewModelScope.launch {
-            localDataChanges.revisions.collect { revision ->
-                if (account == revision.account) return@collect
-                account = revision.account
+            kotlinx.coroutines.flow.combine(localDataChanges.revisions, settings.episodeRevision) { revision, notices ->
+                revision.account to notices
+            }.collect { (next, notices) ->
+                if (account == next && episodeRevision == notices) return@collect
+                account = next
+                episodeRevision = notices
                 subscriptionsJob?.cancel()
                 _query.value = ""
                 _filter.value = "all"
-                _subscriptions.value = emptyList()
+                _subscriptions.value = SubscriptionList()
                 _subscriptionsError.value = null
                 _subscriptionsLoading.value = false
                 _pulseRatings.value = emptyMap()
@@ -236,10 +241,11 @@ class LibraryViewModel @Inject constructor(
 
     fun refreshSubscriptions() {
         val owner = localDataChanges.revisions.value.account
+        val revision = settings.episodeRevision.value
         subscriptionsJob?.cancel()
         val ids = settings.episodeNotifyIds.mapNotNull(String::toLongOrNull).distinct().take(30)
         if (ids.isEmpty()) {
-            _subscriptions.value = emptyList()
+            _subscriptions.value = SubscriptionList()
             _subscriptionsError.value = null
             _subscriptionsLoading.value = false
             return
@@ -252,8 +258,12 @@ class LibraryViewModel @Inject constructor(
                     chunk.map { id -> async { runCatching { repository.details(id) }.getOrNull() } }.awaitAll()
                 }
             }.filterNotNull().sortedBy { it.russian?.ifBlank { null } ?: it.name }
-            if (owner != localDataChanges.revisions.value.account) return@launch
-            _subscriptions.value = loaded
+            if (owner != localDataChanges.revisions.value.account || revision != settings.episodeRevision.value) return@launch
+            if (ids.toSet() != settings.episodeNotifyIds.mapNotNull(String::toLongOrNull).distinct().take(30).toSet()) {
+                _subscriptionsLoading.value = false
+                return@launch
+            }
+            _subscriptions.value = SubscriptionList(revision, loaded)
             _subscriptionsError.value = if (loaded.isEmpty()) {
                 "Не удалось загрузить подписки. Проверьте подключение к интернету."
             } else {
@@ -263,12 +273,19 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
-    fun removeSubscription(animeId: Long) {
-        val ids = settings.episodeNotifyIds.toMutableSet()
-        ids.remove(animeId.toString())
-        settings.episodeNotifyIds = ids
-        com.anipulse.app.notify.NotifyWorker.syncSchedule(context, ids.isNotEmpty())
-        _subscriptions.value = _subscriptions.value.filterNot { it.id == animeId }
+    fun removeSubscription(animeId: Long, revision: Long) {
+        val change = settings.changeEpisodeNotification(animeId, revision, toggle = false)
+        if (change != com.anipulse.app.data.EpisodeChange.DISABLED) {
+            _subscriptionsError.value = "Не удалось сохранить отписку. Проверьте профиль и повторите."
+            return
+        }
+        com.anipulse.app.notify.NotifyWorker.syncSchedule(context, removedId = animeId)
+        if (revision != settings.episodeRevision.value) return
+        _subscriptionsError.value = null
+        val current = _subscriptions.value
+        if (current.revision == revision) {
+            _subscriptions.value = current.copy(items = current.items.filterNot { it.id == animeId })
+        }
     }
 }
 

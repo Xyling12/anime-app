@@ -3674,9 +3674,7 @@ async function creditVerifiedDonation({
   const effectivePaidAt = resolveDelayedPaidAt(paidAt, now);
   let duplicate = false;
   let payerUserId = null;
-  let payerNick = '';
   let grantedUserId = null;
-  let grantedNick = '';
   let grantedDays = 0;
   let isRepeat = false;
   let paymentResult = null;
@@ -3708,7 +3706,6 @@ async function creditVerifiedDonation({
       const u = db.users.find(x => x.id === userId);
       if (u && !isBanned(u)) {
         payerUserId = u.id;
-        payerNick = u.nick || '';
         isRepeat = Boolean(
           (Number(u.supporterTotalRub) || 0) > 0
           || (Number(u.patronTotalRub) || 0) > 0
@@ -3724,7 +3721,6 @@ async function creditVerifiedDonation({
         if (paymentResult.applied) {
           targetUser = u;
           grantedUserId = u.id;
-          grantedNick = u.nick || '';
           grantedDays = paymentResult.days || 0;
           updatedUserSnapshot = { ...u };
         }
@@ -3805,17 +3801,10 @@ async function creditVerifiedDonation({
 
   const netPart = netAmountRub && netAmountRub !== amountRub ? ` (на счёт ${netAmountRub} ₽)` : '';
   const kindTitle = `Поддержка «Хранитель» (${providerLabel})`;
-  const accountLine = grantedUserId
-    ? `Аккаунт: ${grantedNick || `id ${grantedUserId}`} (ap_${grantedUserId})\nХранитель: +${record.days} дн.`
-    : payerUserId
-      ? `Аккаунт: ${payerNick || `id ${payerUserId}`} (ap_${payerUserId})\nБез статуса «Хранитель» (сумма ниже 50 ₽)`
-      : `Аккаунт: без привязки (гость${rawLabel ? `, метка: ${rawLabel}` : ''})`;
-  const alertText = [
-    `${kindTitle}: +${amountRub} ₽${netPart}`,
-    accountLine,
-    `Операция: ${record.operationId}`,
-  ].join('\n');
-  notifyAdminsInApp(alertText);
+  // Журнал платежей остаётся местом сверки. В системной ленте не дублируем
+  // имя, номер аккаунта, метку гостя и идентификатор операции.
+  const statusLine = grantedUserId ? `Хранитель: +${record.days} дн.` : 'Без начисления статуса';
+  notifyAdminsInApp(`${kindTitle}: +${amountRub} ₽${netPart}\n${statusLine}`);
   notifyAdminTelegram(paymentAdminNotice({ accepted: true }));
 
   return { duplicate: false, grantedUserId, days: record.days, kind: record.kind, record };
@@ -5152,17 +5141,26 @@ async function handleInternalTg(req, res) {
     return jsonRes(res, bindRes.status, bindRes.body);
   }
 
-  if (subPath === 'sync-state' && req.method === 'GET') {
+  if (subPath === 'sync-state' && (req.method === 'GET' || req.method === 'POST')) {
+    // Бот перепроверяет получателя после ожидания, перед личной отправкой.
+    // Номера передаются только в теле. Для сверки не нужна вся очередь.
+    const single = req.method === 'POST';
+    const target = single ? await readBody(req, 1024) : null;
+    if (single && (!Number.isSafeInteger(target?.userId) || target.userId < 1 ||
+        !Number.isSafeInteger(target.telegramId) || target.telegramId < 1)) {
+      return jsonRes(res, 400, { error: 'bad_params' });
+    }
+    res.setHeader('Cache-Control', 'no-store');
     if (fs.existsSync(dataPath('bot-reconciliation-required.flag'))) {
       return jsonRes(res, 503, { error: 'bot_reconciliation_required' });
     }
     const nowMs = Date.now();
-    const users = loadUsersReadOnly().users || [];
+    const db = loadUsersReadOnly();
+    const users = single ? [db._byId.get(target.userId)] : db.users || [];
     const syncDb = loadJsonReadOnly(SYNC_FILE, { users: {} });
-    const donationsDb = loadJsonReadOnly(DONATIONS_FILE, { operations: {}, history: [] });
     const linkedUsers = [];
     for (const u of users) {
-      if (!u || !(Number(u.telegramId) > 0)) continue;
+      if (!u || !(Number(u.telegramId) > 0) || (single && Number(u.telegramId) !== target.telegramId)) continue;
       const banned = isBanned(u);
       const info = supporterPublicInfo(u, nowMs);
       const userSync = syncDb.users && syncDb.users[u.id];
@@ -5184,8 +5182,9 @@ async function handleInternalTg(req, res) {
 
       linkedUsers.push({
         userId: u.id,
-        nick: u.nick,
+        ...(single ? {} : { nick: u.nick }),
         telegramId: Number(u.telegramId),
+        linkRevision: u.botLinkRevision || null,
         tag: banned ? '' : info.tgTag,
         plusActive: !banned && info.plusActive,
         plusUntil: !banned ? info.plusUntil : null,
@@ -5199,8 +5198,11 @@ async function handleInternalTg(req, res) {
       });
     }
 
+    if (single) return jsonRes(res, 200, { ok: true, linkedUsers });
+
+    const donationsDb = loadJsonReadOnly(DONATIONS_FILE, { operations: {}, history: [] });
     const weekAgo = nowMs - 7 * DAY_MS;
-    const byId = loadUsersReadOnly()._byId;
+    const byId = db._byId;
     const seenNew = new Set();
     const weeklyNewMembers = [];
     const hist = Array.isArray(donationsDb.history) ? donationsDb.history : [];
@@ -5222,7 +5224,6 @@ async function handleInternalTg(req, res) {
     }
 
     const pendingRevocations = loadTgRevocations().slice(0, 1000);
-    res.setHeader('Cache-Control', 'no-store');
     return jsonRes(res, 200, { ok: true, linkedUsers, weeklyNewMembers, pendingRevocations });
   }
 

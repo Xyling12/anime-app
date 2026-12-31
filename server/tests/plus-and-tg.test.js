@@ -181,6 +181,13 @@ test('Plus subscription payment, anti-tamper sum, themes, banner upload, moments
   assert.equal(tRes.status, 200);
   assert.equal(tJson.days, 15);
 
+  const adminInbox = await api('/alapi/notifications', 'GET', null, tokenAdmin);
+  assert.equal(adminInbox.status, 200);
+  const payment = adminInbox.body.find(n => n.text.includes('Поддержка «Хранитель»'));
+  assert.ok(payment);
+  assert.ok(payment.text.includes('100 ₽') && payment.text.includes('15 дн.'));
+  assert.ok(!/PlusViewer|ap_1|ym-plus-tamper|Операция:/.test(payment.text));
+
   // 3. Честная оплата plus3m (499 ₽) включает единый срочный статус «Хранитель» на 90 дней
   const plus3m = {
     notification_type: 'card-incoming',
@@ -316,6 +323,24 @@ test('Plus subscription payment, anti-tamper sum, themes, banner upload, moments
   assert.equal(tgCard.body.nick, 'PlusViewer');
   assert.equal(tgCard.body.supporter.plusActive, true);
 
+  const selected = { userId: 1, telegramId: syncState.body.linkedUsers[0].telegramId };
+  const lookup = body => api('/alapi/internal/tg/sync-state', 'POST', body, null, { 'x-anipulse-edge-secret': edgeSecret });
+  assert.equal((await api('/alapi/internal/tg/sync-state', 'POST', selected)).status, 403);
+  assert.equal((await lookup({ ...selected, userId: '1' })).status, 400);
+  assert.deepEqual((await lookup({ ...selected, userId: 2 })).body.linkedUsers, []);
+  assert.deepEqual((await lookup({ ...selected, telegramId: 999 })).body.linkedUsers, []);
+  const fresh = await lookup(selected);
+  assert.equal(fresh.status, 200);
+  assert.deepEqual(Object.keys(fresh.body).sort(), ['linkedUsers', 'ok']);
+  assert.equal(fresh.body.linkedUsers.length, 1);
+  assert.ok(!Object.hasOwn(fresh.body.linkedUsers[0], 'nick'));
+  assert.ok(fresh.body.linkedUsers[0].linkRevision);
+  assert.equal(fresh.body.linkedUsers[0].linkRevision, syncState.body.linkedUsers[0].linkRevision);
+  assert.equal(fresh.body.linkedUsers[0].plusActive, true);
+  const gate = path.join(data, 'bot-reconciliation-required.flag');
+  fs.writeFileSync(gate, '{}');
+  try { assert.equal((await lookup(selected)).status, 503); } finally { fs.unlinkSync(gate); }
+
   // Отзыв статуса админом немедленно снимает статус, рамку, тему, обложку и тег в sync-state
   const revRes = await api('/alapi/admin/supporter', 'POST', { nick: 'PlusViewer', revoke: true }, tokenAdmin);
   assert.equal(revRes.status, 200);
@@ -327,11 +352,13 @@ test('Plus subscription payment, anti-tamper sum, themes, banner upload, moments
   const syncRev = await api('/alapi/internal/tg/sync-state', 'GET', null, null, { 'x-anipulse-edge-secret': edgeSecret });
   assert.equal(syncRev.body.linkedUsers[0].tag, '');
   assert.deepEqual(syncRev.body.linkedUsers[0].watchingAnimeIds, []);
+  assert.equal((await lookup(selected)).body.linkedUsers[0].plusActive, false);
 
   // Отвязка Telegram очищает привязку и гарантированно добавляет запись в pendingRevocations (clearManualSubs: false)
   const unlinkRes = await api('/alapi/auth/tg-unlink', 'POST', {}, tokenFree);
   assert.equal(unlinkRes.status, 200);
   assert.equal(unlinkRes.body.supporter.tgLinked, false);
+  assert.deepEqual((await lookup(selected)).body.linkedUsers, []);
   const syncAfterUnlink = await api('/alapi/internal/tg/sync-state', 'GET', null, null, { 'x-anipulse-edge-secret': edgeSecret });
   assert.equal(syncAfterUnlink.status, 200);
   const unlinkRev = syncAfterUnlink.body.pendingRevocations.find((r) => r.telegramId === 555777999);

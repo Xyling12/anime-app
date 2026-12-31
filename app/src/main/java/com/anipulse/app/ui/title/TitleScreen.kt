@@ -269,9 +269,10 @@ fun TitleScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         item(key = "title_header") {
+            val rendered = state
             TitleHeaderSection(
                 animeId = animeId,
-                state = state,
+                state = rendered,
                 wide = wide,
                 resumeTarget = resumeTarget,
                 modifier = contentWidth,
@@ -280,8 +281,8 @@ fun TitleScreen(
                 onToggleNotify = {
                     if (com.anipulse.app.data.StorageHealth.temporary.value) {
                         Toast.makeText(toastContext, "Во временном режиме подписки приостановлены", Toast.LENGTH_LONG).show()
-                    } else {
-                        viewModel.toggleEpisodeNotification()
+                    } else if (!viewModel.toggleEpisodeNotification(rendered.episodeRevision)) {
+                        Toast.makeText(toastContext, "Не удалось сохранить подписку. Проверьте профиль и повторите.", Toast.LENGTH_LONG).show()
                     }
                 },
                 onToggleFavorite = viewModel::toggleFavorite,

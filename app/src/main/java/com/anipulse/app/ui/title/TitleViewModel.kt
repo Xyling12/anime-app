@@ -60,6 +60,7 @@ data class TitleState(
     val isAdmin: Boolean = false,
     val isPlusActive: Boolean = false,
     val episodeNotifyEnabled: Boolean = false,
+    val episodeRevision: Long = -1L,
     // Сквозной порядок просмотра (/franchise с фолбэком на /related).
     val watchOrder: WatchOrder = WatchOrder(),
 ) {
@@ -136,6 +137,11 @@ class TitleViewModel @Inject constructor(
                 episodeNotifyEnabled = animeId.toString() in settings.episodeNotifyIds,
                 downloadQuality = com.anipulse.app.data.PlayerUiPrefs.getDownloadQuality(context),
             )
+        }
+        viewModelScope.launch {
+            settings.episodeRevision.collect { revision ->
+                _state.update { it.copy(episodeNotifyEnabled = animeId.toString() in settings.episodeNotifyIds, episodeRevision = revision) }
+            }
         }
         loadSocial()
     }
@@ -288,17 +294,24 @@ class TitleViewModel @Inject constructor(
         }
     }
 
-    fun toggleEpisodeNotification() {
-        if (com.anipulse.app.data.StorageHealth.temporary.value) return
-        val enabled = settings.toggleEpisodeNotify(animeId)
-        com.anipulse.app.notify.NotifyWorker.syncSchedule(context, settings.episodeNotifyIds.isNotEmpty())
+    fun toggleEpisodeNotification(revision: Long): Boolean {
+        val change = settings.changeEpisodeNotification(animeId, revision, toggle = true)
+        val enabled = when (change) {
+            com.anipulse.app.data.EpisodeChange.ENABLED -> true
+            com.anipulse.app.data.EpisodeChange.DISABLED -> false
+            else -> return false
+        }
+        com.anipulse.app.notify.NotifyWorker.syncSchedule(context, removedId = if (enabled) null else animeId)
+        if (revision != settings.episodeRevision.value) return false
         _state.update { it.copy(episodeNotifyEnabled = enabled) }
         if (enabled && !_state.value.isFavorite) {
             viewModelScope.launch {
+                if (revision != settings.episodeRevision.value) return@launch
                 val favorite = makeFavorite("planned")
                 runCatching { syncRepository.saveFavorite(favorite) }
             }
         }
+        return true
     }
 
     fun postComment(text: String, spoiler: Boolean = false, onSuccess: () -> Unit = {}) {

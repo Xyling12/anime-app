@@ -79,6 +79,9 @@ class ScheduleViewModel @Inject constructor(
     init {
         load()
         viewModelScope.launch {
+            settings.episodeRevision.collect { refreshMyAnimeIds() }
+        }
+        viewModelScope.launch {
             favoriteDao.all().collect { favs ->
                 cachedFavIds = favs.mapTo(mutableSetOf()) { it.animeId }
                 refreshMyAnimeIds()

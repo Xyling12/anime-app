@@ -388,11 +388,20 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleWidgetIntent(intent: Intent?) {
-        val animeId = intent?.getLongExtra("extra_anime_id", -1L) ?: -1L
-        val episode = intent?.getIntExtra("extra_episode", 0)?.takeIf { it > 0 }
+        if (intent == null) return
+        val episode = intent.getIntExtra("extra_episode", 0).takeIf { it > 0 }
+        val animeId = if (intent.action == com.anipulse.app.notify.NotifyWorker.ACTION_EPISODE_NOTICE) {
+            val stamp = intent.getStringExtra(com.anipulse.app.notify.NotifyWorker.EXTRA_NOTICE)
+            intent.removeExtra(com.anipulse.app.notify.NotifyWorker.EXTRA_NOTICE)
+            settings.consumeEpisodeNotice(stamp) ?: return
+        } else {
+            // Старые карточки серий не имели метки владельца. Виджет передаёт также номер серии.
+            if (episode == null) return
+            intent.getLongExtra("extra_anime_id", -1L)
+        }
         if (animeId > 0L) {
-            intent?.removeExtra("extra_anime_id")
-            intent?.removeExtra("extra_episode")
+            intent.removeExtra("extra_anime_id")
+            intent.removeExtra("extra_episode")
             pendingWidgetAnimeId = animeId
             pendingWidgetEpisode = episode
             pendingWidgetRoomCode = null
@@ -505,7 +514,7 @@ class MainActivity : ComponentActivity() {
             settings.clearAuth()
             com.anipulse.app.data.PlayerUiPrefs.clearAccountScopedData(appCtx)
             if (!com.anipulse.app.data.StorageHealth.temporary.value) {
-                com.anipulse.app.notify.NotifyWorker.syncSchedule(appCtx, false)
+                com.anipulse.app.notify.NotifyWorker.syncSchedule(appCtx)
                 runCatching { appCtx.deleteSharedPreferences("anipulse_notify_state") }
             }
         }

@@ -60,6 +60,7 @@ fun LibraryScreen(
     val pulseRatings by viewModel.pulseRatings.collectAsState()
     val subscriptionsLoading by viewModel.subscriptionsLoading.collectAsState()
     val subscriptionsError by viewModel.subscriptionsError.collectAsState()
+    val subscriptionsRevision = subscriptions.revision
     var confirmClearAll by rememberSaveable { mutableStateOf(false) }
     var confirmClearHistory by rememberSaveable { mutableStateOf(false) }
 
@@ -204,13 +205,13 @@ fun LibraryScreen(
                     onDelete = viewModel::deleteDownload,
                 )
                 "subscriptions" -> LibrarySubscriptionsTab(
-                    subscriptions = subscriptions,
+                    subscriptions = subscriptions.items,
                     loading = subscriptionsLoading,
                     error = subscriptionsError,
                     pulseRatings = pulseRatings,
                     onRetry = viewModel::refreshSubscriptions,
                     onTitleClick = onTitleClick,
-                    onRemoveSubscription = viewModel::removeSubscription,
+                    onRemoveSubscription = { viewModel.removeSubscription(it, subscriptionsRevision) },
                 )
                 else -> LibraryCollectionTab(
                     isTv = isTv,

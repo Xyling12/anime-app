@@ -292,6 +292,14 @@ function matchesDeletedAccount(id, nick, uid, nickLower) {
   return Boolean(nickLower && normalizeNickLower(nick) === nickLower);
 }
 
+function anonymizeQuote(quote, uid, nickLower) {
+  if (!quote || typeof quote !== 'object' || !matchesDeletedAccount(quote.userId, quote.nick, uid, nickLower)) return false;
+  quote.userId = null;
+  quote.nick = 'Удалённый аккаунт';
+  quote.text = 'Сообщение удалено';
+  return true;
+}
+
 function purgeUserFromChatDb(chat, userId, nick = '') {
   const uid = Number(userId);
   const nickLower = normalizeNickLower(nick);
@@ -303,12 +311,7 @@ function purgeUserFromChatDb(chat, userId, nick = '') {
       changed = true;
       continue;
     }
-    if (message?.replyTo && matchesDeletedAccount(message.replyTo.userId, message.replyTo.nick, uid, nickLower)) {
-      message.replyTo.userId = null;
-      message.replyTo.nick = 'Удалённый аккаунт';
-      message.replyTo.text = 'Сообщение удалено';
-      changed = true;
-    }
+    if (anonymizeQuote(message?.replyTo, uid, nickLower)) changed = true;
     nextMessages.push(message);
   }
   chat.messages = nextMessages;
@@ -382,6 +385,21 @@ function purgeUserFromFriendsDb(friends, userId) {
   return changed;
 }
 
+// Старый формат оповещения администратора. Удаляем только строку привязки
+// с точным номером. Произвольный текст и одноимённые аккаунты не затрагиваем.
+function anonymizePaymentNotice(notice, uid) {
+  if (notice?.type !== 'system' || notice.from !== 'AniPulse' || typeof notice.text !== 'string') return false;
+  const lines = notice.text.split('\n');
+  if (lines.length !== 4 ||
+      !/^Поддержка «Хранитель» \([^)]+\): \+\d+(?:\.\d+)? ₽(?: \(на счёт \d+(?:\.\d+)? ₽\))?$/.test(lines[0]) ||
+      /^Аккаунт: .+ \(ap_([1-9]\d*)\)$/.exec(lines[1])?.[1] !== String(uid) ||
+      !/^(?:Хранитель: \+\d+ дн\.|Без статуса «Хранитель» \(сумма ниже 50 ₽\))$/.test(lines[2]) ||
+      !/^Операция: \S+$/.test(lines[3])) return false;
+  lines[1] = 'Аккаунт: удалён';
+  notice.text = lines.join('\n');
+  return true;
+}
+
 function purgeUserFromNotificationsDb(notifications, userId, nick = '') {
   const uid = Number(userId);
   const nickLower = normalizeNickLower(nick);
@@ -393,9 +411,11 @@ function purgeUserFromNotificationsDb(notifications, userId, nick = '') {
   }
   for (const ownerId of Object.keys(notifications.byUser)) {
     const list = notifications.byUser[ownerId] || [];
-    const filtered = list.filter((n) =>
-      n?.type === 'system' || !matchesDeletedAccount(n?.fromUserId, n?.from, uid, nickLower)
-    );
+    const filtered = list.filter((n) => {
+      if (n?.type !== 'system') return !matchesDeletedAccount(n?.fromUserId, n?.from, uid, nickLower);
+      if (anonymizePaymentNotice(n, uid)) changed = true;
+      return true;
+    });
     if (filtered.length !== list.length) {
       notifications.byUser[ownerId] = filtered;
       changed = true;
@@ -458,33 +478,42 @@ function anonymizeUserInReportsDb(reports, userId, nick = '') {
   let changed = false;
   for (const r of reports.items) {
     if (!r || typeof r !== 'object') continue;
-    if (Number(r.reporterId) === uid) {
+    const isReporter = Number(r.reporterId) === uid;
+    if (isReporter) {
       r.reporterId = null;
       r.reporterNick = 'Удалённый аккаунт';
       changed = true;
     }
     const explicitId = Number(r.targetUserId);
-    const repTargetId = Number.isSafeInteger(explicitId) && explicitId > 0 ? explicitId : r.snapshot?.userId;
-    const targetsUser = matchesDeletedAccount(repTargetId, r.targetNick, uid, nickLower);
+    const snapshotId = Number(r.snapshot?.userId);
+    const hasSnapshotId = Number.isSafeInteger(snapshotId) && snapshotId > 0;
+    const targetId = Number.isSafeInteger(explicitId) && explicitId > 0 ? explicitId : snapshotId;
+    const targetsUser = matchesDeletedAccount(targetId, r.targetNick, uid, nickLower);
     if (targetsUser) {
       r.targetUserId = null;
       r.targetNick = 'Удалённый аккаунт';
-      if (nickLower && String(r.targetId || '').toLowerCase() === nickLower) {
+      // Только у жалобы на профиль targetId содержит ник, в остальных — номер сообщения.
+      if (r.type === 'profile' && Object.hasOwn(r, 'targetId')) {
         r.targetId = 'Удалённый аккаунт';
       }
-      if (r.snapshot && typeof r.snapshot === 'object') {
-        r.snapshot.userId = null;
-        if (nickLower && String(r.snapshot.nick || '').toLowerCase() === nickLower) {
-          r.snapshot.nick = 'Удалённый аккаунт';
-        }
-        if (nickLower && String(r.snapshot.from || '').toLowerCase() === nickLower) {
-          r.snapshot.from = 'Удалённый аккаунт';
-        }
-        if (nickLower && String(r.snapshot.to || '').toLowerCase() === nickLower) {
-          r.snapshot.to = 'Удалённый аккаунт';
-        }
-      }
       changed = true;
+    }
+    const snapshot = r.snapshot;
+    if (snapshot && typeof snapshot === 'object') {
+      // В копии сообщения автор, адресат и автор цитаты могут быть разными людьми.
+      const authorId = hasSnapshotId ? snapshotId : targetId;
+      if (hasSnapshotId ? snapshotId === uid : targetsUser) {
+        snapshot.userId = null;
+        if (Object.hasOwn(snapshot, 'nick')) snapshot.nick = 'Удалённый аккаунт';
+        if (Object.hasOwn(snapshot, 'from')) snapshot.from = 'Удалённый аккаунт';
+        changed = true;
+      }
+      if (r.type === 'dm' && isReporter && Number.isSafeInteger(authorId) && authorId > 0 &&
+          authorId !== uid && Object.hasOwn(snapshot, 'to')) {
+        snapshot.to = 'Удалённый аккаунт';
+        changed = true;
+      }
+      if (anonymizeQuote(snapshot.replyTo, uid, nickLower)) changed = true;
     }
     if (nickLower && String(r.resolvedBy || '').toLowerCase() === nickLower) {
       r.resolvedBy = 'Удалённый аккаунт';

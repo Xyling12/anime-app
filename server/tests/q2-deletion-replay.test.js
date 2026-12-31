@@ -33,6 +33,7 @@ const {
   readAndVerifyDeletionJournal,
   appendDeletionJournalEntry,
   applyAccountDeletionToDir,
+  purgeUserFromNotificationsDb,
 } = require('../account-deletion');
 const { computeYooMoneySign } = require('../donate');
 const { stopChildAndCleanup } = require('./_cleanup');
@@ -231,6 +232,17 @@ test('Q2: подтверждение удаления в старой вклад
   assert.deepEqual(journal().entries.map(e => e.userId), [b.json.userId]);
 });
 
+test('Q2: очистка одиночного платёжного оповещения учитывается при записи и не повторяется', () => {
+  const notice = { type: 'system', from: 'AniPulse',
+    text: 'Поддержка «Хранитель» (ЮMoney): +50 ₽\nАккаунт: OldName (ap_11)\nХранитель: +15 дн.\nОперация: qa-11' };
+  const db = { byUser: { 2: [{ ...notice }], 3: [{ ...notice }] } };
+  assert.equal(purgeUserFromNotificationsDb(db, 1, 'OldName'), false);
+  assert.equal(purgeUserFromNotificationsDb(db, 11), true);
+  const expected = { ...notice, text: notice.text.replace('OldName (ap_11)', 'удалён') };
+  assert.deepEqual(db.byUser, { 2: [expected], 3: [expected] });
+  assert.equal(purgeUserFromNotificationsDb(db, 11), false);
+});
+
 test('Q2: удаление и повторное восстановление сохраняют второго владельца при совпадении старого ника', async t => {
   const root = mkTmp('anipulse-dr-pair-');
   const dataDir = path.join(root, 'original');
@@ -244,13 +256,41 @@ test('Q2: удаление и повторное восстановление с
   // Старый ник второго пользователя теперь принадлежит первому.
   const historical = { userId: 2, nick: 'PairAlpha', text: 'keep' };
   const mention = { type: 'mention', fromUserId: 2, from: historical.nick, text: 'keep' };
+  const payment = (id, status, nick = historical.nick) => ({
+    type: 'system', from: 'AniPulse', read: true,
+    text: ['Поддержка «Хранитель» (ЮMoney): +100 ₽ (на счёт 98.5 ₽)',
+      `Аккаунт: ${nick} (ap_${id})`, status, 'Операция: qa-payment'].join('\n'),
+  });
+  const granted = payment(1, 'Хранитель: +30 дн.', 'OldAlpha');
+  const small = payment(1, 'Без статуса «Хранитель» (сумма ниже 50 ₽)', 'id 1');
+  small.text = small.text.replace('+100 ₽ (на счёт 98.5 ₽)', '+10 ₽');
+  const untouched = [
+    payment(11, 'Хранитель: +30 дн.'),
+    { ...granted, from: 'Moderator' },
+    { ...granted, text: 'Сообщение администратора\nАккаунт: OldAlpha (ap_1)' },
+    { ...granted, text: granted.text.split('\n').slice(0, 3).join('\n') },
+    { ...granted, text: granted.text.replace('(ap_1)', '(ap_1) дописано') },
+  ];
   const complaint = { id: 1, reporterId: 2, targetNick: historical.nick, targetUserId: 2,
     snapshot: historical, createdAt: Date.now(), status: 'open' };
+  const removed = 'Удалённый аккаунт';
+  const old = { userId: 1, nick: 'OldAlpha', text: 'old message' };
+  const profile = { ...complaint, id: 3, type: 'profile', targetId: old.nick, targetNick: old.nick,
+    targetUserId: 1, snapshot: old };
+  const cited = { ...complaint, id: 4, type: 'chat', targetId: '51',
+    snapshot: { ...historical, replyTo: { ...old, id: 50 } } };
+  const dm = { ...complaint, id: 5, type: 'dm', targetId: '60', reporterId: 1, reporterNick: old.nick,
+    snapshot: { userId: 2, from: historical.nick, to: old.nick, text: 'keep evidence' } };
+  const sent = { ...complaint, id: 6, type: 'dm', targetId: '61', targetUserId: 1, targetNick: old.nick,
+    snapshot: { userId: 1, from: old.nick, to: historical.nick, text: 'retained evidence' } };
+  const otherQuote = { ...complaint, id: 7, type: 'chat', targetId: '52',
+    snapshot: { ...historical, replyTo: historical } };
+  const kept = [complaint, { ...complaint, id: 2, targetUserId: 0 }];
   save('chat', { messages: [{ userId: 2, replyTo: historical },
     { userId: 2, replyTo: { ...historical, userId: 1, nick: 'OldAlpha' } }] });
   save('notifications', { byUser: { 2: [mention, { ...mention, fromUserId: 1 },
-    { type: 'mention', from: 'PairAlpha' }] } });
-  save('reports', { seq: 2, items: [complaint, { ...complaint, id: 2, targetUserId: 0 }] });
+    { type: 'mention', from: 'PairAlpha' }, granted, small, ...untouched] } });
+  save('reports', { seq: 7, items: [...kept, profile, cited, dm, sent, otherQuote] });
   save('dms', { threads: {}, lastRead: { '1:2': 49, '2:11': 75 } });
   save('donations', { operations: {}, history: [] });
   const gateways = [];
@@ -302,8 +342,22 @@ test('Q2: удаление и повторное восстановление с
     assert.deepEqual(read(dir, 'users').users.map(u => u.id), [2]);
     assert.deepEqual(state(dir), before);
     assert.equal(read(dir, 'sync').users[1], undefined);
-    assert.deepEqual(read(dir, 'notifications').byUser[2], [mention]);
-    assert.deepEqual(read(dir, 'reports').items, [complaint, { ...complaint, id: 2, targetUserId: 0 }]);
+    assert.deepEqual(read(dir, 'notifications').byUser[2], [mention,
+      { ...granted, text: granted.text.replace('Аккаунт: OldAlpha (ap_1)', 'Аккаунт: удалён') },
+      { ...small, text: small.text.replace('Аккаунт: id 1 (ap_1)', 'Аккаунт: удалён') },
+      ...untouched,
+    ]);
+    // В жалобах очищаем и копии старых имён, и цитату. Текст доказательства,
+    // второй участник ЛС и цитата второго автора с совпавшим ником сохраняются.
+    assert.deepEqual(read(dir, 'reports').items, [...kept,
+      { ...profile, targetUserId: null, targetNick: removed, targetId: removed,
+        snapshot: { ...old, userId: null, nick: removed } },
+      { ...cited, snapshot: { ...historical,
+        replyTo: { id: 50, userId: null, nick: removed, text: 'Сообщение удалено' } } },
+      { ...dm, reporterId: null, reporterNick: removed, snapshot: { ...dm.snapshot, to: removed } },
+      { ...sent, targetUserId: null, targetNick: removed, snapshot: { ...sent.snapshot, userId: null, from: removed } },
+      otherQuote,
+    ]);
     const messages = read(dir, 'chat').messages;
     assert.deepEqual(messages[0].replyTo, historical);
     assert.equal(messages[1].replyTo.userId, null);

@@ -349,15 +349,11 @@ class ProfileViewModel @Inject constructor(
      * сетевое состояние аккаунта в памяти, оставляя Room БД, подписки и `lastSyncOwnerUserId`
      * нетронутыми — при повторном входе локальный прогресс и «Моё» сохранятся и сольются по LWW.
      */
-    private fun handleSessionExpired() {
+    private fun handleSessionExpired(expected: String) = settings.expireSession(expected) {
         lastSyncedToken = null
         tvQrPollJob?.cancel()
         tvQrPollJob = null
         rankings.cancel()
-        settings.authToken = null
-        settings.authNick = null
-        settings.authEmail = null
-        settings.authAdmin = false
         syncAccentFromSupporter(null)
         _state.update { cur ->
             cur.resetAccountState().copy(
@@ -388,14 +384,13 @@ class ProfileViewModel @Inject constructor(
             ?: settings.authToken?.substringBefore('.')?.toLongOrNull()?.takeIf { it > 0L }
             ?: 0L
         if (newUserId > 0L && prevOwner != 0L && prevOwner != newUserId) {
-            settings.episodeNotifyIds = emptySet()
-            settings.notifyStateJson = null
+            settings.clearAccountEpisodes()
             settings.clearRecentSearches()
             settings.avatarId = 0
             settings.authAdmin = false
             com.anipulse.app.data.PlayerUiPrefs.clearAccountScopedData(context)
             if (!com.anipulse.app.data.StorageHealth.temporary.value) {
-                com.anipulse.app.notify.NotifyWorker.syncSchedule(context, false)
+                com.anipulse.app.notify.NotifyWorker.syncSchedule(context)
                 runCatching { context.deleteSharedPreferences("anipulse_notify_state") }
             }
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
@@ -466,12 +461,12 @@ class ProfileViewModel @Inject constructor(
                         refreshAdminAnnouncement()
                     }
                 } else {
-                    handleSessionExpired()
+                    handleSessionExpired(token)
                 }
             }.onFailure { e ->
                 if (settings.authToken != token) return@onFailure
                 if ((e as? retrofit2.HttpException)?.code() == 401) {
-                    handleSessionExpired()
+                    handleSessionExpired(token)
                 }
             }
         }
@@ -578,7 +573,7 @@ class ProfileViewModel @Inject constructor(
         sessionEventBus.clearSessionExpired()
         com.anipulse.app.data.PlayerUiPrefs.clearAccountScopedData(context)
         if (!com.anipulse.app.data.StorageHealth.temporary.value) {
-            com.anipulse.app.notify.NotifyWorker.syncSchedule(context, false)
+            settings.refreshEpisodeNotifications()
             runCatching { context.deleteSharedPreferences("anipulse_notify_state") }
         }
         runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(context) }
@@ -1124,11 +1119,11 @@ class ProfileViewModel @Inject constructor(
                             refreshLocalStatsNow()
                             refreshStatsAndLeaderboard()
                         } else {
-                            handleSessionExpired()
+                            handleSessionExpired(t)
                         }
                     }.onFailure { e ->
                         if (settings.authToken == t && (e as? retrofit2.HttpException)?.code() == 401) {
-                            handleSessionExpired()
+                            handleSessionExpired(t)
                         }
                     }
                 }
