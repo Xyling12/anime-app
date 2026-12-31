@@ -35,6 +35,7 @@ jobs:
             server/tests/q2-report-retention.test.js \
             server/tests/q2-backup-retention.test.js \
             server/tests/q2-recovery-delivery.test.js \
+            server/tests/q2-restore-startup.test.js \
             server/tests/backup-integrity.test.js \
             server/tests/backup.test.js > "$report" 2>&1 || rc=$?
           grep -E '^# (tests|pass|fail|skipped|todo|cancelled) [0-9]+$' "$report" | tee -a "$GITHUB_STEP_SUMMARY"

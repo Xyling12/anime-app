@@ -298,6 +298,14 @@ const resolveMergedPrequelKodikDubs = createPrequelKodikResolver({
   maxHops: PREQUEL_KODIK_MAX_HOPS,
 });
 
+// JSON.parse и HTTP-клиент могут включать фрагмент ответа или адрес в текст ошибки.
+function kodikFailureCategory(error) {
+  if (error?.code === 'KODIK_MISSING_PLAYER_DATA') return 'missing_player_data';
+  if (error instanceof SyntaxError) return 'invalid_json';
+  if (error?.code === 'ETIMEDOUT' || error?.name === 'TimeoutError') return 'timeout';
+  return 'upstream_failure';
+}
+
 // /alapi/kodik-find?shikimoriId=X -> {link, translation, quality} (маппинг по shikimori_id)
 async function handleKodikFind(id, res) {
   try {
@@ -326,7 +334,7 @@ async function handleKodikFind(id, res) {
     res.writeHead(200, { 'Content-Type': 'application/json', ...(cacheHit ? { 'X-Cache': 'HIT' } : {}) });
     res.end(body);
   } catch (e) {
-    console.error('kodik-find error:', e.message);
+    console.error('kodik-find error:', kodikFailureCategory(e));
     res.writeHead(502); res.end('kodik-find error');
   }
 }
@@ -349,7 +357,7 @@ async function handleKodikDubs(id, res) {
     res.writeHead(200, { 'Content-Type': 'application/json', ...(cacheHit ? { 'X-Cache': 'HIT' } : {}) });
     res.end(body);
   } catch (e) {
-    console.error('kodik-dubs error:', e.message);
+    console.error('kodik-dubs error:', kodikFailureCategory(e));
     res.writeHead(502); res.end('kodik-dubs error');
   }
 }
@@ -401,6 +409,7 @@ async function handleKodik(link, episode, res, req) {
       const pm = page.match(/urlParams\s*=\s*'([^']+)'/);
       if (!vt || !vh || !vi || !pm) {
         const err = new Error('no vInfo');
+        err.code = 'KODIK_MISSING_PLAYER_DATA';
         err.statusCode = 502;
         throw err;
       }
@@ -433,7 +442,7 @@ async function handleKodik(link, episode, res, req) {
     if (e && e.statusCode === 404) {
       return jsonRes(res, 404, { error: 'episode not found', lastEpisode: e.lastEpisode });
     }
-    console.error('kodik error:', e.message);
+    console.error('kodik error:', kodikFailureCategory(e));
     res.writeHead(502); res.end('kodik error');
   }
 }

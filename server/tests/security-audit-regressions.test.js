@@ -456,6 +456,33 @@ test('rate-limit Map isolation: proxy/analytics flood does not evict authIpHits 
   assert.equal(stillBlocked.status, 429);
 });
 
+test('Kodik: сбой источника даёт 502, в журнале только категория без текста ответа', async () => {
+  let log = '';
+  const capture = chunk => { log += String(chunk); };
+  gateway.stderr.on('data', capture);
+  try {
+    const routes = ['/alapi/kodik-find?shikimoriId=101',
+      ...['error', 'malformed', 'empty'].map(name =>
+        '/alapi/kodik?link=' + encodeURIComponent('https://kodikplayer.com/local-' + name))];
+    for (const route of routes) {
+      const response = await reqJson(route);
+      assert.equal(response.status, 502);
+      assert.doesNotMatch(response.text, /Z_PRIVATE|extra-log-line/);
+    }
+    // stderr читается независимо от HTTP. Дожидаемся последнего сообщения.
+    for (let i = 0; i < 100 && !log.includes('missing_player_data'); i++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.doesNotMatch(log, /Z_PRIVATE|extra-log-line/);
+    assert.match(log, /kodik-find error: invalid_json/);
+    assert.match(log, /kodik error: upstream_failure/);
+    assert.match(log, /kodik error: invalid_json/);
+    assert.match(log, /kodik error: missing_player_data/);
+  } finally {
+    gateway.stderr.off('data', capture);
+  }
+});
+
 test('BLOCKED_ANIME_IDS normalizes dot-segments and blocks kodik-find and poster', async () => {
   const dotBypass = await reqJson('/alapi/shikimori/api/animes/../animes/1535');
   assert.equal(dotBypass.status, 404);

@@ -1,6 +1,6 @@
 'use strict';
 
-// Провайдер в дочернем процессе теста. Проверяем обмен без обращения к VK.
+// Провайдеры в дочернем процессе теста. VK и Kodik не вызываются по сети.
 const crypto = require('node:crypto');
 const upstream = require('../upstream-http');
 const original = upstream.createUpstreamHttp;
@@ -9,8 +9,16 @@ const linkSession = crypto.randomUUID();
 const reply = value => ({ status: 200, body: Buffer.from(JSON.stringify(value)) });
 upstream.createUpstreamHttp = (...args) => {
   const client = original(...args);
+  client.fetchKodikApi = async () => ({ status: 200, body: Buffer.from('Z_PRIVATE_RESPONSE') });
   client.fetchFollow = async (target, options) => {
     const url = new URL(target);
+    if (url.origin === 'https://kodikplayer.com') {
+      if (url.pathname === '/local-error') throw new Error('Z_PRIVATE_RESPONSE\nextra-log-line');
+      if (url.pathname === '/local-malformed') {
+        return { status: 200, body: Buffer.from("vInfo.type = 't'; vInfo.hash = 'h'; vInfo.id = '1'; urlParams = 'Z_PRIVATE_RESPONSE';") };
+      }
+      if (url.pathname === '/local-empty') return { status: 200, body: Buffer.alloc(0) };
+    }
     if (url.origin !== 'https://id.vk.ru' || options.method !== 'POST') throw new Error('Внешний вызов запрещён');
     const form = new URLSearchParams(options.body);
     if (form.get('client_id') !== 'vk-client') throw new Error('Неверное приложение');
