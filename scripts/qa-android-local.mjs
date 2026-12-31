@@ -28,10 +28,68 @@ const cert = execFileSync('python', ['-c', [
   'sys.stdout.buffer.write(b.sign(k,hashes.SHA256()).public_bytes(s.Encoding.PEM))',
 ].join('\n')], { input: privateKey.export({ type: 'pkcs8', format: 'pem' }), windowsHide: true });
 const sharedWeb = process.argv.includes('--shared-web');
+const workerProbe = process.argv.includes('--notice-worker');
+if (workerProbe && sharedWeb) throw new Error('Для проверки уведомлений нужен отдельный стенд');
+// Только счётчики одноразовой песочницы. Обычный режим не открывает этот маршрут.
+const workerStats = { accepted: 0, rejected: 0, fetched: 0, released: 0, inspected: 0, timedOut: 0 };
+let pending;
+function holdReply(stage, reply, res) {
+  function release(success) {
+    if (pending?.release !== release) return;
+    clearTimeout(timer);
+    pending = undefined;
+    if (!success || res.destroyed) {
+      workerStats.timedOut++;
+      if (reply.statusCode < 400) counters.errors++;
+      reply.destroy();
+      if (!res.destroyed) res.writeHead(504).end();
+      return;
+    }
+    if (stage === 'catalog') workerStats.released++;
+    else workerStats.inspected++;
+    res.writeHead(reply.statusCode, reply.headers);
+    reply.pipe(res);
+  }
+  const timer = setTimeout(() => release(false), 3500);
+  pending = { stage, release };
+  res.once('close', () => release(false));
+  return true;
+}
+function observeWorker(name, req, reply, res) {
+  if (name === '/alapi/auth/me' && req.method === 'GET') {
+    if (reply.statusCode === 200) workerStats.accepted++;
+    if (reply.statusCode === 401) {
+      workerStats.rejected++;
+      // Сначала проверяем, что карточка не появилась до ответа об отзыве сеанса.
+      if (!pending && workerStats.released > workerStats.inspected) return holdReply('denied', reply, res);
+    }
+  }
+  if (name === '/alapi/auth/delete-account' && req.method === 'POST' && reply.statusCode === 200 &&
+      pending?.stage === 'catalog') pending.release(true);
+  if (req.method !== 'GET' || !name.startsWith('/alapi/shikimori/api/animes/')) return false;
+  workerStats.fetched++;
+  // Задерживаем ответ локального каталога до подтверждения удаления настоящим шлюзом.
+  if (name === '/alapi/shikimori/api/animes/57001' && reply.statusCode === 200 && !pending) {
+    return holdReply('catalog', reply, res);
+  }
+  return false;
+}
 let ready = false;
 const counters = { calls: 0, errors: 0, catalog: 0, playlist: 0, segment: 0, account: 0 };
 const api = https.createServer({ key: privateKey.export({ type: 'pkcs8', format: 'pem' }), cert }, (req, res) => {
   if (!ready) return res.writeHead(503).end();
+  if (workerProbe && req.headers.host === 'localhost:18443') {
+    if (req.method === 'GET' && req.url === '/__qa/worker') {
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      res.end(JSON.stringify({ ...workerStats, stage: pending?.stage || 'idle', mode: 'notice-worker' }));
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/__qa/worker/confirm') {
+      if (pending?.stage !== 'denied') return res.writeHead(409).end();
+      pending.release(true);
+      return res.writeHead(204).end();
+    }
+  }
   const name = req.url.split('?')[0];
   // Только синтетическая сессия общей локальной песочницы. Другие маршруты управления закрыты.
   const fixture = sharedWeb && req.method === 'GET' && [
@@ -51,6 +109,7 @@ const api = https.createServer({ key: privateKey.export({ type: 'pkcs8', format:
     headers: { ...req.headers, host: host + ':18099' }, timeout: 20000,
   }, reply => {
     if (reply.statusCode >= 400) counters.errors++;
+    if (workerProbe && observeWorker(name, req, reply, res)) return;
     res.writeHead(reply.statusCode, reply.headers);
     reply.pipe(res);
   });

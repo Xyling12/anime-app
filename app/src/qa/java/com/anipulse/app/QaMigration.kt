@@ -30,7 +30,7 @@ class QaMigration : Instrumentation() {
         scenario = arguments?.getString("scenario")
         legacyVersion = arguments?.getString("fromCode")?.toIntOrNull() ?: 0
         if (scenario != null) {
-            noticeGuard = if (scenario in setOf("notifications", "notifications_resume") && coldProbe == null && syncProbe == null) {
+            noticeGuard = if (scenario in setOf("notifications", "notifications_resume", "notifications_worker") && coldProbe == null && syncProbe == null) {
                 runCatching { checkNotificationFixture(targetContext) }.getOrElse { "GUARD" }
             } else "SCENARIO"
         }
@@ -53,7 +53,8 @@ class QaMigration : Instrumentation() {
             val code = noticeGuard ?: runCatching {
                 waitForIdleSync()
                 runBlocking {
-                    verifyEpisodeNotifications(targetContext, this@QaMigration.takeIf { scenario == "notifications_resume" })
+                    if (scenario == "notifications_worker") verifyEpisodeWorker(targetContext)
+                    else verifyEpisodeNotifications(targetContext, this@QaMigration.takeIf { scenario == "notifications_resume" })
                 }
             }.getOrDefault("START")
             finish(if (code == "PASS") Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
