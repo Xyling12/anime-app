@@ -30,7 +30,8 @@ function fixture(t) {
 
 test('Q2: шлюз сохраняет журнал и жалобы в preview, apply очищает их до начала обслуживания', async t => {
   const { buildIsolatedGatewayEnv, verifyOutboundIsolation } = await import('../../scripts/ops-backup-drill.mjs');
-  const log = lines([{ ts: Date.now() - 31 * DAY }, { ts: Date.now() }]);
+  // Вторая запись перейдёт порог 30 дней только при следующем запуске.
+  const log = lines([{ ts: Date.now() - 31 * DAY }, { ts: Date.now() - 29.5 * DAY }]);
   const recent = { id: 2, createdAt: Date.now() };
   const reports = { seq: 2, items: [{ id: 1, createdAt: Date.now() - 1096 * DAY }, recent] };
   const start = async mode => {
@@ -46,7 +47,8 @@ test('Q2: шлюз сохраняет журнал и жалобы в preview, a
     if (mode) env.ANIPULSE_RETENTION_MODE = mode;
     env.ANIPULSE_DELETION_JOURNAL_FILE = path.join(root, 'journal.jsonl');
     assert.ok(verifyOutboundIsolation(dir, env, require('../backup').EXCLUDED_FILES).ok);
-    const child = spawn(process.execPath, ['--require', require.resolve('../../scripts/q1-local.cjs'),
+    const clock = mode === 'preview' ? ['--require', require.resolve('./_retention-clock.cjs')] : [];
+    const child = spawn(process.execPath, ['--require', require.resolve('../../scripts/q1-local.cjs'), ...clock,
       require.resolve('../gateway')], { env, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     let output = '';
     try {
@@ -56,10 +58,18 @@ test('Q2: шлюз сохраняет журнал и жалобы в preview, a
         child.once('exit', () => { clearTimeout(timer); reject(new Error('gateway_stopped')); });
         child.stdout.on('data', chunk => {
           output += chunk;
-          if (output.includes('AniPulse gateway')) { clearTimeout(timer); resolve(); }
+          if (!output.includes('AniPulse gateway')) return;
+          if (clock.length && (output.match(/^\[retention\] .*\n/gm) || []).length < 2) return;
+          clearTimeout(timer);
+          resolve();
         });
       });
       assert.ok(output.includes('"mode":"' + (mode || 'preview') + '"'));
+      if (clock.length) {
+        const reports = [...output.matchAll(/^\[retention\] (.+)$/gm)].map(m => JSON.parse(m[1]));
+        assert.deepEqual(reports.map(r => [r.mode, r.undated, r[audits[0]].removed]),
+          [['preview', 0, 1], ['preview', 0, 2]]);
+      }
     } finally { await stopChildAndCleanup(child); }
     assert.deepEqual(JSON.parse(read('reports.json')), mode === 'apply' ? { seq: 2, items: [recent] } : reports);
     return read(audits[0]);
