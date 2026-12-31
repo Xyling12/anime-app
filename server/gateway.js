@@ -1787,6 +1787,11 @@ async function handleAuth(req, res, path) {
     if (!user) return jsonRes(res, 401, { error: 'Не авторизован' });
     const b = await readBody(req);
     if (!b || b.confirm !== 'DELETE') return jsonRes(res, 400, { error: 'Подтвердите удаление' });
+    // В другой вкладке мог смениться владелец общей сессии. У мобильных
+    // клиентов отдельный токен, старые версии не передают номер аккаунта.
+    if ((extractAuthToken(req).viaCookie || b.expectedUserId !== undefined) && b.expectedUserId !== user.id) {
+      return jsonRes(res, 409, { error: 'Обновите страницу и заново откройте удаление в нужном аккаунте' });
+    }
     const snapTv = user.tv || 0;
     const snapEmail = user.email;
     const requiresPassword = Boolean(snapEmail && !String(snapEmail).endsWith('@social.anipulse'));

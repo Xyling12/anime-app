@@ -285,6 +285,13 @@ function removeUserFromUsersDb(db, userId) {
   return { changed, removedUser };
 }
 
+// Ник мог перейти к другому владельцу. Для старых записей без ID сохраняем поиск по нику.
+function matchesDeletedAccount(id, nick, uid, nickLower) {
+  const author = Number(id);
+  if (Number.isSafeInteger(author) && author > 0) return author === uid;
+  return Boolean(nickLower && normalizeNickLower(nick) === nickLower);
+}
+
 function purgeUserFromChatDb(chat, userId, nick = '') {
   const uid = Number(userId);
   const nickLower = normalizeNickLower(nick);
@@ -296,10 +303,7 @@ function purgeUserFromChatDb(chat, userId, nick = '') {
       changed = true;
       continue;
     }
-    if (message && message.replyTo && (
-      Number(message.replyTo.userId) === uid ||
-      (nickLower && String(message.replyTo.nick || '').toLowerCase() === nickLower)
-    )) {
+    if (message?.replyTo && matchesDeletedAccount(message.replyTo.userId, message.replyTo.nick, uid, nickLower)) {
       message.replyTo.userId = null;
       message.replyTo.nick = 'Удалённый аккаунт';
       message.replyTo.text = 'Сообщение удалено';
@@ -346,10 +350,11 @@ function purgeUserFromDmsDb(dms, userId) {
   const uid = Number(userId);
   if (!dms || typeof dms !== 'object') return false;
   let changed = false;
-  for (const key of Object.keys(dms.threads || {})) {
-    if (key.split(':').map(Number).includes(uid)) {
-      delete dms.threads[key];
-      if (dms.lastRead) delete dms.lastRead[key];
+  // Метка прочтения может пережить удаление последнего сообщения диалога.
+  for (const store of [dms.threads, dms.lastRead]) {
+    for (const key of Object.keys(store || {})) {
+      if (!key.split(':').map(Number).includes(uid)) continue;
+      delete store[key];
       changed = true;
     }
   }
@@ -389,10 +394,7 @@ function purgeUserFromNotificationsDb(notifications, userId, nick = '') {
   for (const ownerId of Object.keys(notifications.byUser)) {
     const list = notifications.byUser[ownerId] || [];
     const filtered = list.filter((n) =>
-      (n && n.type === 'system') || (
-        Number(n && n.fromUserId) !== uid &&
-        (!nickLower || String((n && n.from) || '').toLowerCase() !== nickLower)
-      )
+      n?.type === 'system' || !matchesDeletedAccount(n?.fromUserId, n?.from, uid, nickLower)
     );
     if (filtered.length !== list.length) {
       notifications.byUser[ownerId] = filtered;
@@ -461,9 +463,9 @@ function anonymizeUserInReportsDb(reports, userId, nick = '') {
       r.reporterNick = 'Удалённый аккаунт';
       changed = true;
     }
-    const repTargetId = Number(r.targetUserId || (r.snapshot && r.snapshot.userId)) || 0;
-    const targetsUser = repTargetId === uid ||
-      (nickLower && r.targetNick && String(r.targetNick).toLowerCase() === nickLower);
+    const explicitId = Number(r.targetUserId);
+    const repTargetId = Number.isSafeInteger(explicitId) && explicitId > 0 ? explicitId : r.snapshot?.userId;
+    const targetsUser = matchesDeletedAccount(repTargetId, r.targetNick, uid, nickLower);
     if (targetsUser) {
       r.targetUserId = null;
       r.targetNick = 'Удалённый аккаунт';

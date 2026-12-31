@@ -196,6 +196,145 @@ function toPosixPath(p) {
 // КП-1 (Q2-B3): Неполный журнал удалений, подмена при том же числе строк,
 // --inspect vs fail-closed --restore, полный replay без воскрешения SynthAlpha
 // =============================================================================
+test('Q2: подтверждение удаления в старой вкладке не действует на текущую сессию другого владельца', async t => {
+  const root = mkTmp('anipulse-dr-tab-');
+  const gw = await startGateway(root);
+  t.after(async () => {
+    await gw.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const headers = { 'x-anipulse-client': 'web', origin: 'https://anipulsetv.ru' };
+  const make = async nick => {
+    const res = await apiJson(gw.baseUrl, '/alapi/auth/register', {
+      method: 'POST', headers, body: { nick, email: nick + '@example.com', password: SYNTH_PASS,
+        acceptTerms: true, privacyConsent: true },
+    });
+    assert.equal(res.status, 200);
+    return res;
+  };
+  const a = await make('OldTab');
+  const b = await make('NewTab');
+  const session = b.headers.getSetCookie().find(s => s.includes('anipulse_session='));
+  assert.ok(session);
+  const remove = async expectedUserId => apiJson(gw.baseUrl, '/alapi/auth/delete-account', {
+    method: 'POST', headers: { ...headers, cookie: session.split(';')[0] },
+    body: { confirm: 'DELETE', password: SYNTH_PASS, expectedUserId },
+  });
+  const journal = () => readAndVerifyDeletionJournal(path.join(root, 'account-deletions.jsonl'));
+  for (const id of [a.json.userId, undefined, null, String(b.json.userId)]) {
+    const denied = await remove(id);
+    assert.equal(denied.status, 409);
+    assert.equal(denied.headers.has('set-cookie'), false);
+    assert.equal(journal().entries.length, 0);
+  }
+  assert.equal((await remove(b.json.userId)).status, 200);
+  assert.deepEqual(journal().entries.map(e => e.userId), [b.json.userId]);
+});
+
+test('Q2: удаление и повторное восстановление сохраняют второго владельца при совпадении старого ника', async t => {
+  const root = mkTmp('anipulse-dr-pair-');
+  const dataDir = path.join(root, 'original');
+  const backupDir = path.join(root, 'backups');
+  const keyFile = path.join(root, 'synthetic.key');
+  const deletionJournalFile = path.join(dataDir, 'account-deletions.jsonl');
+  fs.mkdirSync(dataDir);
+  fs.writeFileSync(keyFile, crypto.randomBytes(32));
+  const read = (dir, name) => JSON.parse(fs.readFileSync(path.join(dir, name + '.json'), 'utf8'));
+  const save = (name, value) => fs.writeFileSync(path.join(dataDir, name + '.json'), JSON.stringify(value));
+  // Старый ник второго пользователя теперь принадлежит первому.
+  const historical = { userId: 2, nick: 'PairAlpha', text: 'keep' };
+  const mention = { type: 'mention', fromUserId: 2, from: historical.nick, text: 'keep' };
+  const complaint = { id: 1, reporterId: 2, targetNick: historical.nick, targetUserId: 2,
+    snapshot: historical, createdAt: Date.now(), status: 'open' };
+  save('chat', { messages: [{ userId: 2, replyTo: historical },
+    { userId: 2, replyTo: { ...historical, userId: 1, nick: 'OldAlpha' } }] });
+  save('notifications', { byUser: { 2: [mention, { ...mention, fromUserId: 1 },
+    { type: 'mention', from: 'PairAlpha' }] } });
+  save('reports', { seq: 2, items: [complaint, { ...complaint, id: 2, targetUserId: 0 }] });
+  save('dms', { threads: {}, lastRead: { '1:2': 49, '2:11': 75 } });
+  save('donations', { operations: {}, history: [] });
+  const gateways = [];
+  t.after(async () => {
+    for (const gw of gateways) await gw.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const gw = await startGateway(dataDir);
+  gateways.push(gw);
+  async function register(nick) {
+    const response = await apiJson(gw.baseUrl, '/alapi/auth/register', {
+      method: 'POST', body: { nick, email: nick + '@example.com', password: SYNTH_PASS,
+        acceptTerms: true, privacyConsent: true },
+    });
+    assert.equal(response.status, 200);
+    return response.json.token;
+  }
+  const first = await register('PairAlpha');
+  const second = await register('PairBeta');
+  async function watch(token, episode) {
+    const updatedAt = Date.now();
+    const res = await apiJson(gw.baseUrl, '/alapi/sync', {
+      token, method: 'POST', body: { profileId: 'main', progress: [
+        { animeId: 5114, episode, positionMs: 200000, durationMs: 1440000, watched: false, updatedAt },
+      ], favorites: [{ animeId: 5114, title: 'Pair', status: 'watching', updatedAt }] },
+    });
+    assert.equal(res.status, 200);
+  }
+  await watch(first, 1);
+  await watch(second, 2);
+  const state = dir => {
+    const user = read(dir, 'users').users.find(u => u.id === 2);
+    return { consent: [user.termsAcceptedAt, user.termsVersion, user.privacyConsentAt, user.privacyConsentVersion],
+      sync: read(dir, 'sync').users[2] };
+  };
+  const original = state(dataDir);
+  assert.ok(original.sync && original.consent.every(Boolean));
+  const snapshot = await createBackup({ dataDir, backupDir, keyFile, requireCore: true });
+  await watch(second, 3);
+  const moreRecent = state(dataDir);
+  assert.notDeepEqual(moreRecent.sync, original.sync);
+  const result = await apiJson(gw.baseUrl, '/alapi/auth/delete-account', {
+    method: 'POST', token: first, body: { confirm: 'DELETE', password: SYNTH_PASS, deleteBotSubscriptions: true },
+  });
+  assert.equal(result.status, 200);
+  assert.equal((await apiJson(gw.baseUrl, '/alapi/auth/me', { token: first })).status, 401);
+  assert.equal((await apiJson(gw.baseUrl, '/alapi/auth/me', { token: second })).status, 200);
+  const check = (dir, before) => {
+    assert.deepEqual(read(dir, 'users').users.map(u => u.id), [2]);
+    assert.deepEqual(state(dir), before);
+    assert.equal(read(dir, 'sync').users[1], undefined);
+    assert.deepEqual(read(dir, 'notifications').byUser[2], [mention]);
+    assert.deepEqual(read(dir, 'reports').items, [complaint, { ...complaint, id: 2, targetUserId: 0 }]);
+    const messages = read(dir, 'chat').messages;
+    assert.deepEqual(messages[0].replyTo, historical);
+    assert.equal(messages[1].replyTo.userId, null);
+    assert.deepEqual(read(dir, 'dms').lastRead, { '2:11': 75 });
+  };
+  check(dataDir, moreRecent);
+  const journal = readAndVerifyDeletionJournal(deletionJournalFile);
+  assert.equal(journal.entries.length, 1);
+  assert.equal(journal.entries[0].clearManualSubs, true);
+  const outDir = path.join(root, 'recovered');
+  const options = { outDir, keyFile, deletionJournalFile, requireCore: true, expectedDeletionTip: journal.tip };
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(restoreBackup(snapshot, options).replayedUserIds, [1]);
+    check(outDir, original);
+    check(dataDir, moreRecent);
+  }
+  const restored = await startGateway(outDir);
+  gateways.push(restored);
+  const login = login => apiJson(restored.baseUrl, '/alapi/auth/login', {
+    method: 'POST', body: { login, password: SYNTH_PASS },
+  });
+  assert.equal((await login('PairAlpha')).status, 401);
+  const beta = await login('PairBeta');
+  assert.equal(beta.status, 200);
+  const res = await apiJson(restored.baseUrl, '/alapi/sync', { token: beta.json.token });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.progress[0].episode, 2);
+  assert.equal(res.json.favorites[0].animeId, 5114);
+  check(dataDir, moreRecent);
+});
+
 test('КП-1 (Q2-B3): fail-closed --restore catches truncated tail and same-line-count tampering before touching disk, --inspect works in os.tmpdir(), and full replay erases SynthAlpha while preserving SynthBeta', async () => {
   const root = mkTmp('anipulse-kp1-');
   const liveDir = path.join(root, 'live');

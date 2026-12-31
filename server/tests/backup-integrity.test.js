@@ -40,6 +40,42 @@ function coreFixture(t) {
   return { src: { ...src, requireCore: true }, dest: { ...dest, requireCore: true }, root };
 }
 
+test('Q2: защита свежих данных второго аккаунта до первой записи и при повторном восстановлении', async t => {
+  const { src, dest } = coreFixture(t);
+  const archive = await createBackup(src);
+  const copy = () => Object.fromEntries(fs.readdirSync(dest.outDir).map(name =>
+    [name, fs.readFileSync(path.join(dest.outDir, name), 'utf8')]));
+  fs.mkdirSync(dest.outDir);
+  const sync = path.join(dest.outDir, 'sync.json');
+  const recent = JSON.stringify({ users: { 2: { progress: [{ episode: 7 }] } } });
+  fs.writeFileSync(sync, recent);
+  const unchanged = () => {
+    const before = copy();
+    assert.throws(() => restoreBackup(archive, dest), /restore_target_conflict/);
+    assert.deepEqual(copy(), before);
+  };
+  unchanged();
+  fs.unlinkSync(sync);
+  restoreBackup(archive, dest);
+  restoreBackup(archive, dest);
+  fs.writeFileSync(sync, recent);
+  unchanged();
+});
+
+test('Q2: отписка в папке назначения не теряется при пустой очереди в снимке', async t => {
+  const { src, dest } = fixture(t);
+  const name = 'tg-revocations.json';
+  fs.writeFileSync(path.join(src.dataDir, name), '[]');
+  const archive = await createBackup(src);
+  fs.mkdirSync(dest.outDir);
+  const file = path.join(dest.outDir, name);
+  const pending = JSON.stringify([{ id: 'later', userId: 2, clearManualSubs: true }]);
+  fs.writeFileSync(file, pending);
+  assert.throws(() => restoreBackup(archive, dest), /queue requires reconciliation/);
+  assert.deepEqual(fs.readdirSync(dest.outDir), [name]);
+  assert.equal(fs.readFileSync(file, 'utf8'), pending);
+});
+
 test('Q2: DR не смешивает чужие данные с восстановленным снимком, отказ до первой записи', async t => {
   const { src, dest } = coreFixture(t);
   const archive = await createBackup(src);

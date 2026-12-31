@@ -1,6 +1,7 @@
 "use strict";
 
 const crypto = require("node:crypto");
+const { isDeepStrictEqual } = require("node:util");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
@@ -14,6 +15,7 @@ const {
   verifyDeletionJournalText,
   readAndVerifyDeletionJournal,
   applyAccountDeletionToDir,
+  revocationFromDeletion,
 } = require("./account-deletion");
 
 const DEFAULT_DATA_DIR = path.join(__dirname, "..", "data");
@@ -242,11 +244,21 @@ function readBackupBundle(backupFile, { keyFile } = {}) {
   return { bundle, encrypted, totalBytes: raw.length };
 }
 
+const BOT_RECONCILIATION_FLAG = "bot-reconciliation-required.flag";
+
+function needsBotReconciliation(dir) {
+  // Как в шлюзе, важен сам факт блокировки. Ошибка доступа не означает её снятия.
+  return Boolean(fs.lstatSync(path.join(dir, BOT_RECONCILIATION_FLAG), { throwIfNoEntry: false }));
+}
+
 function validateUsers(content) {
   if (typeof content !== "string") throw new Error("Missing required users.json");
   const db = JSON.parse(content);
   if (!db || !Array.isArray(db.users) || !Number.isSafeInteger(db.seq) || db.seq < 0) {
     throw new Error("Invalid users.json: expected users array and non-negative seq");
+  }
+  if (Object.hasOwn(db, "botReconciliationRequired") && typeof db.botReconciliationRequired !== "boolean") {
+    throw new Error("Invalid users.json: expected boolean botReconciliationRequired");
   }
   const ids = new Set();
   for (const user of db.users) {
@@ -288,8 +300,8 @@ function validateAndCollectBundleEntries(bundle, resolvedOut, modeLabel) {
     }
     entriesToRestore.push([name, content]);
   }
-  if (modeLabel !== "inspect") validateUsers(bundle["users.json"]);
-  return { entriesToRestore, skipped };
+  const users = modeLabel === "inspect" ? null : validateUsers(bundle["users.json"]);
+  return { entriesToRestore, skipped, users };
 }
 
 // Для основного узла отсутствие хранилища не равно пустому хранилищу.
@@ -308,18 +320,37 @@ function requireCoreStores(bundle, encrypted) {
   }
 }
 
-// Строгое восстановление не должно подмешивать переписку, оценки или
-// диагностику из другой копии. Ничего не удаляем из каталога назначения.
+// Контроль повтора до снятия паузы. Учитываем содержимое снимка и фактический
+// результат после применения журнала, включая созданные при этом файлы.
+function restoreReceipt(bundle, outDir) {
+  const digest = value => crypto.createHash("sha256").update(value).digest("hex");
+  return digest(JSON.stringify(INCLUDED_DATA_FILES.map(name => {
+    const file = path.join(outDir, name);
+    return [name, Object.hasOwn(bundle, name) ? digest(bundle[name]) : null,
+      fs.existsSync(file) ? digest(fs.readFileSync(file)) : null];
+  })));
+}
+
 function checkRestoreTarget(bundle, outDir) {
+  const present = [];
   for (const name of INCLUDED_DATA_FILES) {
     const stat = fs.lstatSync(path.join(outDir, name), { throwIfNoEntry: false });
     if (!stat) continue;
-    // Для повторного восстановления очередь сверяется с журналом ниже.
     const covered = Object.hasOwn(bundle, name) || name === "tg-revocations.json";
     if (!covered || !stat.isFile() || stat.nlink !== 1) {
       throw new Error("restore_target_conflict: " + name);
     }
+    present.push(name);
   }
+  if (!present.length) return;
+  // Допустим только пустой счётчик номеров без аккаунтов и иных данных.
+  if (present.length === 1 && present[0] === "users.json") {
+    const db = validateUsers(fs.readFileSync(path.join(outDir, "users.json"), "utf8"));
+    if (!db.users.length && Object.keys(db).every(k => k === "seq" || k === "users")) return;
+  }
+  const pause = readPauseFlag(outDir);
+  if (!pause.restoring && pause.restoreReceipt && pause.restoreReceipt === restoreReceipt(bundle, outDir)) return;
+  throw new Error("restore_target_conflict: use a clean directory");
 }
 
 function verifyBackup(backupFile, options = {}) {
@@ -567,11 +598,20 @@ function restoreBackup(backupFile, options = {}) {
   // Не смешиваем очередь из другого цикла с восстановленной. Повтор того же
   // восстановления допустим, если все прежние отзывы будут воссозданы.
   const oldQueue = path.join(resolvedOut, "tg-revocations.json");
-  if (!Object.hasOwn(bundle, "tg-revocations.json") && fs.existsSync(oldQueue)) {
-    const activeEvents = new Map(journal.entries.map(e => [e.userId, e]));
+  if (fs.existsSync(oldQueue)) {
+    const archived = JSON.parse(bundle["tg-revocations.json"] ?? "[]");
     const queued = JSON.parse(fs.readFileSync(oldQueue, "utf8"));
-    if (!Array.isArray(queued) || queued.some(item =>
-      !item || activeEvents.get(item.userId)?.entryHash.slice(0, 24) !== item.id)) {
+    const activeEvents = new Map(journal.entries.map(e => [e.userId, e]));
+    const owners = new Map(JSON.parse(bundle["users.json"]).users.map(u => [Number(u.id), u]));
+    const archivedById = new Map(Array.isArray(archived) ? archived.map(e => [e?.id, e]) : []);
+    if (!Array.isArray(archived) || !Array.isArray(queued) || queued.some(item => {
+      if (!item?.id) return true;
+      if (archivedById.has(item.id)) return !isDeepStrictEqual(archivedById.get(item.id), item);
+      const event = activeEvents.get(item.userId);
+      const owner = owners.get(item.userId);
+      return !event?.botLinkRevision || owner?.botLinkRevision !== event.botLinkRevision ||
+        !isDeepStrictEqual(revocationFromDeletion(owner, event), item);
+    })) {
       throw new Error("Existing revocation queue requires reconciliation in a clean restore directory");
     }
   }
@@ -646,6 +686,13 @@ function restoreBackup(backupFile, options = {}) {
   // 6. Применяем монотонный пол users.seq и epoch-инвалидацию сессий u.tv (КП-2).
   const invalidateSessions = options.invalidateSessions !== false;
   const usersDb = validateUsers(fs.readFileSync(usersFile, "utf8"));
+  // Повторное восстановление может уже не найти удалённого пользователя.
+  // Вернём блокировку до снятия паузы, не заменяя существующее требование сверки.
+  if (usersDb.botReconciliationRequired && !needsBotReconciliation(resolvedOut)) {
+    writeFileAtomicSync(path.join(resolvedOut, BOT_RECONCILIATION_FLAG),
+      JSON.stringify({ required: true }), { fsync: true, exclusive: true });
+  }
+  delete usersDb.botReconciliationRequired;
   usersDb.seq = Math.max(usersDb.seq, finalSeqFloor);
   usersDb.lastDeletionEventSeq = journal.tipSeq;
   if (invalidateSessions) {
@@ -655,6 +702,7 @@ function restoreBackup(backupFile, options = {}) {
   writeFileAtomicSync(usersFile, JSON.stringify(usersDb), { fsync: true });
 
   const registrationPaused = confirmSeqNum === null;
+  if (registrationPaused && options.requireCore) flagPayload.restoreReceipt = restoreReceipt(bundle, resolvedOut);
   if (registrationPaused) writeFileAtomicSync(pauseFlagFile, JSON.stringify(flagPayload), { fsync: true });
   else fs.unlinkSync(pauseFlagFile);
 
@@ -666,7 +714,7 @@ function restoreBackup(backupFile, options = {}) {
     skipped,
     encrypted,
     replayedUserIds,
-    botReconciliationRequired: fs.existsSync(path.join(resolvedOut, "bot-reconciliation-required.flag")),
+    botReconciliationRequired: needsBotReconciliation(resolvedOut),
     seqFloor: finalSeqFloor,
     registrationPaused,
     sessionsInvalidated: invalidateSessions,
@@ -884,6 +932,7 @@ function collectSnapshot(dataDir, journalOptions) {
   // Две попытки позволяют закончить параллельный платёж, но никогда не публикуют смесь двух ревизий.
   for (let attempt = 0; attempt < 2; attempt++) {
     const before = readSnapshotRevision(dataDir);
+    const pending = needsBotReconciliation(dataDir);
     const bundle = {};
     for (const file of INCLUDED_DATA_FILES) {
       if (EXCLUDED_FILES.has(file)) continue;
@@ -897,8 +946,15 @@ function collectSnapshot(dataDir, journalOptions) {
     const journalSnapshot = prepareDeletionJournal(journalOptions);
     const after = readSnapshotRevision(dataDir);
     if (before && !after) throw new Error("Missing snapshot revision");
-    if (before !== after) continue;
-    validateAndCollectBundleEntries(bundle, path.resolve(dataDir), "backup");
+    if (before !== after || pending !== needsBotReconciliation(dataDir)) continue;
+    const { users } = validateAndCollectBundleEntries(bundle, path.resolve(dataDir), "backup");
+    // В архиве хранится только признак сверки. Рабочий users.json не меняем.
+    if (pending) {
+      bundle["users.json"] = JSON.stringify({ ...users, botReconciliationRequired: true });
+    } else if (Object.hasOwn(users, "botReconciliationRequired")) {
+      delete users.botReconciliationRequired;
+      bundle["users.json"] = JSON.stringify(users);
+    }
     return { bundle, journalSnapshot };
   }
   throw new Error("Snapshot revision changed during both attempts");

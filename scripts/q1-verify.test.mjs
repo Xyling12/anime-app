@@ -195,16 +195,16 @@ test('раздельные шаблоны W-R2-1 и W-R2-2 требуют рег
   assert.equal(checkTestEvents(staleChar, [wr21, wr22]).ok, false);
 });
 
-test('проверка Playwright требует обязательные ID 5.1..5.5 и не допускает подмену произвольным сценарием', () => {
+test('проверка Playwright требует обязательные ID 5.1..5.6 и не допускает подмену произвольным сценарием', () => {
   const makeReport = (titles, statsOverrides = {}) => ({
     stats: { expected: titles.length, unexpected: 0, skipped: 0, flaky: 0, ...statsOverrides },
     suites: [{ specs: titles.map(title => ({ title, ok: true, tests: [{
       projectName: 'laptop', expectedStatus: 'passed', status: 'expected', results: [{ status: 'passed' }],
     }] })) }],
   });
-  const base = ['5.1 tabs', '5.2 restart', '5.3a fresh', '5.3b stale', '5.4 profiles', '5.5 auth'];
+  const base = ['5.1 tabs', '5.2 restart', '5.3a fresh', '5.3b stale', '5.4 profiles', '5.5 auth', '5.6 delete'];
   assert.equal(checkPlaywrightReport(makeReport(base)).ok, true);
-  assert.equal(checkPlaywrightReport(makeReport([...base, '5.6 extra'])).ok, false);
+  assert.equal(checkPlaywrightReport(makeReport([...base, '5.7 extra'])).ok, false);
   const expectedFailure = makeReport(base);
   const failed = expectedFailure.suites[0].specs[0].tests[0];
   failed.expectedStatus = 'failed';
@@ -223,7 +223,7 @@ test('проверка Playwright требует обязательные ID 5.1
   assert.equal(checkPlaywrightReport(group, ['9.1'], projects).ok, false);
   runs[1].projectName = 'mobile-ios';
   assert.equal(checkPlaywrightReport(group, ['9.1'], projects).ok, true);
-  const substituted = ['5.1 tabs', '5.2 restart', '5.3a fresh', '5.3b stale', '5.4 profiles', '5.9 arbitrary'];
+  const substituted = ['5.1 tabs', '5.2 restart', '5.3a fresh', '5.3b stale', '5.4 profiles', '5.9 arbitrary', '5.6 delete'];
   const badSub = checkPlaywrightReport(makeReport(substituted));
   assert.equal(badSub.ok, false);
   assert.deepEqual(badSub.missingIds, ['5.5']);

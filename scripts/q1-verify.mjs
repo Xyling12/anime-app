@@ -61,6 +61,8 @@ export const metrikaUnitCases = [
   '^Q2: регистрация требует двух явных согласий',
   '^Q2: выход завершает ожидающий OAuth',
   '^Q2-M1: storage failure',
+  '^Q2-M1: отзыв согласия при недоступных cookie',
+  '^Q2: запоздалый ответ выхода или удаления',
   '^Q2-M1: Metrika\\.tsx has no',
   '^Q2-T4: deleteAccount forwards deleteBotSubscriptions',
 ];
@@ -122,7 +124,8 @@ export function buildQ1Plan(opts = {}) {
       name: 'q2-deletion-replay',
       cwd: appRoot,
       cmd: [process.execPath, '--test', 'server/tests/q2-deletion-replay.test.js',
-        'server/tests/backup-integrity.test.js', 'server/tests/q2-recovery-delivery.test.js'],
+        'server/tests/backup-integrity.test.js', 'server/tests/q2-reconciliation-restore.test.js',
+        'server/tests/q2-recovery-delivery.test.js'],
     },
     {
       name: 'q2-retention-and-notices',
@@ -277,7 +280,7 @@ export function webBuildState(cwd) {
   return files.some(file => statSync(join(file.parentPath, file.name)).mtimeMs > builtAt) ? 'stale' : 'current';
 }
 
-export const REQUIRED_R2_E2E_IDS = Object.freeze(['5.1', '5.2', '5.3a', '5.3b', '5.4', '5.5']);
+export const REQUIRED_R2_E2E_IDS = Object.freeze(['5.1', '5.2', '5.3a', '5.3b', '5.4', '5.5', '5.6']);
 
 export function checkPlaywrightReport(report, requiredIds = REQUIRED_R2_E2E_IDS, projects = ['laptop']) {
   const stats = report?.stats || {};
