@@ -292,6 +292,7 @@ function createUpstreamHttp({ kodikProxy = '', fetchDirectImpl = null, fetchProx
         res.on('aborted', () => finish(reject, new Error('upstream response aborted')));
         res.on('end', () => finish(resolve, {
           status: res.statusCode, body: Buffer.concat(ch), ctype: res.headers['content-type'] || 'application/json',
+          ...(res.headers['retry-after'] ? { retryDeferred: true } : {}),
         }));
       });
       deadlineTimer = setTimeout(() => req.destroy(new Error('upstream deadline exceeded')), remainingMs);
@@ -376,6 +377,7 @@ function createUpstreamHttp({ kodikProxy = '', fetchDirectImpl = null, fetchProx
           upstream.on('aborted', () => finish(reject, new Error('upstream response aborted')));
           upstream.on('end', () => finish(resolve, {
             status: upstream.statusCode, body: Buffer.concat(ch), ctype: upstream.headers['content-type'] || 'application/json',
+            ...(upstream.headers['retry-after'] ? { retryDeferred: true } : {}),
           }));
         });
         req.on('error', (e) => finish(reject, e));

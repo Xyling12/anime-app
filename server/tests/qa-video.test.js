@@ -21,7 +21,7 @@ test('свежая серия выбирается по shikimoriId и ordinal �
   assert.equal(freshEpisode([]), undefined);
   assert.equal(freshEpisode([{ source: 'shikimori', episode: 4 }, item]), item);
   const request = async url => {
-    if (url === 'playlist12') return { status: 206, text: '#EXTM3U\n' };
+    if (url === 'playlist12') return { status: 206, text: '#EXTM3U\n#EXTINF:5,\npart.ts\n' };
     const params = new URL(url).searchParams;
     assert.equal(params.get('names'), item.title);
     assert.equal(params.get('shikimoriId'), '63292');

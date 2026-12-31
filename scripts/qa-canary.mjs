@@ -21,7 +21,7 @@
  */
 
 import fs from 'node:fs';
-import { checkAnilibria, checkPlaylist, freshEpisode, kodikUrl } from './qa-video.mjs';
+import { checkAnilibria, checkPlaylist, checkTitleVideo, freshEpisode, kodikUrl, pickStreamUrl } from './qa-video.mjs';
 import path from 'node:path';
 
 const RU_ORIGIN = (process.env.QA_RU_ORIGIN || 'https://anipulsetv.ru').replace(/\/+$/, '');
@@ -63,31 +63,6 @@ async function httpReq(url, opts = {}) {
   } catch (err) {
     return { ok: false, status: 0, headers: new Headers(), text: '', json: null, ms: Date.now() - started, err: err.message };
   }
-}
-
-function pickStreamUrl(payload) {
-  if (!payload || typeof payload !== 'object') return '';
-  // /alapi/kodik отдаёт карту качеств прямо в корне: { "360": "https://...", "480": "...", "720": "..." }
-  for (const q of ['720', '480', '360', '1080']) {
-    if (typeof payload[q] === 'string' && payload[q].startsWith('http')) {
-      return payload[q];
-    }
-  }
-  if (payload.streams && typeof payload.streams === 'object') {
-    for (const q of ['720', '480', '360', '1080']) {
-      if (typeof payload.streams[q] === 'string' && payload.streams[q].startsWith('http')) {
-        return payload.streams[q];
-      }
-    }
-    const first = Object.values(payload.streams).find((v) => typeof v === 'string' && v.startsWith('http'));
-    if (first) return first;
-  }
-  if (payload.hls_1080 || payload.hls_720 || payload.hls_480) {
-    return payload.hls_1080 || payload.hls_720 || payload.hls_480;
-  }
-  if (typeof payload.url === 'string' && payload.url.startsWith('http')) return payload.url;
-  const anyHttp = Object.values(payload).find((v) => typeof v === 'string' && v.startsWith('http'));
-  return anyHttp || '';
 }
 
 function tamperSignedHlsUrl(urlStr) {
@@ -216,6 +191,8 @@ async function run() {
   });
 
   // 3. Эталонные тайтлы и живые потоки видео
+  await check('Video', 'Доступность видео (62844)', () => checkTitleVideo(httpReq, RU_ORIGIN, 62844));
+
   await check('Video', 'Фрирен (52991) — AniLibria 1080p', () =>
     checkAnilibria(httpReq, RU_ORIGIN, { shikimoriId: 52991, title: 'Фрирен', episode: 1 }, true));
 
@@ -315,8 +292,7 @@ async function run() {
       if (!hlsUrl.includes('/hls/')) {
         return { warn: true, detail: 'NL отдал прямой URL без /hls/ реврайта' };
       }
-      const valid = await httpReq(hlsUrl);
-      if (valid.status !== 200 && valid.status !== 206) throw new Error(`валидный /hls/ вернул HTTP ${valid.status}`);
+      await checkPlaylist(httpReq, hlsUrl);
       const tamperedUrl = tamperSignedHlsUrl(hlsUrl);
       if (!tamperedUrl) throw new Error('не удалось построить поддельный URL подписи');
       const forged = await httpReq(tamperedUrl);

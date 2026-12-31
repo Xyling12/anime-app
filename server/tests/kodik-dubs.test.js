@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
+  kodikEpisodeSelection,
   kodikSelectedEpisode,
   kodikMaxEpisode,
   parseKodikPlayerDubs,
@@ -28,6 +29,57 @@ test('kodikSelectedEpisode and kodikMaxEpisode detect silent fallback to last ep
   assert.equal(kodikMaxEpisode(html), 12);
   assert.equal(kodikSelectedEpisode('<html>no select</html>'), null);
   assert.equal(kodikMaxEpisode('<html>no select</html>'), 0);
+});
+
+test('Серия Kodik определяется по атрибутам option независимо от оформления HTML', () => {
+  const html = `<DIV CLASS='other serial-series-box visible'>
+    <select name="episode">
+      <option data-selected="false" value="2">2</option>
+      <OPTION title='x > y selected' DATA-VALUE="99" SELECTED VALUE = '3'>3</OPTION>
+      <option value=11>11</option>
+    </select>
+  </DIV>`;
+  assert.equal(kodikSelectedEpisode(html), 3);
+  assert.equal(kodikMaxEpisode(html), 11);
+  assert.deepEqual(kodikEpisodeSelection(html), { present: true, selected: 3, max: 11 });
+  assert.deepEqual(kodikEpisodeSelection('<select class=serial-series-box><option selected value=7></select>'),
+    { present: true, selected: 7, max: 7 });
+  assert.equal(kodikSelectedEpisode('<select class="serial-series-box" id="season-episodes"><option selected value="2">2</option></select>'), 2);
+});
+
+test('Выбор сезона и фрагменты разметки вне плеера не определяют серию', () => {
+  const fake = '<select class="serial-series-box"><option selected value="43"></select>';
+  const unrelated = `<!-- ${fake} --><script>const text = '${fake}';</script>
+    <style>/* ${fake} */</style><span title='${fake}'></span>
+    <div class="serial-series-box"></div>
+    <select class="serial-seasons-box"><option selected value="2"></select>
+    <div class="serial-series-box"><select name="season"><option selected value=4></select></div>
+    <select data-class="serial-series-box"><option selected value=5></select>`;
+  assert.deepEqual(kodikEpisodeSelection(unrelated), { present: false, selected: null, max: 0 });
+  assert.deepEqual(kodikEpisodeSelection(unrelated + fake), { present: true, selected: 43, max: 43 });
+});
+
+test('Отсутствие выбора, неоднозначность и повреждённая серия отличаются от отсутствия списка', () => {
+  const list = body => '<select class="serial-series-box">' + body + '</select>';
+  const a = '<option value="1" selected>';
+  const b = '<option value="2" selected>';
+  for (const html of [
+    list('<option value=1 title="selected">'), list('<option selected data-value="8">'),
+    list('<option selected value="-1">'), list('<option selected value="0">'),
+    list('<option selected value="9007199254740992">'), list('<option selected value="1" value="2">'),
+    list(a + b), list(a) + list(b), list(a).replace('</select>', ''),
+  ]) {
+    const result = kodikEpisodeSelection(html);
+    assert.equal(result.present, true);
+    assert.equal(result.selected, null);
+  }
+  assert.deepEqual(kodikEpisodeSelection(list(a) + list(a)), { present: true, selected: 1, max: 1 });
+});
+
+test('Незакрытые комментарии и длинные повреждённые атрибуты не создают ложную серию', () => {
+  const fake = '<select class="serial-series-box"><option value="8" selected></select>';
+  assert.equal(kodikSelectedEpisode('<!--'.repeat(100000) + fake), null);
+  assert.equal(kodikSelectedEpisode('<span title="' + ' '.repeat(400000) + fake), null);
 });
 
 test('parseKodikPlayerDubs decodes HTML entities and assigns active dub episodesCount', () => {

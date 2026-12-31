@@ -41,6 +41,10 @@ test('q1-verify не включает Gradle, APK, выкладку и внеш�
   const profile = steps.find(s => s.name === 'profile-browser-e2e');
   assert.deepEqual(profile.requiredIds, ['14.1']);
   assert.deepEqual(profile.requiredProjects, ['laptop', 'mobile-small']);
+  const kodik = steps.find(s => s.name === 'kodik-browser-e2e');
+  assert.deepEqual(kodik.requiredIds, ['15.1', '15.2']);
+  assert.deepEqual(kodik.requiredProjects, ['laptop', 'mobile-small']);
+  assert.equal(kodik.envOverlay.QA_OFFLINE, '1');
   const metrikaBrowserStep = steps.find((s) => s.name === 'q2-metrika-browser-e2e');
   assert.equal(metrikaBrowserStep?.envOverlay?.QA_OFFLINE, '1');
   assert.deepEqual(metrikaBrowserStep?.requiredIds, ['9.1']);

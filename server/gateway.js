@@ -110,12 +110,12 @@ const {
   computeUserAchievements,
   rememberAchievements,
 } = require('./stats-and-ranking');
-const { kodikDecode } = require('./kodik-decode');
+const { parseKodikPlayer, parseKodikStreams } = require('./kodik-decode');
 const {
   PREQUEL_KODIK_HIT_TTL_MS,
   PREQUEL_KODIK_EMPTY_TTL_MS,
   PREQUEL_KODIK_MAX_HOPS,
-  kodikSelectedEpisode,
+  kodikEpisodeSelection,
   parseKodikPlayerDubs,
   parseKodikSearchDubs,
   mergeKodikDubs,
@@ -300,7 +300,6 @@ const resolveMergedPrequelKodikDubs = createPrequelKodikResolver({
 
 // JSON.parse и HTTP-клиент могут включать фрагмент ответа или адрес в текст ошибки.
 function kodikFailureCategory(error) {
-  if (error?.code === 'KODIK_MISSING_PLAYER_DATA') return 'missing_player_data';
   if (error instanceof SyntaxError) return 'invalid_json';
   if (error?.code === 'ETIMEDOUT' || error?.name === 'TimeoutError') return 'timeout';
   return 'upstream_failure';
@@ -368,69 +367,103 @@ async function handleKodikDubs(id, res) {
 function isAllowedKodikHost(host) {
   return /^([a-z0-9-]+\.)*kodikplayer\.com$/i.test(host);
 }
+class KodikResponseError extends Error {}
+
+function kodikBody(response) {
+  const { status, body } = response;
+  if (!Number.isInteger(status) || status < 200 || status >= 300) {
+    throw new KodikResponseError(Number.isInteger(status) && status >= 100 && status <= 599
+      ? 'http_' + status : 'bad_status');
+  }
+  return body.toString();
+}
+
+async function loadKodikStreams(pageUrl, effectiveEpisode, episodeOffset) {
+  const options = {
+    maxBytes: 2 * 1024 * 1024,
+    redirectAllowed: (_from, to) => isAllowedKodikHost(to.hostname),
+  };
+  let stage = 'page';
+  let retried = false;
+  try {
+    const started = Date.now();
+    let player;
+    for (;;) {
+      const response = await fetchFollow(pageUrl, retried ? { ...options, deadlineAt: started + 5000 } : options);
+      const temporary = [502, 503, 504].includes(response.status);
+      if (!temporary) {
+        const page = kodikBody(response);
+        if (effectiveEpisode > 0) {
+          const { present, selected } = kodikEpisodeSelection(page);
+          if (present && selected == null) throw new KodikResponseError('ambiguous_episode');
+          if (selected != null && selected !== effectiveEpisode) {
+            const error = new KodikResponseError('episode_not_found');
+            error.lastEpisode = Math.max(0, selected - episodeOffset);
+            throw error;
+          }
+        }
+        player = parseKodikPlayer(page);
+        if (player) break;
+      }
+      // Одна общая повторная попытка только для быстрого сбоя GET.
+      // Не повторяем POST, отказы доступа, ограничения и неверную серию.
+      if (retried || response.retryDeferred || Date.now() - started > 2000) {
+        if (temporary) kodikBody(response);
+        throw new KodikResponseError('missing_player_data');
+      }
+      retried = true;
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    const { type, hash, id, params } = player;
+    const form = new URLSearchParams({ type, hash, id, bad_user: 'true', info: '{}' });
+    for (const k of ['d','d_sign','pd','pd_sign','ref','ref_sign']) if (params[k] != null) form.append(k, params[k]);
+    stage = 'links';
+    const response = await fetchFollow(new URL('/ftor', pageUrl).href, {
+      ...options, method: 'POST', body: form.toString(),
+      headers: { 'Referer': pageUrl, 'X-Requested-With': 'XMLHttpRequest' },
+    });
+    const text = kodikBody(response);
+    if (text.trimStart().startsWith('<')) throw new KodikResponseError('html_instead_of_json');
+    const out = parseKodikStreams(text);
+    const qualities = Object.keys(out);
+    if (!qualities.length) throw new KodikResponseError('no_playable_quality');
+    stage = 'cdn';
+    await Promise.all(qualities.map(async q => { out[q] = await resolveBlockedFront(out[q], KODIK_PROXY); }));
+    if (retried) console.info('kodik recovered: page');
+    return out;
+  } catch (error) {
+    if (error instanceof KodikResponseError && error.message === 'episode_not_found') throw error;
+    // Одна запись на загрузку, даже если несколько клиентов ждут общий результат.
+    const reason = error instanceof KodikResponseError ? error.message : kodikFailureCategory(error);
+    console.error('kodik error:', reason, stage, retried ? 'retried' : 'first');
+    throw error;
+  }
+}
+
 async function handleKodik(link, episode, res, req) {
   try {
     const { cleanLink, episodeOffset } = extractKodikEpisodeOffset(link);
-    let pageUrl = cleanLink.startsWith('//') ? 'https:' + cleanLink : cleanLink;
-    const parsedPage = assertSafeHttpsUrl(pageUrl);
+    const parsedPage = assertSafeHttpsUrl(cleanLink.startsWith('//') ? 'https:' + cleanLink : cleanLink);
     if (!isAllowedKodikHost(parsedPage.hostname)) { res.writeHead(400); return res.end('kodik error: недопустимый хост'); }
-    const requestedEpisode = episode ? Number(episode) : 0;
-    const effectiveEpisode = requestedEpisode > 0 ? requestedEpisode + episodeOffset : 0;
-    if (episode && (!Number.isInteger(effectiveEpisode) || effectiveEpisode < 1)) {
+    const embedded = parsedPage.searchParams.getAll('episode');
+    const number = episode ?? embedded[0];
+    const effectiveEpisode = number == null ? 0 : Number(number) + (episode == null ? 0 : episodeOffset);
+    if (embedded.length > 1 || (number != null && (!/^\d+$/.test(number) || Number(number) < 1 ||
+        !Number.isSafeInteger(effectiveEpisode)))) {
       res.writeHead(400);
       return res.end('kodik error: некорректный номер серии');
     }
-    if (effectiveEpisode > 0) {
-      const u = new URL(pageUrl);
-      if (!u.searchParams.has('season')) u.searchParams.set('season', '1');
-      u.searchParams.set('episode', String(effectiveEpisode));
-      pageUrl = u.toString();
+    if (episode != null) {
+      if (!parsedPage.searchParams.has('season')) parsedPage.searchParams.set('season', '1');
+      parsedPage.searchParams.set('episode', String(effectiveEpisode));
     }
-    const cacheKey = `kodik:${pageUrl}`;
+    parsedPage.hash = '';
+    const pageUrl = parsedPage.href;
+    const cacheKey = 'kodik:' + episodeOffset + ':' + pageUrl;
     let hasUnresolvedFront = false;
     const { body, cacheHit } = await runKodikCached(cacheKey, 2 * 60 * 1000, async () => {
-      const host = parsedPage.hostname;
-      const page = (await fetchFollow(pageUrl, {
-        maxBytes: 2 * 1024 * 1024,
-        redirectAllowed: (_from, to) => isAllowedKodikHost(to.hostname),
-      })).body.toString();
-      if (effectiveEpisode > 0) {
-        const selected = kodikSelectedEpisode(page);
-        if (selected != null && selected !== effectiveEpisode) {
-          const err = new Error('episode not found');
-          err.statusCode = 404;
-          err.lastEpisode = Math.max(0, selected - episodeOffset);
-          throw err;
-        }
-      }
-      const vt = page.match(/vInfo\.type\s*=\s*'([^']+)'/);
-      const vh = page.match(/vInfo\.hash\s*=\s*'([^']+)'/);
-      const vi = page.match(/vInfo\.id\s*=\s*'([^']+)'/);
-      const pm = page.match(/urlParams\s*=\s*'([^']+)'/);
-      if (!vt || !vh || !vi || !pm) {
-        const err = new Error('no vInfo');
-        err.code = 'KODIK_MISSING_PLAYER_DATA';
-        err.statusCode = 502;
-        throw err;
-      }
-      const params = JSON.parse(pm[1]);
-      const form = new URLSearchParams({ type: vt[1], hash: vh[1], id: vi[1], bad_user: 'true', info: '{}' });
-      for (const k of ['d','d_sign','pd','pd_sign','ref','ref_sign']) if (params[k] != null) form.append(k, params[k]);
-      const ftor = (await fetchFollow('https://' + host + '/ftor', {
-        method: 'POST', body: form.toString(),
-        headers: { 'Referer': pageUrl, 'X-Requested-With': 'XMLHttpRequest' },
-        maxBytes: 2 * 1024 * 1024,
-        redirectAllowed: (_from, to) => isAllowedKodikHost(to.hostname),
-      })).body.toString();
-      const links = JSON.parse(ftor).links || {};
-      const out = {};
-      for (const q of Object.keys(links)) {
-        const src = links[q][0] && links[q][0].src; if (!src) continue;
-        let url = src.startsWith('//') ? 'https:'+src : (src.startsWith('http') ? src : kodikDecode(src));
-        if (url) { if (url.startsWith('//')) url = 'https:'+url; out[q] = url; }
-      }
-      await Promise.all(Object.keys(out).map(async (q) => { out[q] = await resolveBlockedFront(out[q], KODIK_PROXY); }));
-      hasUnresolvedFront = Object.values(out).some((u) => typeof u === 'string' && needsResolve(u));
+      const out = await loadKodikStreams(pageUrl, effectiveEpisode, episodeOffset);
+      hasUnresolvedFront = Object.values(out).some(u => needsResolve(u));
       return Buffer.from(JSON.stringify(out));
     }, () => !hasUnresolvedFront);
     const outBody = req && isTrustedEdgeProxy(req)
@@ -439,10 +472,9 @@ async function handleKodik(link, episode, res, req) {
     res.writeHead(200, { 'Content-Type': 'application/json', ...(cacheHit ? { 'X-Cache': 'HIT' } : {}) });
     res.end(outBody);
   } catch (e) {
-    if (e && e.statusCode === 404) {
+    if (e instanceof KodikResponseError && e.message === 'episode_not_found') {
       return jsonRes(res, 404, { error: 'episode not found', lastEpisode: e.lastEpisode });
     }
-    console.error('kodik error:', kodikFailureCategory(e));
     res.writeHead(502); res.end('kodik error');
   }
 }
@@ -6069,12 +6101,17 @@ async function route(req, res) {
     }
     return handleKodikFind(findM[1], res);
   }
-  const kodikM = req.url.match(/^\/alapi\/kodik\?link=([^&]+)(?:&episode=(\d+))?/);
-  if (kodikM) {
+  if (req.url.startsWith('/alapi/kodik?')) {
     if (tooMany(proxyIpHits, 'kodik:' + clientIp(req), 40, 60_000)) {
       return jsonRes(res, 429, { error: 'rate limit' });
     }
-    return handleKodik(safeDecodeURIComponent(kodikM[1]), kodikM[2], res, req);
+    const query = new URLSearchParams(req.url.slice('/alapi/kodik?'.length));
+    const links = query.getAll('link');
+    const episodes = query.getAll('episode');
+    if (links.length !== 1 || !links[0] || episodes.length > 1) {
+      return jsonRes(res, 400, { error: 'invalid player parameters' });
+    }
+    return handleKodik(links[0], episodes[0], res, req);
   }
   if (req.url.startsWith('/alapi/anilibria-find')) {
     if (tooMany(proxyIpHits, 'al-find:' + clientIp(req), 60, 60_000)) {

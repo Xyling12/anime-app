@@ -483,6 +483,79 @@ test('Kodik: сбой источника даёт 502, в журнале тол�
   }
 });
 
+function kodikRequest(suffix, ep = '') {
+  const link = encodeURIComponent('https://kodikplayer.com/qa-' + suffix);
+  return reqJson('/alapi/kodik?link=' + link + (ep ? '&episode=' + ep : ''));
+}
+
+test('Kodik: две загрузки одной серии делят одну попытку восстановления после 503', async () => {
+  const pair = await Promise.all([kodikRequest('retry', 1), kodikRequest('retry', 1)]);
+  for (const response of pair) {
+    assert.equal(response.status, 200);
+    assert.equal(response.json['720'], 'https://media.example/first.m3u8');
+  }
+  assert.equal((await kodikRequest('retry', 1)).headers.get('x-cache'), 'HIT');
+});
+
+test('Kodik: неполная страница восстанавливается один раз, недопустимый номер не меняет серию', async () => {
+  const recovered = await kodikRequest('partial', 1);
+  assert.equal(recovered.status, 200);
+  for (const ep of ['0', '1.5', 'none', '2&episode=1']) {
+    assert.equal((await kodikRequest('format', ep)).status, 400);
+  }
+});
+
+test('Kodik: не повторяем ограничение запросов и не принимаем страницу сбоя за плеер', async () => {
+  assert.equal((await kodikRequest('limit')).status, 502);
+  assert.equal((await kodikRequest('limit')).status, 200);
+  assert.equal((await kodikRequest('deferred')).status, 502);
+  assert.equal((await kodikRequest('deferred')).status, 200);
+  assert.equal((await kodikRequest('busy')).status, 502);
+  assert.equal((await kodikRequest('html')).status, 502);
+  assert.equal((await kodikRequest('html')).status, 200);
+});
+
+test('Kodik: одна запись на совместный отказ, без фрагментов ответа', async () => {
+  let log = '';
+  const capture = chunk => { log += String(chunk); };
+  gateway.stderr.on('data', capture);
+  try {
+    const pair = await Promise.all([kodikRequest('burst', 1), kodikRequest('burst', 1)]);
+    assert.deepEqual(pair.map(r => r.status), [502, 502]);
+    // Завершаем сбор после сообщения от заведомо более позднего запроса.
+    await kodikRequest('busy');
+    for (let i = 0; i < 100 && !log.includes('http_503 links'); i++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.match(log, /http_503 links/);
+    assert.equal(log.match(/http_504 page retried/g)?.length, 1);
+    assert.doesNotMatch(log, /Z_PRIVATE/);
+  } finally {
+    gateway.stderr.off('data', capture);
+  }
+});
+
+test('Kodik: пустое качество не кешируется как успех, плохой вариант не портит рабочий', async () => {
+  assert.equal((await kodikRequest('links')).status, 502);
+  assert.equal((await kodikRequest('links')).status, 200);
+  const response = await kodikRequest('mixed');
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.json, { 720: 'https://media.example/second.m3u8' });
+});
+
+test('Kodik: литералы другого формата и фильм без списка серий', async () => {
+  assert.equal((await kodikRequest('format', 1)).status, 200);
+});
+
+test('Kodik: серия в ссылке и смещение не позволяют вернуть другой эпизод', async () => {
+  assert.equal((await kodikRequest('series?season=1&episode=16')).status, 404);
+  const mismatch = await kodikRequest('series?ap_ep_offset=12', 4);
+  assert.equal(mismatch.status, 404);
+  assert.equal(mismatch.json.lastEpisode, 3);
+  assert.equal((await kodikRequest('series?ap_ep_offset=12', 3)).status, 200);
+  assert.equal((await kodikRequest('ambiguous', 1)).status, 502);
+});
+
 test('BLOCKED_ANIME_IDS normalizes dot-segments and blocks kodik-find and poster', async () => {
   const dotBypass = await reqJson('/alapi/shikimori/api/animes/../animes/1535');
   assert.equal(dotBypass.status, 404);

@@ -132,9 +132,8 @@ async function resolveBlockedFront(url, proxyUrl, fetch = fetchRedirect) {
   if (proxyUrl) routes.push(proxyUrl);
   try {
     return await Promise.any(routes.map(async (route) => targetFrom(url, await fetch(url, route))));
-  } catch (e) {
-    const reasons = (e.errors || [e]).map((x) => x.message).join('; ');
-    console.error('kodik front resolve failed:', reasons);
+  } catch {
+    console.error('kodik front resolve failed: no_valid_redirect');
     return url;
   }
 }

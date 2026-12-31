@@ -38,40 +38,105 @@ function positiveInt(val) {
   return Number.isInteger(n) && n > 0 ? n : 0;
 }
 
-/**
- * Какая серия реально выбрана на странице сериала Kodik.
- * На несуществующую серию Kodik молча выбирает последнюю доступную.
- */
-function kodikSelectedEpisode(page) {
-  const html = String(page || '');
-  const start = html.indexOf('class="serial-series-box"');
-  if (start < 0) return null;
-  const end = html.indexOf('</select>', start);
-  const block = html.slice(start, end < 0 ? undefined : end);
-  for (const m of block.matchAll(/<option\b([^>]*)>/g)) {
-    if (!/\bselected\b/.test(m[1])) continue;
-    const v = m[1].match(/\bvalue="(\d+)"/);
-    return v ? Number(v[1]) : null;
+// Читаем теги последовательно, не ищем option внутри JS, комментариев и
+// значений атрибутов. Разбор атрибута всегда начинается с текущей позиции.
+function* playerTags(html) {
+  const tag = /<!--|<(\/?)([a-z][\w:-]*)(?=[\s/>])/ig;
+  const attr = /\s*(?:(\/?>)|([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+)))?)/y;
+  let match;
+  while ((match = tag.exec(html))) {
+    if (match[0] === '<!--') {
+      const end = html.indexOf('-->', tag.lastIndex);
+      if (end < 0) return;
+      tag.lastIndex = end + 3;
+      continue;
+    }
+    const name = match[2].toLowerCase();
+    const attrs = Object.create(null);
+    attr.lastIndex = tag.lastIndex;
+    for (;;) {
+      const part = attr.exec(html);
+      if (!part) return;
+      if (part[1]) break;
+      const key = part[2].toLowerCase();
+      if (key === 'value' && key in attrs) attrs.value = null;
+      else if (['id', 'class', 'name', 'selected', 'value'].includes(key)) {
+        attrs[key] = part[3] ?? part[4] ?? part[5] ?? '';
+      }
+    }
+    tag.lastIndex = attr.lastIndex;
+    if (!match[1] && /^(script|style|textarea|title|noscript|template)$/.test(name)) {
+      const close = new RegExp('</' + name + '\\s*>', 'ig');
+      close.lastIndex = tag.lastIndex;
+      if (!close.exec(html)) return;
+      tag.lastIndex = close.lastIndex;
+      continue;
+    }
+    yield { name, closing: !!match[1], attrs };
   }
-  return null;
 }
 
 /**
- * Максимальный номер серии в списке `<select class="serial-series-box">`
- * для текущей открытой озвучки на странице плеера Kodik.
+ * На несуществующую серию Kodik может молча выбрать последнюю доступную.
+ * Фильм без списка отличается от сериала с неясным или противоречивым выбором.
  */
-function kodikMaxEpisode(page) {
-  const html = String(page || '');
-  const start = html.indexOf('class="serial-series-box"');
-  if (start < 0) return 0;
-  const end = html.indexOf('</select>', start);
-  const block = html.slice(start, end < 0 ? undefined : end);
-  let maxEp = 0;
-  for (const m of block.matchAll(/<option\b[^>]*\bvalue="(\d+)"/g)) {
-    const n = Number(m[1]);
-    if (Number.isInteger(n) && n > maxEp) maxEp = n;
+function kodikEpisodeSelection(page) {
+  const result = { present: false, selected: null, max: 0 };
+  const containers = [];
+  let reading = false;
+  let choice = null;
+  let ambiguous = false;
+  for (const { name, closing, attrs } of playerTags(String(page || ''))) {
+    if (closing) {
+      if (name === 'select' && reading) {
+        if (!choice || (result.selected !== null && result.selected !== choice)) ambiguous = true;
+        result.selected = choice;
+        reading = false;
+      } else if (name === containers.at(-1)?.name) {
+        containers.pop();
+      }
+      continue;
+    }
+    if (name === 'option') {
+      if (!reading) continue;
+      const n = /^\d+$/.test(attrs.value) ? Number(attrs.value) : 0;
+      const episode = Number.isSafeInteger(n) && n > 0 ? n : null;
+      if (episode) result.max = Math.max(result.max, episode);
+      if ('selected' in attrs) {
+        if (!episode || choice !== null) ambiguous = true;
+        choice = episode;
+      }
+      continue;
+    }
+    const series = /(?:^|\s)serial-series-box(?:\s|$)/i.test(attrs.class);
+    const other = /(?:^|[\s_-])(?:seasons?|translations?)(?:$|[\s_-])/i
+      .test([attrs.class, attrs.id, attrs.name].join(' '));
+    // У самого списка серий id может содержать season-episodes.
+    const inSeries = series || (!other && containers.at(-1)?.inSeries);
+    if (name === 'select') {
+      if (reading) ambiguous = true;
+      reading = !!inSeries;
+      if (reading) result.present = true;
+      choice = null;
+    } else if (series || containers.length > 0) {
+      if (/^(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/.test(name)) continue;
+      if (containers.length >= 128) {
+        ambiguous = true;
+        break;
+      }
+      containers.push({ name, inSeries });
+    }
   }
-  return maxEp;
+  if (reading || ambiguous) result.selected = null;
+  return result;
+}
+
+function kodikSelectedEpisode(page) {
+  return kodikEpisodeSelection(page).selected;
+}
+
+function kodikMaxEpisode(page) {
+  return kodikEpisodeSelection(page).max;
 }
 
 /**
@@ -418,6 +483,7 @@ module.exports = {
   PREQUEL_KODIK_MAX_HOPS,
   MERGED_PREQUEL_KINDS,
   decodeHtmlEntities,
+  kodikEpisodeSelection,
   kodikSelectedEpisode,
   kodikMaxEpisode,
   parseKodikPlayerDubs,

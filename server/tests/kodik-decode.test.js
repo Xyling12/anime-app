@@ -2,7 +2,27 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { kodikDecode, shift } = require('../kodik-decode');
+const { kodikDecode, shift, parseKodikPlayer } = require('../kodik-decode');
+
+test('Kodik: игнорируем комментарии, строки и продолжения выражений в данных плеера', () => {
+  const head = "urlParams='{}';vInfo.type='t';vInfo.hash='h';";
+  const page = head + "vInfo.id='123'";
+  assert.equal(parseKodikPlayer('<!-- <script>' + page + ';</script> -->'), null);
+  assert.equal(parseKodikPlayer('/* ' + page + '; */'), null);
+  assert.equal(parseKodikPlayer('const text = "' + page + ';"'), null);
+  assert.equal(parseKodikPlayer(page + " // comment\n").id, '123');
+  assert.equal(parseKodikPlayer(page + "; /* vInfo.id='0'; */").id, '123');
+  assert.equal(parseKodikPlayer(page + "\n+ '45';"), null);
+  assert.equal(parseKodikPlayer(page + " // comment\n+ '45';"), null);
+  assert.equal(parseKodikPlayer(head + 'vInfo.id=123 /* x */ + 5;'), null);
+  assert.equal(parseKodikPlayer('<script>' + page + '</script>').id, '123');
+});
+
+test('Kodik: длинный пробел не превращает выражение в готовый идентификатор', () => {
+  const page = "urlParams='{}';vInfo.type='t';vInfo.hash='h';vInfo.id=123" + ' '.repeat(80);
+  assert.equal(parseKodikPlayer(page + ';').id, '123');
+  assert.equal(parseKodikPlayer(page + '+ suffix;'), null);
+});
 
 const URL = '//cloud.solodcdn.com/useruploads/5bb9bc73-c81/abc:2026100420/720.mp4:hls:manifest.m3u8';
 

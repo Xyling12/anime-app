@@ -58,6 +58,16 @@ test('other hosts and failures on every route keep the original link', async () 
   assert.equal(await resolveBlockedFront(FRONT, PROXY, async () => ({ status: 200, location: null })), FRONT);
 });
 
+test('ошибка адресации CDN не выводит адрес и параметры запроса в журнал', async t => {
+  const log = t.mock.method(console, 'error', () => {});
+  const result = await resolveBlockedFront(FRONT, '', async () => {
+    throw new Error('Z_PRIVATE_CDN');
+  });
+  assert.equal(result, FRONT);
+  assert.equal(log.mock.callCount(), 1);
+  assert.ok(!JSON.stringify(log.mock.calls[0].arguments).includes('Z_PRIVATE_CDN'));
+});
+
 test('redirects outside the Kodik CDN or to another front are ignored', async () => {
   for (const location of ['https://evil.example/x.m3u8', 'http://magnesium.cloud2.solodcdn.com/x.m3u8', 'https://cloud.solodcdn.com/other', 'https://cloud3.solodcdn.com/x']) {
     assert.equal(await resolveBlockedFront(FRONT, PROXY, async () => ({ status: 302, location })), FRONT, location);

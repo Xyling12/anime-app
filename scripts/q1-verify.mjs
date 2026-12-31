@@ -95,6 +95,17 @@ export function buildQ1Plan(opts = {}) {
       cmd: [process.execPath, '--experimental-strip-types', '--test', 'scripts/qa-keeper-contract.test.mjs'],
     },
     {
+      name: 'video-source-checks',
+      cwd: appRoot,
+      cmd: [process.execPath, '--test', 'scripts/qa-video.test.mjs', 'server/tests/qa-video.test.js',
+        'server/tests/kodik-dubs.test.js', 'server/tests/kodik-decode.test.js'],
+    },
+    {
+      name: 'video-stream-errors',
+      cwd: webRoot,
+      cmd: [process.execPath, '--experimental-strip-types', '--test', 'scripts/player-stream-errors.test.mjs'],
+    },
+    {
       name: 'pre-commit-hooks',
       cwd: appRoot,
       cmd: [process.execPath, '--test', 'scripts/pre-commit-hook.test.mjs'],
@@ -156,6 +167,7 @@ export function buildQ1Plan(opts = {}) {
     browserCheck('player-browser-e2e', '12-player-hold', ['12.1', '12.2', '12.3', '12.4', '12.5', '12.6'], ['laptop', 'mobile-small']),
     browserCheck('auth-consent-browser-e2e', '13-auth-consent', ['13.1']),
     browserCheck('profile-browser-e2e', '14-profile-operations', ['14.1'], ['laptop', 'mobile-small']),
+    browserCheck('kodik-browser-e2e', '15-kodik-retry', ['15.1', '15.2'], ['laptop', 'mobile-small']),
     {
       name: 'bot-preflight-offline',
       cwd: botRoot,
