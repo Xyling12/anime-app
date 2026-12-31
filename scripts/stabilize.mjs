@@ -1,7 +1,7 @@
 // Локальная проверка трёх соседних репозиториев. Без выкладки и смены версии.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const script = fileURLToPath(import.meta.url);
@@ -55,6 +55,20 @@ export function execute(steps, run, save) {
   return 0;
 }
 
+// Те же ограничения, что в Q1. Журнал содержит только виды событий без адресов.
+export function localTestEnv(base, dir) {
+  if (base.QA_OFFLINE !== "1") return base;
+  return {
+    ...base,
+    Q1_NETWORK_LOG: join(dir, "network.log"),
+    NODE_OPTIONS: '--require="' + join(app, "scripts", "q1-local.cjs").replaceAll("\\", "/") + '"',
+    PYTHONPATH: [join(app, "scripts", "q1-python"), base.PYTHONPATH].filter(Boolean).join(delimiter),
+    PYTHONUTF8: "1",
+    npm_config_offline: "true",
+    COREPACK_ENABLE_NETWORK: "0",
+  };
+}
+
 function main() {
   const mode = process.argv[2] ?? "check";
   const steps = plan(mode);
@@ -66,9 +80,9 @@ function main() {
   const file = join(dir, "result.json");
   const tmp = join(dir, "tmp");
   mkdirSync(tmp);
-  const env = { ...process.env, TEMP: tmp, TMP: tmp, TMPDIR: tmp, NEXT_TELEMETRY_DISABLED: "1",
+  const env = { ...localTestEnv(process.env, dir), TEMP: tmp, TMP: tmp, TMPDIR: tmp, NEXT_TELEMETRY_DISABLED: "1",
     PYTHONPYCACHEPREFIX: join(tmp, "pycache"), PYTEST_ADDOPTS: "-p no:cacheprovider" };
-  const save = results => writeFileSync(file, JSON.stringify({ started, mode, repos, results }, null, 2) + "\n");
+  const save = results => writeFileSync(file, JSON.stringify({ started, mode, offline: env.QA_OFFLINE === "1", repos, results }, null, 2) + "\n");
   console.log("Отчёт:", file);
   try {
     return execute(steps, (name, cwd, cmd, args) => {

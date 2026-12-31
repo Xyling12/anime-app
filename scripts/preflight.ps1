@@ -30,6 +30,8 @@ param(
 $ErrorActionPreference = "Stop"
 $script:Fails = 0
 $script:Warns = 0
+$gradleFlags = @()
+if ($env:QA_OFFLINE -eq '1') { $gradleFlags = @('--offline') }
 
 function Write-Ok([string]$Msg)   { Write-Host "  [OK]   $Msg" -ForegroundColor Green }
 function Write-Warn([string]$Msg) { $script:Warns++; Write-Host "  [WARN] $Msg" -ForegroundColor Yellow }
@@ -53,7 +55,7 @@ if ($freeVirtMB -lt 3500) {
 
 if ($StopDaemons -and (Test-Path (Join-Path $AppRepo "gradlew.bat"))) {
   Push-Location $AppRepo
-  try { & .\gradlew.bat --stop | Out-Null } finally { Pop-Location }
+  try { & .\gradlew.bat @gradleFlags --stop | Out-Null } finally { Pop-Location }
   Write-Ok "Демоны Gradle остановлены (-StopDaemons)"
 }
 
@@ -288,17 +290,17 @@ if ($RunTests) {
   # 4.4 Android / Android TV (unit-тесты direct + rustore последовательно + остановка демона)
   Push-Location $AppRepo
   try {
-    & .\gradlew.bat --max-workers=1 "-Dkotlin.daemon.jvm.options=-Xmx2048m" testDirectDebugUnitTest
+    & .\gradlew.bat @gradleFlags --max-workers=1 "-Dkotlin.daemon.jvm.options=-Xmx2048m" testDirectDebugUnitTest
     if ($LASTEXITCODE -ne 0) {
       Write-Fail "anime-app: testDirectDebugUnitTest завершился с ошибкой"
     } else {
-      & .\gradlew.bat --max-workers=1 "-Dkotlin.daemon.jvm.options=-Xmx2048m" testRustoreDebugUnitTest
+      & .\gradlew.bat @gradleFlags --max-workers=1 "-Dkotlin.daemon.jvm.options=-Xmx2048m" testRustoreDebugUnitTest
       if ($LASTEXITCODE -ne 0) { Write-Fail "anime-app: testRustoreDebugUnitTest завершился с ошибкой" }
       else { Write-Ok "anime-app: модульные тесты DirectDebug и RustoreDebug пройдены" }
     }
   } finally {
     try {
-      & .\gradlew.bat --stop | Out-Null
+      & .\gradlew.bat @gradleFlags --stop | Out-Null
       if ($LASTEXITCODE -ne 0) { Write-Fail "Не удалось остановить Gradle" }
     } finally { Pop-Location }
   }

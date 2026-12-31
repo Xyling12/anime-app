@@ -101,11 +101,8 @@ object CrashReporter {
             "${throwable::class.java.simpleName}: ${throwable.message.orEmpty()}",
         ).trim().take(180)
         val iso = formatUtcIso(timestampMs)
-        val header = buildString {
-            appendLine("[CRASH] AniPulse v$versionName ($versionCode)")
-            appendLine("Время: $iso | ABI: $abis")
-            appendLine("Поток: $threadName")
-        }
+        val category = threadCategory(threadName)
+        val header = reportHeader(versionName, versionCode, iso, abis.take(80), category)
         val availableForTrace = (MAX_REPORT_CHARS - header.length - 4).coerceAtLeast(200)
         val body = if (cleanTrace.length > availableForTrace) {
             cleanTrace.take(availableForTrace) + "\n..."
@@ -120,11 +117,17 @@ object CrashReporter {
             device = device.take(80),
             osVersion = osVersion.take(40),
             abis = abis.take(80),
-            threadName = threadName.take(64),
+            threadName = category,
             summary = firstLine,
             reportText = reportText,
         )
     }
+
+    // В имени рабочего потока могут оказаться адрес, URL запроса или другие данные пользователя.
+    private fun threadCategory(name: String) = if (name == "main") "main" else "background"
+
+    private fun reportHeader(version: String, code: Int, iso: String, abis: String, category: String) =
+        "[CRASH] AniPulse v$version ($code)\nВремя: $iso | ABI: $abis\nПоток: $category\n"
 
     internal fun redactSensitive(raw: String): String = raw
         .replace(bearerRegex, "Bearer [REDACTED]")
@@ -143,7 +146,20 @@ object CrashReporter {
 
     internal fun readFromFile(file: File): CrashRecord? = runCatching {
         if (!file.exists() || file.length() <= 0L) return null
-        json.decodeFromString<CrashRecord>(file.readText(Charsets.UTF_8))
+        val record = json.decodeFromString<CrashRecord>(file.readText(Charsets.UTF_8))
+        val category = threadCategory(record.threadName)
+        val header = reportHeader(record.versionName, record.versionCode, record.timestampIso, record.abis, category)
+        // Старые версии сохраняли полное имя в тексте, а в поле только первые 64 символа.
+        // Если граница не подтверждается, показываем краткое описание. Файл не перезаписываем.
+        val summary = redactSensitive(record.summary).take(180)
+        val trace = if (record.threadName.length >= 64) summary else {
+            record.reportText.substringAfter("\nПоток: ${record.threadName}\n", summary)
+        }
+        record.copy(
+            threadName = category,
+            summary = summary,
+            reportText = redactSensitive(header + trace).take(MAX_REPORT_CHARS),
+        )
     }.getOrNull()
 
     internal fun clearFile(file: File) {

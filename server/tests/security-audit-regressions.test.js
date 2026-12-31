@@ -80,6 +80,8 @@ before(async () => {
         email: 'verified@example.test',
         pass: legacyHash(PASS),
         linked: { vk: 'verified-vk-id' },
+        termsAcceptedAt: 1710000000000, termsVersion: 'previous',
+        privacyConsentAt: 1710000000001, privacyConsentVersion: 'previous',
         emailVerified: true,
       },
       {
@@ -163,6 +165,7 @@ async function localVkFlow(state, device = 'local-device') {
   });
   const callback = await reqJson('/alapi/auth/vk/callback?' + query, { headers: { cookie, 'x-forwarded-proto': 'https' } });
   assert.equal(callback.status, 302);
+  assert.equal(callback.headers.get('referrer-policy'), 'no-referrer');
   const result = new URL(callback.headers.get('location'));
   if (state.startsWith('web.link.')) {
     assert.equal(result.origin + result.pathname, 'https://anipulsetv.ru/profile');
@@ -220,6 +223,27 @@ test('VK ID: согласие при создании, обмен кода, се
   assert.ok(linked()[0].termsAcceptedAt && linked()[0].privacyConsentAt);
   assert.equal(await signIn('web'), created);
   assert.equal(linked().length, 1);
+
+  // Повторный вход без согласия не заполняет пропуски. Явное согласие сохраняет старую пару.
+  for (const [keep, missing] of [['terms', 'privacy'], ['privacy', 'terms']]) {
+    const db = readUsers();
+    const user = db.users.find(u => u.id === created);
+    const dateField = key => key === 'terms' ? 'termsAcceptedAt' : 'privacyConsentAt';
+    const versionField = key => key === 'terms' ? 'termsVersion' : 'privacyConsentVersion';
+    user[dateField(keep)] = 1710000000000;
+    user[versionField(keep)] = 'earlier';
+    delete user[dateField(missing)];
+    delete user[versionField(missing)];
+    fs.writeFileSync(path.join(data, 'users.json'), JSON.stringify(db));
+    assert.equal(await signIn('web'), created);
+    assert.equal(linked()[0][dateField(missing)], undefined);
+    assert.equal(await signIn('web.consent.2026-07-22'), created);
+    const after = linked()[0];
+    assert.equal(after[dateField(keep)], 1710000000000);
+    assert.equal(after[versionField(keep)], 'earlier');
+    assert.ok(after[dateField(missing)] > 0);
+    assert.equal(after[versionField(missing)], '2026-07-22');
+  }
 });
 
 test('VK ID: привязка к профилю, повторное использование ссылки и вход без дубликата', async () => {
@@ -265,6 +289,72 @@ test('pre-ATO: unverified user cannot create OAuth link code and reset clears pr
   const updated = readUsers().users.find(u => u.id === 1);
   assert.equal(updated.emailVerified, true);
   assert.deepEqual(updated.linked, {});
+});
+
+test('Q2: обычный вход старого клиента не создаёт и не обновляет согласия', async () => {
+  const consents = login => {
+    const u = readUsers().users.find(user => user.nick === login);
+    return [u.termsAcceptedAt, u.termsVersion, u.privacyConsentAt, u.privacyConsentVersion];
+  };
+  for (const login of ['Verified', 'SocialTwo']) {
+    const before = consents(login);
+    const result = await reqJson('/alapi/auth/login', {
+      method: 'POST', body: { login, password: PASS, acceptTerms: true, privacyConsent: true },
+    });
+    assert.equal(result.status, 200);
+    assert.deepEqual(consents(login), before);
+  }
+});
+
+test('Q2: отказ Яндекса не переносит значения провайдера в ответ, Referer и журнал', async () => {
+  let log = '';
+  const capture = chunk => { log += String(chunk); };
+  gateway.stderr.on('data', capture);
+  try {
+    const denied = await reqJson('/alapi/auth/yandex/callback?error=Z_PRIVATE_REASON&error_description=Z_PRIVATE_TEXT');
+    const init = await reqJson('/alapi/auth/yandex?state=web');
+    assert.equal(init.status, 302);
+    const state = new URL(init.headers.get('location')).searchParams.get('state');
+    const cookie = init.headers.getSetCookie().find(s => s.startsWith('oauth_bind=')).split(';')[0];
+    const failed = await reqJson('/alapi/auth/yandex/callback?code=local&state=' + encodeURIComponent(state),
+      { headers: { cookie } });
+    assert.equal(denied.status, 400);
+    assert.equal(failed.status, 502);
+    for (let i = 0; i < 50 && !log.includes('oauth error:'); i++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.ok(!log.includes('Z_PRIVATE') && !denied.text.includes('Z_PRIVATE') && !failed.text.includes('Z_PRIVATE'));
+    assert.ok(log.includes('no_code_or_state') && log.includes('invalid_json'));
+    for (const response of [init, denied, failed]) {
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+    }
+  } finally {
+    gateway.stderr.off('data', capture);
+  }
+});
+
+test('Q2: журнал шлюза исключает путь с кодом и содержимое повреждённого хранилища', async () => {
+  const file = path.join(data, 'feature-votes.json');
+  const before = fs.existsSync(file) ? fs.readFileSync(file) : null;
+  let log = '';
+  const capture = chunk => { log += String(chunk); };
+  gateway.stderr.on('data', capture);
+  try {
+    fs.writeFileSync(file, 'Z_PRIVATE_DATA');
+    const response = await reqJson('/alapi/votes/Z_PRIVATE_PATH');
+    assert.equal(response.status, 500);
+    for (let i = 0; i < 50 && !log.includes('handler error:'); i++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.ok(log.includes('handler error: invalid_json'));
+    assert.ok(!log.includes('Z_PRIVATE') && !response.text.includes('Z_PRIVATE'));
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+  } finally {
+    gateway.stderr.off('data', capture);
+    if (before) fs.writeFileSync(file, before);
+    else fs.unlinkSync(file);
+  }
 });
 
 test('OAuth state validation and web Login CSRF binding cookie', async () => {

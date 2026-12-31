@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.anipulse.app.BuildConfig
 import com.anipulse.app.data.AnimeRepository
+import com.anipulse.app.data.BugReportDraft
 import com.anipulse.app.data.db.EpisodeProgress
 import com.anipulse.app.data.db.Favorite
 import com.anipulse.app.data.db.FavoriteDao
@@ -422,16 +423,9 @@ class TitleViewModel @Inject constructor(
         val st = _state.value
         if (st.missingVideoReportBusy || st.missingVideoReportSent) return
         val details = st.details ?: return
-        val title = details.russian?.ifBlank { null } ?: details.name
         _state.update { it.copy(missingVideoReportBusy = true, missingVideoReportError = null) }
         viewModelScope.launch {
-            val body = com.anipulse.app.data.BugReportRequest(
-                text = "Нет видео для тайтла #$animeId «$title» (статус: ${details.status ?: "?"}, серий: ${details.episodesAired}/${details.episodes})",
-                contact = settings.authEmail?.takeIf { it.isNotBlank() && !it.endsWith("@social.anipulse", ignoreCase = true) },
-                device = android.os.Build.MODEL,
-                osVersion = "Android ${android.os.Build.VERSION.RELEASE}",
-                appVersion = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-            )
+            val body = BugReportDraft.missingVideo(animeId, details).toRequest()
             runCatching { gateway.sendBugReport(bearer(), body) }
                 .onSuccess {
                     _state.update {

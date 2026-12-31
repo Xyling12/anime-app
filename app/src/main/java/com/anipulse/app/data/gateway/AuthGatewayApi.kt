@@ -20,8 +20,6 @@ data class RegisterRequest(
 data class LoginRequest(
     val login: String,
     val password: String,
-    val acceptTerms: Boolean = false,
-    val privacyConsent: Boolean = false,
 )
 
 @Serializable

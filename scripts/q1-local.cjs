@@ -74,7 +74,9 @@ for (const method of ['spawn', 'spawnSync']) {
 syncBuiltinESMExports();
 record('node');
 
-if (process.argv[1] && path.resolve(process.argv[1]) === gateway) {
+// node --check читает исходник без выполнения. При запуске требование изоляции остаётся.
+const syntaxOnly = process.execArgv.length === 1 && process.execArgv[0] === '--check';
+if (!syntaxOnly && process.argv[1] && path.resolve(process.argv[1]) === gateway) {
   if (!process.env.ANIPULSE_DATA_DIR) throw new Error('В Q1 требуется отдельный каталог данных шлюза');
   record('gateway');
   // Никаких уведомлений за пределами теста, даже если унаследовано окружение.

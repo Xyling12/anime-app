@@ -64,6 +64,9 @@ upstream.createUpstreamHttp = (...args) => {
       }
       if (url.pathname === '/local-empty') return { status: 200, body: Buffer.alloc(0) };
     }
+    if (url.hostname === 'oauth.yandex.ru') {
+      return { status: 502, body: Buffer.from('Z_PRIVATE_PROVIDER') };
+    }
     if (url.origin !== 'https://id.vk.ru' || options.method !== 'POST') throw new Error('Внешний вызов запрещён');
     const form = new URLSearchParams(options.body);
     if (form.get('client_id') !== 'vk-client') throw new Error('Неверное приложение');

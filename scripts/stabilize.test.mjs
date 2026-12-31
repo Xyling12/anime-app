@@ -2,7 +2,29 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { execute, plan } from "./stabilize.mjs";
+import { execute, plan, localTestEnv } from "./stabilize.mjs";
+
+test("офлайн-режим подключает ограничения Node и Python только для дочерних проверок", () => {
+  const base = { QA_OFFLINE: "1", PYTHONPATH: "extra" };
+  const env = localTestEnv(base, "run");
+  assert.equal(base.NODE_OPTIONS, undefined);
+  assert.match(env.NODE_OPTIONS, /--require=".*q1-local\.cjs"/);
+  assert.match(env.PYTHONPATH, /q1-python[;:]extra$/);
+  assert.match(env.Q1_NETWORK_LOG, /network\.log$/);
+  assert.equal(env.COREPACK_ENABLE_NETWORK, "0");
+  assert.equal(env.npm_config_offline, "true");
+  assert.deepEqual(localTestEnv({}, "run"), {});
+});
+
+test("проверка синтаксиса шлюза не запускает его и не требует базы", () => {
+  const gateway = fileURLToPath(new URL("../server/gateway.js", import.meta.url));
+  const guard = fileURLToPath(new URL("./q1-local.cjs", import.meta.url));
+  const env = { ...process.env, ANIPULSE_DATA_DIR: "" };
+  const result = spawnSync(process.execPath, ["--check", gateway], {
+    windowsHide: true, env: { ...env, NODE_OPTIONS: '--require="' + guard.replaceAll("\\", "/") + '"' },
+  });
+  assert.equal(result.status, 0);
+});
 
 test("пустой запуск global-qa не выдаёт успех по старым артефактам", { skip: process.platform !== "win32" }, () => {
   const file = fileURLToPath(new URL("./global-qa.ps1", import.meta.url));

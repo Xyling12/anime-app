@@ -89,6 +89,14 @@ after(async () => {
   await require('./_cleanup').stopChildAndCleanup(gateway, data);
 });
 
+test('Q2: запрет кеширования профилей, личных подборок, голосов и карточки зрителя', async () => {
+  for (const route of ['/alapi/profiles', '/alapi/lists', '/alapi/votes', '/alapi/user?nick=FreeViewer']) {
+    const response = await api(route, 'GET', null, tokenPlus);
+    assert.equal(response.status, 200, route);
+    assert.equal(response.headers.get('cache-control'), 'no-store', route);
+  }
+});
+
 test('wave3 unit helpers normalize dubs and transliterate Russian list slugs', () => {
   assert.equal(normalizeDubLabel('anilibria'), 'AniLibria');
   assert.equal(normalizeDubLabel('kodik:610:AniDUB'), 'AniDUB');
@@ -122,6 +130,7 @@ test('Watch Party: Plus creates room, guests join & chat free, only host syncs &
 
   // Гость без авторизации читает комнату и пишет в мини-чат бесплатно
   const guestRead = await api(`/alapi/rooms/${code}`, 'GET');
+  assert.equal(guestRead.headers.get('cache-control'), 'no-store');
   assert.equal(guestRead.status, 200);
   assert.equal(guestRead.body.room.episode, 2);
   assert.equal(guestRead.body.room.hostNick, 'PlusHost');

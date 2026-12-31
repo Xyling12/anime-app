@@ -115,6 +115,12 @@ test('матрица Q2 и регламент инцидентов Q2.4 обяз
   // Изолированная модель в памяти: не читает реальные файлы на диске и не переименовывает их.
   const collected = collectEcosystemMarkdownPaths(virtualAppRoot, { checkExists: () => true, readDirectory });
   assert.ok(collected.includes(matrixPath));
+  const privacyPath = resolve(virtualAppRoot, 'docs/Q2_PERSONAL_DATA_REVIEW.md');
+  assert.ok(collected.includes(privacyPath));
+  assert.throws(
+    () => collectEcosystemMarkdownPaths(virtualAppRoot, { checkExists: p => p !== privacyPath, readDirectory }),
+    /Нет обязательного документа.*Q2_PERSONAL_DATA_REVIEW\.md/,
+  );
   assert.ok(collected.includes(incidentPath));
   assert.ok(collected.includes(extraSkill));
 

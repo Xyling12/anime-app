@@ -3,6 +3,7 @@ package com.anipulse.app.ui.profile
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.anipulse.app.data.BugReportDraft
 import com.anipulse.app.data.DeleteAccountRequest
 import com.anipulse.app.data.GatewayApi
 import com.anipulse.app.data.LoginRequest
@@ -496,7 +497,6 @@ class ProfileViewModel @Inject constructor(
             gateway.login(
                 LoginRequest(
                     login = login.trim(), password = password,
-                    acceptTerms = true, privacyConsent = true,
                 )
             )
         }
@@ -837,19 +837,13 @@ class ProfileViewModel @Inject constructor(
         _state.update { it.copy(tvQrCode = null, tvQrUrl = null, tvQrBusy = false, tvQrError = null) }
     }
 
-    fun sendBugReport(text: String, contact: String) {
-        if (text.isBlank()) {
+    internal fun sendBugReport(draft: BugReportDraft) {
+        if (draft.text.isBlank()) {
             _state.update { it.copy(bugReportError = "Опишите проблему") }; return
         }
         _state.update { it.copy(bugReportBusy = true, bugReportError = null) }
         viewModelScope.launch {
-            val body = com.anipulse.app.data.BugReportRequest(
-                text = text.trim(),
-                contact = contact.trim().ifBlank { null },
-                device = android.os.Build.MODEL,
-                osVersion = "Android ${android.os.Build.VERSION.RELEASE}",
-                appVersion = "${com.anipulse.app.BuildConfig.VERSION_NAME} (${com.anipulse.app.BuildConfig.VERSION_CODE})",
-            )
+            val body = draft.toRequest()
             runCatching { gateway.sendBugReport(settings.authToken?.let { "Bearer $it" }, body) }
                 .onSuccess { _state.update { it.copy(bugReportBusy = false, bugReportSent = true) } }
                 .onFailure { e ->

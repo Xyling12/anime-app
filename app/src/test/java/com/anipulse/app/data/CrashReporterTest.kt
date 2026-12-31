@@ -1,5 +1,8 @@
 package com.anipulse.app.data
 
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -110,20 +113,72 @@ class CrashReporterTest {
     }
 
     @Test
+    fun `new reports never store a contact from the thread name`() {
+        val file = tmp.newFile()
+        val record = workerCrash("download-reply@example.invalid")
+        CrashReporter.saveToFile(file, record)
+
+        assertEquals("background", record.threadName)
+        assertTrue(record.reportText.contains("Поток: background\n"))
+        assertFalse(file.readText().contains("reply@example.invalid"))
+        assertEquals(record, CrashReporter.readFromFile(file))
+    }
+
+    @Test
+    fun `legacy thread names are removed on read without rewriting the report`() {
+        val file = tmp.newFile()
+        val name = "download-\nreply@example.invalid"
+        val legacy = workerCrash("worker").copy(
+            threadName = name,
+            reportText = "[CRASH] AniPulse v1.0.0 (32)\nВремя: old | ABI: armeabi-v7a\n" +
+                "Поток: $name\njava.lang.RuntimeException: boom\n\tat example.Worker.run(Worker.kt:9)",
+        )
+        file.writeText(Json.encodeToString(legacy))
+        val original = file.readBytes()
+        val restored = requireNotNull(CrashReporter.readFromFile(file))
+
+        assertEquals("background", restored.threadName)
+        assertFalse(restored.reportText.contains("reply@example.invalid"))
+        assertFalse(restored.reportText.contains("download-"))
+        assertTrue(restored.reportText.startsWith("[CRASH] AniPulse v1.0.0 (32)\n"))
+        assertTrue(restored.reportText.contains("Поток: background\n"))
+        assertTrue(restored.reportText.contains("example.Worker.run(Worker.kt:9)"))
+        assertArrayEquals(original, file.readBytes())
+    }
+
+    @Test
+    fun `a truncated legacy thread field cannot leave part of the name in the trace`() {
+        val file = tmp.newFile()
+        val prefix = "x".repeat(64)
+        val legacy = workerCrash("worker").copy(
+            threadName = prefix,
+            reportText = "[CRASH] AniPulse v1.0.0 (32)\nПоток: $prefix\nprivate-detail\nreply@example.invalid\ntrace",
+        )
+        file.writeText(Json.encodeToString(legacy))
+        val restored = requireNotNull(CrashReporter.readFromFile(file))
+
+        assertFalse(restored.reportText.contains("private-detail"))
+        assertFalse(restored.reportText.contains("reply@example.invalid"))
+        assertTrue(restored.reportText.endsWith("RuntimeException: boom"))
+    }
+
+    private fun workerCrash(name: String) = CrashReporter.buildRecord(
+        threadName = name,
+        throwable = RuntimeException("boom"),
+        versionName = "1.0.0",
+        versionCode = 32,
+        device = "Test",
+        osVersion = "Android 14",
+        abis = "armeabi-v7a",
+        timestampMs = 1_700_000_000_000L,
+    )
+
+    @Test
     fun `save read and clear roundtrip works and handles broken json`() {
         val file = File(tmp.root, "last_crash.json")
         assertNull(CrashReporter.readFromFile(file))
 
-        val record = CrashReporter.buildRecord(
-            threadName = "worker-1",
-            throwable = RuntimeException("boom"),
-            versionName = "1.0.0",
-            versionCode = 32,
-            device = "Test",
-            osVersion = "Android 14",
-            abis = "armeabi-v7a",
-            timestampMs = 1_700_000_000_000L,
-        )
+        val record = workerCrash("worker-1")
         CrashReporter.saveToFile(file, record)
 
         val restored = CrashReporter.readFromFile(file)

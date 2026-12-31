@@ -299,6 +299,15 @@ const resolveMergedPrequelKodikDubs = createPrequelKodikResolver({
 });
 
 // JSON.parse и HTTP-клиент могут включать фрагмент ответа или адрес в текст ошибки.
+function diagnosticCategory(error) {
+  if (error instanceof SyntaxError) return 'invalid_json';
+  if (error?.name === 'TimeoutError') return 'timeout';
+  // В журнал попадают только известные коды среды, без адресов и текста ошибки.
+  if (['EIO', 'ENOENT', 'EACCES', 'EPERM', 'EROFS', 'ENOSPC', 'EMFILE', 'ECONNRESET',
+    'ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN'].includes(error?.code)) return error.code;
+  return 'failed';
+}
+
 function kodikFailureCategory(error) {
   if (error instanceof SyntaxError) return 'invalid_json';
   if (error?.code === 'ETIMEDOUT' || error?.name === 'TimeoutError') return 'timeout';
@@ -487,7 +496,7 @@ async function handlePoster(id, res) {
     return res.end();
   } catch (e) {
     const overloaded = e.message === 'poster queue is full';
-    if (!overloaded) console.error('poster error:', e.message);
+    if (!overloaded) console.error('poster error:', diagnosticCategory(e));
     res.writeHead(overloaded ? 503 : 502, overloaded ? { 'Retry-After': '10' } : {});
     return res.end(overloaded ? 'poster queue is full' : 'poster error');
   }
@@ -524,7 +533,7 @@ function handleApkDownload(req, res) {
     }
     if (req.headers['x-anipulse-monitor'] !== '1') {
       try { analyticsStore.recordDownload(dataPath('analytics.json')); } catch (analyticsError) {
-        console.error('analytics download write failed:', analyticsError.code || analyticsError.message);
+        console.error('analytics download write failed:', diagnosticCategory(analyticsError));
       }
     }
     res.writeHead(200, headers);
@@ -589,7 +598,7 @@ async function handleAnilibriaUpdates(res) {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(body);
   } catch (e) {
-    console.error('anilibria-updates error:', e.message);
+    console.error('anilibria-updates error:', diagnosticCategory(e));
     if (updatesCache.body) {
       res.writeHead(200, { 'Content-Type': 'application/json', 'X-Cache': 'STALE' });
       return res.end(updatesCache.body);
@@ -654,7 +663,7 @@ function scheduleAnilibriaIndexRefresh() {
     }
   })()
     .catch((err) => {
-      console.error('anilibria index refresh failed:', err && err.message ? err.message : err);
+      console.error('anilibria index refresh failed:', diagnosticCategory(err));
     })
     .finally(() => {
       anilibriaCatalogIndex.refreshPromise = null;
@@ -783,7 +792,7 @@ async function handleAnilibriaFind(req, res) {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(outBody);
   } catch (e) {
-    console.error('anilibria-find error:', e.message);
+    console.error('anilibria-find error:', diagnosticCategory(e));
     res.writeHead(502); res.end('anilibria-find error');
   }
 }
@@ -997,7 +1006,7 @@ function loadUsersReadOnly() {
     throw e;
   }
   let db;
-  try { db = ensureUsersSeqFloor(JSON.parse(raw)); } catch (e) { throw new Error(`corrupt users store: ${e.message}`); }
+  try { db = ensureUsersSeqFloor(JSON.parse(raw)); } catch { throw new SyntaxError('corrupt users store'); }
   const byId = new Map();
   const byNick = new Map();
   for (const u of (db.users || [])) {
@@ -1121,7 +1130,7 @@ function loadRevokedTokens() {
   let raw;
   try { raw = fs.readFileSync(REVOKED_TOKENS_FILE, 'utf8'); } catch (_) { return { tokens: {} }; }
   let db;
-  try { db = JSON.parse(raw); } catch (e) { throw new Error(`corrupt revoked tokens store: ${e.message}`); }
+  try { db = JSON.parse(raw); } catch { throw new SyntaxError('corrupt revoked tokens store'); }
   if (!db || typeof db !== 'object' || !db.tokens || typeof db.tokens !== 'object') db = { tokens: {} };
   _revokedCache = { key, db };
   return db;
@@ -1452,7 +1461,7 @@ async function maybeSendWeeklyAnalytics() {
       analyticsStore.claimWeeklyReport(ANALYTICS_FILE, nowMs);
     }
   } catch (error) {
-    console.error('weekly analytics failed:', error.code || error.message);
+    console.error('weekly analytics failed:', diagnosticCategory(error));
   }
 }
 
@@ -1912,25 +1921,18 @@ async function handleAuth(req, res, path) {
         if (e && e.code !== 'SCRYPT_BUSY') throw e;
       }
     }
-    const needsConsentUpdate = b.acceptTerms === true && b.privacyConsent === true;
+    // Старые клиенты Android ставили оба флага при каждом входе без выбора
+    // пользователя. Вход по паролю не создаёт и не обновляет согласия.
     let activeUser = snapUser;
-    if (upgradedHash || needsConsentUpdate) {
+    if (upgradedHash) {
       activeUser = await withUsersLock(() => {
         const db = loadUsers();
         const u = db.users.find(x => x.id === snapUser.id);
         if (!u) return null;
-        let dirty = false;
-        if (upgradedHash && typeof u.pass === 'string' && !u.pass.startsWith('scrypt2$')) {
+        if (typeof u.pass === 'string' && !u.pass.startsWith('scrypt2$')) {
           u.pass = upgradedHash;
-          dirty = true;
+          saveUsers(db);
         }
-        if (needsConsentUpdate) {
-          const now = Date.now();
-          u.termsAcceptedAt = now; u.termsVersion = '2026-07-22';
-          u.privacyConsentAt = now; u.privacyConsentVersion = '2026-07-22';
-          dirty = true;
-        }
-        if (dirty) saveUsers(db);
         return u;
       });
       if (!activeUser) return jsonRes(res, 401, { error: 'Неверный логин или пароль' });
@@ -2196,7 +2198,7 @@ function flushSyncStoreAsync({ throwOnError = false } = {}) {
       return Promise.resolve();
     } catch (e) {
       if (throwOnError) return Promise.reject(e);
-      console.error('sync flush failed:', e && e.message);
+      console.error('sync flush failed:', diagnosticCategory(e));
       return Promise.resolve();
     }
   }
@@ -2230,7 +2232,7 @@ function flushSyncStoreAsync({ throwOnError = false } = {}) {
         if (!syncDirtySince) syncDirtySince = Date.now();
         done = true;
         if (syncFlushInFlight === run) syncFlushInFlight = null;
-        console.error('sync async flush failed:', e && e.message);
+        console.error('sync async flush failed:', diagnosticCategory(e));
         scheduleSyncFlush({ retry: true });
         return e;
       }
@@ -2277,7 +2279,7 @@ function runGlobalSyncCompaction(nowMs = Date.now()) {
     }
     return res;
   } catch (e) {
-    console.error('global sync compaction failed:', e && e.message);
+    console.error('global sync compaction failed:', diagnosticCategory(e));
     return null;
   }
 }
@@ -2307,7 +2309,7 @@ function writeGatewayFlushToken(port) {
     fs.renameSync(tmp, FLUSH_TOKEN_FILE);
     try { fs.chmodSync(FLUSH_TOKEN_FILE, 0o600); } catch (_) {}
   } catch (e) {
-    console.error('failed to write gateway flush token:', e && e.message);
+    console.error('failed to write gateway flush token:', diagnosticCategory(e));
   }
 }
 
@@ -2355,8 +2357,8 @@ async function handleInternalFlush(req, res) {
 }
 
 function flushAllGatewayStores() {
-  try { flushSyncStoreSync(); } catch (e) { console.error('shutdown sync flush failed:', e.message); }
-  try { flushLastSeenToUsersSync(); } catch (e) { console.error('shutdown lastSeen flush failed:', e.message); }
+  try { flushSyncStoreSync(); } catch (e) { console.error('shutdown sync flush failed:', diagnosticCategory(e)); }
+  try { flushLastSeenToUsersSync(); } catch (e) { console.error('shutdown lastSeen flush failed:', diagnosticCategory(e)); }
   try { if (typeof analyticsStore !== 'undefined' && analyticsStore.flushAll) analyticsStore.flushAll(); } catch (_) {}
   try { if (typeof playbackTelemetry !== 'undefined' && playbackTelemetry.flushAll) playbackTelemetry.flushAll(); } catch (_) {}
   try { if (typeof donateFunnel !== 'undefined' && donateFunnel.flushAll) donateFunnel.flushAll(); } catch (_) {}
@@ -2383,7 +2385,7 @@ function loadJsonReadOnly(f, def) {
     throw e;
   }
   let data;
-  try { data = JSON.parse(raw); } catch (e) { throw new Error(`corrupt json store ${f}: ${e.message}`); }
+  try { data = JSON.parse(raw); } catch { throw new SyntaxError('corrupt json store'); }
   _roJsonCache.set(f, { key, data });
   return data;
 }
@@ -2401,7 +2403,7 @@ function loadJson(f, def) {
     }
     try {
       syncMemCache = JSON.parse(raw);
-    } catch (e) { throw new Error(`corrupt json store ${f}: ${e.message}`); }
+    } catch { throw new SyntaxError('corrupt json store'); }
     if (!syncCompactedOnce) {
       syncCompactedOnce = true;
       const compacted = compactAllSyncUsers(syncMemCache);
@@ -2415,7 +2417,7 @@ function loadJson(f, def) {
     throw e;
   }
   let parsed;
-  try { parsed = JSON.parse(raw); } catch (e) { throw new Error(`corrupt json store ${f}: ${e.message}`); }
+  try { parsed = JSON.parse(raw); } catch { throw new SyntaxError('corrupt json store'); }
   if (f === SYNC_FILE && !syncCompactedOnce) {
     syncCompactedOnce = true;
     const compacted = compactAllSyncUsers(parsed);
@@ -3139,7 +3141,7 @@ function flushLastSeenToUsersSync() {
     for (const [id, st] of pendingStats) {
       if (!pendingStatsDirty.has(id)) pendingStatsDirty.set(id, st);
     }
-    console.error('lastSeen/stats flush failed:', e.message);
+    console.error('lastSeen/stats flush failed:', diagnosticCategory(e));
   }
 }
 function flushLastSeenToUsers() {
@@ -3960,7 +3962,7 @@ function appendAdminAudit(actorId, action, target, details = {}) {
     const line = JSON.stringify({ ts: Date.now(), actorId, action, target, ...details }) + '\n';
     fs.appendFileSync(ADMIN_AUDIT_FILE, line, { mode: 0o600 });
   } catch (e) {
-    console.error('admin audit write failed:', e.message);
+    console.error('admin audit write failed:', diagnosticCategory(e));
   }
 }
 
@@ -5475,8 +5477,14 @@ async function socialLogin(provider, extId, displayName, req, res, state, bindHa
       db.users.push(u); saveUsers(db);
     } else if (consentAccepted && (!u.termsAcceptedAt || !u.privacyConsentAt)) {
       const now = Date.now();
-      u.termsAcceptedAt = now; u.termsVersion = '2026-07-22';
-      u.privacyConsentAt = now; u.privacyConsentVersion = '2026-07-22';
+      if (!u.termsAcceptedAt) {
+        u.termsAcceptedAt = now;
+        u.termsVersion = '2026-07-22';
+      }
+      if (!u.privacyConsentAt) {
+        u.privacyConsentAt = now;
+        u.privacyConsentVersion = '2026-07-22';
+      }
       saveUsers(db);
     }
     return { kind: 'ok', user: u };
@@ -5524,6 +5532,7 @@ const yandexStateStore = {
   delete(k) { const a = oauthStateAll(); delete a.yandex[k]; oauthStateSweepSave(a); },
 };
 async function handleOAuthYandex(req, res, isCallback) {
+  res.setHeader('Referrer-Policy', 'no-referrer');
   try {
     if (isSpeculativeOAuthRequest(req)) {
       res.writeHead(204, { 'Cache-Control': 'no-store' });
@@ -5563,10 +5572,10 @@ async function handleOAuthYandex(req, res, isCallback) {
         hasState: !!nonce,
         knownState: !!saved,
         hasBindCookie: Boolean(parseCookies(req)[oauthBindCookieName(req)]),
-        yaError: q.get('error'),
+        providerRejected: Boolean(q.get('error')),
       }));
       const human = q.get('error')
-        ? 'Яндекс отклонил вход: ' + (q.get('error_description') || q.get('error'))
+        ? 'Вход через Яндекс не завершён. Вернитесь в AniPulse и повторите попытку.'
         : (!saved && nonce)
           ? 'Ссылка уже использована или устарела (10 мин) — вернитесь на сайт и попробуйте ещё раз'
           : 'Яндекс не вернул код авторизации — попробуйте ещё раз';
@@ -5592,9 +5601,10 @@ async function handleOAuthYandex(req, res, isCallback) {
     })).body.toString());
     if (!info.id) { clearOAuthBindCookie(req, res); res.writeHead(502); return res.end('yandex info error'); }
     await socialLogin('yandex', info.id, info.display_name || info.real_name || info.login, req, res, saved.linkState, saved.bindHash);
-  } catch (e) { clearOAuthBindCookie(req, res); console.error('oauth error:', e.message); res.writeHead(502); res.end('oauth error'); }
+  } catch (e) { clearOAuthBindCookie(req, res); console.error('yandex oauth error:', diagnosticCategory(e)); res.writeHead(502); res.end('oauth error'); }
 }
 async function handleOAuthVk(req, res, isCallback) {
+  res.setHeader('Referrer-Policy', 'no-referrer');
   let stage = isCallback ? 'callback' : 'start';
   let webTarget = null;
   // В журнал попадают только собственные обозначения этапов и причин.
@@ -6021,7 +6031,8 @@ async function handleFeatureVotes(req, res) {
 // лог в journal, сервер живёт дальше.
 const server = http.createServer((req, res) => {
   route(req, res).catch((e) => {
-    console.error('handler error:', String(req.url || '').split('?', 1)[0], e);
+    // Путь может включать приглашение в комнату, имя или идентификатор.
+    console.error('handler error:', diagnosticCategory(e));
     try {
       if (!res.headersSent) jsonRes(res, 500, { error: 'Внутренняя ошибка сервера' });
       else res.end();
@@ -6047,7 +6058,9 @@ async function route(req, res) {
   if (/^\/alapi\/(?:auth\/|profile(?:$|\/)|profiles(?:$|\/)|lists(?:$|\/)|votes(?:$|\/)|rooms(?:$|\/)|sync(?:$|\/)|stats\/|admin\/|reports(?:$|\/)|blocks(?:$|\/)|moments(?:$|\/)|notifications(?:$|\/))/.test(reqPath)) {
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   }
-  if (/^\/alapi\/(?:auth\/|sync(?:$|\/)|profile\/(?:export|analytics)|moments(?:$|\/)|notifications(?:$|\/)|stats\/me(?:$|\/)|admin\/|blocks(?:$|\/)|reports(?:$|\/)|internal\/)/.test(reqPath)) {
+  // Ответы, зависящие от зрителя или кода комнаты, нельзя отдавать следующему
+  // пользователю из HTTP-кеша. Сводные рейтинги /ratings остаются общими.
+  if (/^\/alapi\/(?:auth|profile|profiles|lists|votes|rooms|sync|moments|notifications|admin|blocks|reports|internal|user|comments|rating|import|bugreport|stats\/me)(?:$|\/)/.test(reqPath)) {
     res.setHeader('Cache-Control', 'no-store');
   }
   if (['POST', 'PUT', 'DELETE', 'PATCH'].includes(req.method) && extractAuthToken(req).viaCookie) {
@@ -6381,12 +6394,12 @@ async function route(req, res) {
       store,
       inflightMap: proxyInflight,
       load,
-      onRefreshError: (e) => console.error('proxy refresh error:', alias, e.message),
+      onRefreshError: (e) => console.error('proxy refresh error:', alias, diagnosticCategory(e)),
     });
     res.writeHead(resolved.status, resolved.headers);
     return res.end(maybeEdgeRewrite(resolved.body));
   } catch (e) {
-    console.error('proxy error:', alias, e.message);
+    console.error('proxy error:', alias, diagnosticCategory(e));
     res.writeHead(502);
     res.end('gateway error');
   }
@@ -6537,7 +6550,7 @@ async function resolveProxyWithCache({
 
 if (require.main === module) {
   // Страховка на случай промисов вне запросов (таймеры, почта): лог вместо падения процесса.
-  process.on('unhandledRejection', (e) => console.error('unhandledRejection:', e));
+  process.on('unhandledRejection', (e) => console.error('unhandledRejection:', diagnosticCategory(e)));
   const LISTEN_PORT = Number(process.env.ANIPULSE_PORT || 8090);
   server.listen(LISTEN_PORT, '127.0.0.1', () => {
     const addr = server.address();

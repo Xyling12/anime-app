@@ -57,6 +57,9 @@ export const r2Cases = [
 export const metrikaUnitCases = [
   '^Q2-M1: opt-in consent blocks reachGoal',
   '^Q2-M1: Метрика считает поиск',
+  '^Q2-M1: события поддержки',
+  '^Q2: регистрация требует двух явных согласий',
+  '^Q2: выход завершает ожидающий OAuth',
   '^Q2-M1: storage failure',
   '^Q2-M1: Metrika\\.tsx has no',
   '^Q2-T4: deleteAccount forwards deleteBotSubscriptions',

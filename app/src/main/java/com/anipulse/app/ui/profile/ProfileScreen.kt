@@ -202,7 +202,7 @@ private fun ProfileRedesign(
     var authMode by rememberSaveable { mutableStateOf<String?>(null) }
     var playerExpanded by rememberSaveable { mutableStateOf(false) }
     var profileDialog by rememberSaveable { mutableStateOf<String?>(null) }
-    var bugReportOpen by rememberSaveable { mutableStateOf(false) }
+    var bugReportOpen by rememberSaveable(state.userId) { mutableStateOf(false) }
     var deleteAccountConfirm by remember(state.userId, state.email) { mutableStateOf(false) }
     var unlinkProvider by rememberSaveable { mutableStateOf<String?>(null) }
     var bindEmailDialog by rememberSaveable { mutableStateOf(false) }
@@ -313,7 +313,6 @@ private fun ProfileRedesign(
             busy = state.bugReportBusy,
             error = state.bugReportError,
             sent = state.bugReportSent,
-            defaultContact = state.email.orEmpty(),
             onDismiss = { bugReportOpen = false; viewModel.clearBugReport() },
             onSend = viewModel::sendBugReport,
         )

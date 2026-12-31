@@ -65,6 +65,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import com.anipulse.app.data.BugReportDraft
 import com.anipulse.app.ui.common.AVATAR_PRESETS
 import com.anipulse.app.ui.common.Avatar
 import com.anipulse.app.ui.common.SecureDialogWindow
@@ -551,12 +552,10 @@ internal fun BugReportDialog(
     busy: Boolean,
     error: String?,
     sent: Boolean,
-    defaultContact: String,
     onDismiss: () -> Unit,
-    onSend: (String, String) -> Unit,
+    onSend: (BugReportDraft) -> Unit,
 ) {
-    var text by remember { mutableStateOf("") }
-    var contact by remember { mutableStateOf(defaultContact) }
+    var draft by remember { mutableStateOf(BugReportDraft()) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Сообщить о баге") },
@@ -570,8 +569,8 @@ internal fun BugReportDialog(
                     Text("Спасибо! Отчёт отправлен.", style = MaterialTheme.typography.bodyMedium)
                 } else {
                     OutlinedTextField(
-                        value = text,
-                        onValueChange = { text = it.take(2000) },
+                        value = draft.text,
+                        onValueChange = { draft = draft.copy(text = it.take(2000)) },
                         label = { Text("Что пошло не так?") },
                         minLines = 3,
                         maxLines = 6,
@@ -580,8 +579,8 @@ internal fun BugReportDialog(
                             .tvFocusHighlight(RoundedCornerShape(10.dp), scaleFocused = 1f),
                     )
                     OutlinedTextField(
-                        value = contact,
-                        onValueChange = { contact = it },
+                        value = draft.contact,
+                        onValueChange = { draft = draft.copy(contact = it) },
                         label = { Text("Почта для ответа (необязательно)") },
                         singleLine = true,
                         modifier = Modifier
@@ -602,7 +601,7 @@ internal fun BugReportDialog(
             if (!sent) {
                 TextButton(
                     enabled = !busy,
-                    onClick = { onSend(text, contact) },
+                    onClick = { onSend(draft) },
                     modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
                 ) { Text("Отправить") }
             } else {
