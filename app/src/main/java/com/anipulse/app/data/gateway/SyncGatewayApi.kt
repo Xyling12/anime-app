@@ -79,6 +79,7 @@ data class ShikimoriImportResponse(
     val skipped: Int = 0,
     val totalFound: Int = 0,
     val error: String? = null,
+    val profileId: String = "main",
 )
 
 @Serializable

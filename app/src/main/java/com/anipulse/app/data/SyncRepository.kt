@@ -128,12 +128,17 @@ class SyncRepository @Inject constructor(
         )
     }
 
-    suspend fun syncAll() = mutex.withLock {
+    suspend fun syncAll(acceptScope: ((Long, String) -> Boolean)? = null) = mutex.withLock {
         val token = settings.authToken ?: return@withLock
         val owner = resolveCurrentUserId(token)
         val local = localScope()
         val switching = local.ownerId != 0L && local.ownerId != owner
         val scope = SyncScope(owner, if (switching) "main" else local.profileId)
+        // Пока импорт ждал mutex, другой пользователь мог войти или сменить профиль.
+        // Отложенный импорт не должен инициировать очистку Room при смене владельца.
+        if (acceptScope != null) check(!switching && acceptScope(owner, scope.profileId)) {
+            "Сменился владелец или профиль импорта"
+        }
         check(settings.authToken == token) { "Сменился аккаунт" }
         historyWrites.exclusive {
             withContext(Dispatchers.IO + NonCancellable) {

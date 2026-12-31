@@ -320,6 +320,7 @@ test('Q2: удаление и повторное восстановление с
     check(outDir, original);
     check(dataDir, moreRecent);
   }
+  require('./_withdrawal-review.cjs')(outDir, 2);
   const restored = await startGateway(outDir);
   gateways.push(restored);
   const login = login => apiJson(restored.baseUrl, '/alapi/auth/login', {

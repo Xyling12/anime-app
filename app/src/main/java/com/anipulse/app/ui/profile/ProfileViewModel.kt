@@ -163,6 +163,8 @@ internal class ProfileReadScope(
 internal fun ProfileState.withActiveProfile(id: String): ProfileState =
     if (activeProfileId == id) this else copy(
         activeProfileId = id,
+        shikiImportBusy = false,
+        shikiImportMessage = null,
         moments = emptyList(),
         profileAnalytics = null,
         watchedEpisodes = 0,
@@ -235,9 +237,6 @@ class ProfileViewModel @Inject constructor(
         token, com.anipulse.app.data.PlayerUiPrefs.getActiveProfileId(context),
         localDataChanges.revisions.value.account,
     )
-
-    private fun activeProfileQuery(): String? =
-        com.anipulse.app.data.PlayerUiPrefs.getActiveProfileId(context).takeIf { it != "main" }
 
     private fun extractHttpError(e: Throwable): String? {
         val raw = (e as? retrofit2.HttpException)?.response()?.errorBody()?.string() ?: return null
@@ -1537,103 +1536,72 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
+    private var pendingExport: ProfileCollectionExport? = null
+
     fun exportCollection(context: Context, format: String) {
         val token = settings.authToken ?: return
+        val request = ProfileCollectionExport(readScope(token), _state.value)
+        val current = { request.accepts(readScope(), _state.value) }
+        if (_state.value.customListBusy || !current()) return
         val appCtx = context.applicationContext
-        val isCsv = format.equals("csv", ignoreCase = true)
-        val ext = if (isCsv) "csv" else "json"
-        val mime = if (isCsv) "text/csv" else "application/json"
+        val csv = format.equals("csv", ignoreCase = true)
+        pendingExport = request
         _state.update { it.copy(customListBusy = true, customListMessage = null) }
         viewModelScope.launch {
             val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching {
-                    val rawJson = gateway.exportProfile("Bearer $token", activeProfileQuery()).use { it.string() }
-                    val payloadText = if (isCsv) exportJsonToCsv(rawJson) else rawJson
-                    val contentBytes = payloadText.toByteArray(Charsets.UTF_8)
-                    val dateStr = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
-                    val safeNick = (_state.value.nick ?: "profile")
-                        .replace(Regex("[^A-Za-z0-9_-]"), "_")
-                        .take(24)
-                        .ifBlank { "profile" }
-                    val fileName = "anipulse-${safeNick}-${dateStr}.${ext}"
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                        val values = android.content.ContentValues().apply {
-                            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime)
-                            put(
-                                android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
-                                android.os.Environment.DIRECTORY_DOWNLOADS + "/AniPulse",
-                            )
-                        }
-                        val uri = appCtx.contentResolver.insert(
-                            android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                            values,
-                        ) ?: error("Не удалось создать файл")
-                        appCtx.contentResolver.openOutputStream(uri)?.use { out ->
-                            out.write(contentBytes)
-                        } ?: error("Не удалось записать файл")
-                        "Загрузки/AniPulse/$fileName"
-                    } else {
-                        val baseDir = appCtx.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS)
-                            ?: error("Хранилище недоступно")
-                        val dir = java.io.File(baseDir, "AniPulse").apply { mkdirs() }
-                        val file = java.io.File(dir, fileName)
-                        file.writeBytes(contentBytes)
-                        "AniPulse/$fileName"
-                    }
+                    request.run(
+                        csv, current,
+                        fetch = { profile -> gateway.exportProfile("Bearer $token", profile).use { it.string() } },
+                        save = { bytes, valid -> saveCollectionExport(appCtx, csv, bytes, valid) },
+                    )
                 }
             }
-            result.onSuccess { savedPath ->
-                val msg = "Сохранено: $savedPath"
-                _state.update { it.copy(customListBusy = false, customListMessage = msg) }
-                android.widget.Toast.makeText(appCtx, msg, android.widget.Toast.LENGTH_SHORT).show()
-            }.onFailure { e ->
-                val msg = extractHttpError(e) ?: "Не удалось экспортировать коллекцию"
-                _state.update { it.copy(customListBusy = false, customListMessage = msg) }
-                android.widget.Toast.makeText(appCtx, msg, android.widget.Toast.LENGTH_SHORT).show()
+            if (pendingExport !== request) return@launch
+            pendingExport = null
+            if (!current()) {
+                _state.update { if (request.sameOwner(it)) it.copy(customListBusy = false) else it }
+                return@launch
             }
+            val msg = result.getOrNull()?.let { "Сохранено: $it" } ?: "Не удалось экспортировать коллекцию"
+            _state.update { it.copy(customListBusy = false, customListMessage = msg) }
+            android.widget.Toast.makeText(appCtx, msg, android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 
+    private var pendingImport: ProfileImport? = null
+
     fun importFromShikimori(nickname: String, includeHold: Boolean) {
         val token = settings.authToken ?: return
+        val request = ProfileImport(readScope(token), _state.value.userId)
+        val current = { request.accepts(readScope(), _state.value) }
+        if (_state.value.shikiImportBusy || !current()) return
         val clean = nickname.trim()
         if (clean.length < 2) {
             _state.update { it.copy(shikiImportMessage = "Введите ник на Shikimori") }
             return
         }
+        pendingImport = request
         _state.update { it.copy(shikiImportBusy = true, shikiImportMessage = null) }
         viewModelScope.launch {
-            runCatching {
-                gateway.importShikimori(
-                    "Bearer $token",
-                    com.anipulse.app.data.ShikimoriImportRequest(
-                        nickname = clean,
-                        includeHold = includeHold,
-                        profileId = activeProfileQuery(),
-                    ),
+            val message = try {
+                request.run(
+                    clean, includeHold, current,
+                    fetch = { gateway.importShikimori("Bearer $token", it) },
+                    sync = { accept -> syncRepository.syncAll(accept) },
+                    refresh = ::refreshLocalStatsNow,
+                    notifyChanged = ::notifyAuthChanged,
                 )
-            }.onSuccess { res ->
-                if (res.ok) {
-                    runCatching { syncRepository.syncAll() }
-                    refreshLocalStatsNow()
-                    notifyAuthChanged()
-                    _state.update {
-                        it.copy(
-                            shikiImportBusy = false,
-                            shikiImportMessage = "Импортировано ${res.imported} тайтлов (${res.nick}), пропущено ${res.skipped}",
-                        )
-                    }
-                } else {
-                    _state.update {
-                        it.copy(shikiImportBusy = false, shikiImportMessage = res.error ?: "Не удалось импортировать")
-                    }
-                }
-            }.onFailure { e ->
-                _state.update {
-                    it.copy(shikiImportBusy = false, shikiImportMessage = extractHttpError(e) ?: e.message ?: "Ошибка импорта")
-                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                if (current()) extractHttpError(e) ?: "Ошибка импорта" else null
             }
+            if (pendingImport !== request) return@launch
+            pendingImport = null
+            if (_state.value.userId != request.ownerId) return@launch
+            val visible = message.takeIf { current() }
+            _state.update { it.copy(shikiImportBusy = false, shikiImportMessage = visible) }
         }
     }
 

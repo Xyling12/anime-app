@@ -1008,6 +1008,7 @@ export async function runBackupRestoreDrill(options = {}) {
           throw new Error('В восстановленном наборе отсутствуют аватары или баннеры действующих пользователей');
         }
         if (!restored.registrationPaused || !restored.sessionsInvalidated || paused.restoring ||
+            !restored.withdrawalReviewRequired || !paused.withdrawalReviewId ||
             replay.tip !== options.expectedDeletionTip || paused.journalTip !== replay.tip ||
             users.lastDeletionEventSeq !== replay.tipSeq || users.seq < replay.maxSeqFloor ||
             replay.entries.some(({ userId }) => survivors.has(userId) ||
@@ -1021,6 +1022,7 @@ export async function runBackupRestoreDrill(options = {}) {
           avatarsRestored: images.restoredFiles.length,
           avatarsExcluded: images.skippedDeleted.length,
           registrationPaused: restored.registrationPaused,
+          withdrawalReviewRequired: restored.withdrawalReviewRequired,
           sessionsInvalidated: restored.sessionsInvalidated,
           botReconciliationRequired: restored.botReconciliationRequired,
           ageHours: Object.fromEntries(Object.entries(ages).map(([stream, age]) => [stream, age.ageHours])),
@@ -1041,7 +1043,27 @@ export async function runBackupRestoreDrill(options = {}) {
     }
 
     const freePort = await getFreePort();
-    const gatewayEnv = buildIsolatedGatewayEnv(sandboxDir, freePort, process.env);
+    // Состояние после восстановления остаётся закрытым до сверки писем.
+    // Для HTTP-проверок поднимаем отдельную разовую копию в той же песочнице.
+    let probeDir = sandboxDir;
+    if (recovery.mode === 'restore') {
+      let blocked = false;
+      try { backup.assertRestoreComplete(sandboxDir); }
+      catch (err) { blocked = err.message.includes('withdrawal_review_required'); }
+      if (!blocked) throw new Error('Восстановление не требует сверки обращений');
+      probeDir = fs.mkdtempSync(path.join(sandboxDir, 'http-'));
+      for (const name of [...backup.INCLUDED_DATA_FILES, 'account-deletions.jsonl', 'bot-reconciliation-required.flag']) {
+        const src = path.join(sandboxDir, name);
+        const stat = fs.lstatSync(src, { throwIfNoEntry: false });
+        if (!stat) continue;
+        if (!stat.isFile()) throw new Error('Неожиданный тип файла в изолированной копии');
+        fs.copyFileSync(src, path.join(probeDir, name), fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE);
+      }
+      const pause = JSON.parse(fs.readFileSync(path.join(sandboxDir, 'registration-paused.flag'), 'utf8'));
+      fs.writeFileSync(path.join(probeDir, 'registration-paused.flag'),
+        JSON.stringify({ seqFloor: pause.seqFloor, journalTip: pause.journalTip }), { mode: 0o600, flag: 'wx' });
+    }
+    const gatewayEnv = buildIsolatedGatewayEnv(probeDir, freePort, process.env);
     // Эти два файла не берутся из архива. Их создал restoreBackup в песочнице,
     // а выше отдельно проверены их содержимое, целостность и связь с базой.
     const excluded = new Set(backup.EXCLUDED_FILES);
@@ -1049,7 +1071,7 @@ export async function runBackupRestoreDrill(options = {}) {
       excluded.delete('account-deletions.jsonl');
       excluded.delete('registration-paused.flag');
     }
-    isolation = verifyOutboundIsolation(sandboxDir, gatewayEnv, excluded);
+    isolation = verifyOutboundIsolation(probeDir, gatewayEnv, excluded);
     if (!isolation.ok) {
       throw new Error(`Нарушена изоляция песочницы: ${isolation.violations.join('; ')}`);
     }
@@ -1068,7 +1090,7 @@ export async function runBackupRestoreDrill(options = {}) {
     gatewayStartMs = Math.round((performance.now() - tStart0) * 10) / 10;
 
     const baseUrl = `http://127.0.0.1:${freePort}`;
-    const sandboxAuthSecretPath = path.join(sandboxDir, 'auth-secret');
+    const sandboxAuthSecretPath = path.join(probeDir, 'auth-secret');
     const sandboxAuthSecret = fs.existsSync(sandboxAuthSecretPath)
       ? fs.readFileSync(sandboxAuthSecretPath, 'utf8').trim()
       : '';
@@ -1269,7 +1291,7 @@ export function formatDrillReportText(result) {
     `=== AniPulse Backup-Restore Drill (${result.ok ? 'PASS' : 'FAIL'}) ===`,
     `Дата проверки: ${result.executedAt}`,
     result.recovery.mode === 'restore'
-      ? `Восстановлены три потока. Учтено удалений аккаунтов — ${result.recovery.accountsReplayed}, изображений восстановлено — ${result.recovery.avatarsRestored}, исключено — ${result.recovery.avatarsExcluded}. Требуется сверка ботов — ${result.recovery.botReconciliationRequired ? 'да' : 'нет'}.`
+      ? `Восстановлены три потока. До запуска сервиса требуется сверка письменных отзывов. Учтено удалений аккаунтов — ${result.recovery.accountsReplayed}, изображений восстановлено — ${result.recovery.avatarsRestored}, исключено — ${result.recovery.avatarsExcluded}. Требуется сверка ботов — ${result.recovery.botReconciliationRequired ? 'да' : 'нет'}.`
       : 'Только осмотр данных. Журнал удалений и изображения не проверялись.',
     `Копия: ${result.source.archiveName} (${(result.source.sizeBytes / 1024).toFixed(1)} КБ, шифрование=${result.source.encrypted ? 'AES-256-GCM' : 'нет'}, файлов=${result.source.restoredFilesCount})`,
     `Возраст копии (RPO): ${result.backupAge.ageHours} ч (${result.backupAge.ageMinutes} мин) / порог ${result.sla.rpoTargetHours} ч -> ${result.sla.rpoPassed ? 'PASS' : 'FAIL'}`,

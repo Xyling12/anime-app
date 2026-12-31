@@ -32,6 +32,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -353,12 +354,14 @@ fun PlusHubScreen(
                                     onDelete = viewModel::deleteCustomList,
                                     onExport = { fmt -> viewModel.exportCollection(context, fmt) },
                                 )
-                                ShikimoriImportProfileCard(
-                                    isPlus = state.supporter?.plusActive == true,
-                                    busy = state.shikiImportBusy,
-                                    message = state.shikiImportMessage,
-                                    onImport = viewModel::importFromShikimori,
-                                )
+                                key(state.userId, state.activeProfileId) {
+                                    ShikimoriImportProfileCard(
+                                        isPlus = state.supporter?.plusActive == true,
+                                        busy = state.shikiImportBusy,
+                                        message = state.shikiImportMessage,
+                                        onImport = viewModel::importFromShikimori,
+                                    )
+                                }
                                 SavedMomentsProfileCard(
                                     moments = state.moments,
                                     onOpen = { m ->

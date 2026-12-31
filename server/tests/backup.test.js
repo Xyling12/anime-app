@@ -280,6 +280,7 @@ test('backup.js CLI supports --verify and --restore --out-dir and fails closed w
     fs.writeFileSync(keyFile, crypto.randomBytes(32));
 
     // Без ключа и без --allow-unencrypted CLI завершается с ошибкой
+    fs.writeFileSync(path.join(dataDir, 'donations.json'), '{"operations":{},"history":[]}');
     const cleanEnv = { ...process.env, ANIPULSE_DATA_DIR: dataDir, ANIPULSE_BACKUP_DIR: backupDir };
     delete cleanEnv.ANIPULSE_BACKUP_KEY_FILE;
     assert.throws(() => execFileSync(process.execPath, [backupScript], { env: cleanEnv, stdio: 'pipe' }));
@@ -303,6 +304,7 @@ test('backup.js CLI supports --verify and --restore --out-dir and fails closed w
       { env: cleanEnv, encoding: 'utf8' },
     );
     assert.match(restoreOut, /RESTORE OK/);
+    assert.match(restoreOut, /withdrawalReviewRequired=true/);
     assert.equal(fs.readFileSync(path.join(restoreDir, 'sync.json'), 'utf8'), '{"users":{"1":{"progress":{}}}}');
     assert.equal(fs.existsSync(path.join(restoreDir, 'registration-paused.flag')), true);
     assert.ok(INCLUDED_DATA_FILES.includes('bug-reports.jsonl'));

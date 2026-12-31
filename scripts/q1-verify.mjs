@@ -63,6 +63,7 @@ export const metrikaUnitCases = [
   '^Q2-M1: storage failure',
   '^Q2-M1: отзыв согласия при недоступных cookie',
   '^Q2: запоздалый ответ выхода или удаления',
+  '^Q2: операции смены сессии',
   '^Q2-M1: Metrika\\.tsx has no',
   '^Q2-T4: deleteAccount forwards deleteBotSubscriptions',
 ];
@@ -125,6 +126,7 @@ export function buildQ1Plan(opts = {}) {
       cwd: appRoot,
       cmd: [process.execPath, '--test', 'server/tests/q2-deletion-replay.test.js',
         'server/tests/backup-integrity.test.js', 'server/tests/q2-reconciliation-restore.test.js',
+        'server/tests/q2-restore-startup.test.js', 'server/tests/ops-backup-drill.test.js',
         'server/tests/q2-recovery-delivery.test.js'],
     },
     {

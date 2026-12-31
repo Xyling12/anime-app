@@ -472,6 +472,14 @@ function readPauseFlag(outDir) {
   if (Object.hasOwn(flag, "restoring") && typeof flag.restoring !== "boolean") {
     throw new Error("Invalid registration pause restore status");
   }
+  if (Object.hasOwn(flag, "restoreReceipt") &&
+      (typeof flag.restoreReceipt !== "string" || !/^[a-f0-9]{64}$/.test(flag.restoreReceipt))) {
+    throw new Error("withdrawal_review_required");
+  }
+  if (Object.hasOwn(flag, "withdrawalReviewId") && (
+      !/^[a-f0-9]{32}$/.test(String(flag.withdrawalReviewId)) || typeof flag.withdrawalReviewId !== "string" ||
+      !Number.isSafeInteger(flag.pausedAt) || flag.pausedAt <= 0 ||
+      !flag.journalTip || !flag.restoreReceipt)) throw new Error("withdrawal_review_required");
   if (Object.hasOwn(flag, "journalTip")) {
     try { parseDeletionTip(flag.journalTip); }
     catch { throw new Error("Invalid registration pause journal tip"); }
@@ -486,6 +494,7 @@ function assertRestoreComplete(dataDir) {
   try { flag = readPauseFlag(dataDir); }
   catch { throw new Error("RESTORE_NOT_READY: invalid or unreadable registration pause file"); }
   if (flag.restoring) throw new Error("RESTORE_NOT_READY: interrupted restore, repeat full restore before startup");
+  if (flag.withdrawalReviewId || flag.restoreReceipt) throw new Error("RESTORE_NOT_READY: withdrawal_review_required");
 }
 
 function computeBundleSeqFloor(bundle, journal, minSeqOpt = 0) {
@@ -581,6 +590,7 @@ function restoreBackup(backupFile, options = {}) {
   const { bundle, encrypted } = readBackupBundle(backupFile, options);
   if (options.requireCore) requireCoreStores(bundle, encrypted);
   const { entriesToRestore, skipped } = validateAndCollectBundleEntries(bundle, resolvedOut, "restore");
+  if (options.requireCore && options.invalidateSessions === false) throw new Error("Strict restore requires session invalidation");
   if (options.requireCore) checkRestoreTarget(bundle, resolvedOut);
   // Осмотр остаётся точной копией. При восстановлении не возвращаем данные
   // с истёкшим сроком даже из снимков до введения ограничений.
@@ -633,6 +643,9 @@ function restoreBackup(backupFile, options = {}) {
     throw new Error("Deletion journal is older than existing users");
   }
   const priorPause = readPauseFlag(resolvedOut);
+  if (!options.requireCore && (priorPause.withdrawalReviewId || priorPause.restoreReceipt)) {
+    throw new Error("withdrawal_review_required");
+  }
   if (priorPause.journalTip) assertJournalExtends(journal, parseDeletionTip(priorPause.journalTip));
   const computedSeqFloor = Math.max(oldSeq, priorPause.seqFloor, computeBundleSeqFloor(bundle, journal, minSeqNum));
   if (!Number.isSafeInteger(computedSeqFloor)) throw new Error("Invalid computed seq floor");
@@ -649,6 +662,7 @@ function restoreBackup(backupFile, options = {}) {
       );
     }
   }
+  if (options.requireCore && confirmSeqNum !== null) throw new Error("withdrawal_review_required");
   const finalSeqFloor = confirmSeqNum !== null ? Math.max(computedSeqFloor, confirmSeqNum) : computedSeqFloor;
 
   // 4. До первой замены данных закрываем регистрацию. При сбое она останется закрытой.
@@ -702,7 +716,10 @@ function restoreBackup(backupFile, options = {}) {
   writeFileAtomicSync(usersFile, JSON.stringify(usersDb), { fsync: true });
 
   const registrationPaused = confirmSeqNum === null;
-  if (registrationPaused && options.requireCore) flagPayload.restoreReceipt = restoreReceipt(bundle, resolvedOut);
+  if (registrationPaused && options.requireCore) {
+    flagPayload.restoreReceipt = restoreReceipt(bundle, resolvedOut);
+    flagPayload.withdrawalReviewId = crypto.randomBytes(16).toString("hex");
+  }
   if (registrationPaused) writeFileAtomicSync(pauseFlagFile, JSON.stringify(flagPayload), { fsync: true });
   else fs.unlinkSync(pauseFlagFile);
 
@@ -717,15 +734,60 @@ function restoreBackup(backupFile, options = {}) {
     botReconciliationRequired: needsBotReconciliation(resolvedOut),
     seqFloor: finalSeqFloor,
     registrationPaused,
+    withdrawalReviewRequired: Boolean(flagPayload.withdrawalReviewId),
     sessionsInvalidated: invalidateSessions,
     journalTip: journal.tip,
   };
 }
 
-/**
- * Атомарно подтверждает верхнюю границу `users.json:seq` после DR-сверки
- * и снимает `registration-paused.flag` (КП-2).
- */
+// Сверка вне каталога восстановления. В приложение не передаются письма,
+// контакты или данные автора обращения. Содержимое файла не пишем в журнал.
+function verifyWithdrawalReview(dir, flag, db, journal, targetSeq, options) {
+  const { withdrawalReview, withdrawalCount } = options;
+  const fail = () => { throw new Error("withdrawal_review_required"); };
+  if (!flag.restoreReceipt && !flag.withdrawalReviewId) {
+    if (withdrawalReview !== undefined || withdrawalCount !== undefined) fail();
+    return;
+  }
+  if (!flag.withdrawalReviewId || typeof withdrawalReview !== "string" ||
+      !path.isAbsolute(withdrawalReview) || !Number.isSafeInteger(withdrawalCount) || withdrawalCount < 0) fail();
+  let review;
+  try {
+    const stat = fs.lstatSync(withdrawalReview);
+    const relative = path.relative(fs.realpathSync(dir), fs.realpathSync(withdrawalReview));
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 8 * 1024 * 1024 ||
+        (process.platform !== "win32" && (stat.mode & 0o077) !== 0) ||
+        !(relative.startsWith(".." + path.sep) || path.isAbsolute(relative))) fail();
+    review = JSON.parse(fs.readFileSync(withdrawalReview, "utf8"));
+  } catch { fail(); }
+  const exact = (obj, fields) => obj && typeof obj === "object" && !Array.isArray(obj) &&
+    Object.keys(obj).length === fields.length && fields.every(k => Object.hasOwn(obj, k));
+  if (!exact(review, ["restoreId", "reviewedAt", "linksChecked", "entries"]) ||
+      review.restoreId !== flag.withdrawalReviewId || review.linksChecked !== true ||
+      !Number.isSafeInteger(review.reviewedAt) || review.reviewedAt < flag.pausedAt ||
+      review.reviewedAt > Date.now() || !Array.isArray(review.entries) ||
+      review.entries.length !== withdrawalCount) fail();
+  if (!journal || journal.tip !== flag.journalTip || db.lastDeletionEventSeq !== journal.tipSeq) fail();
+  const seen = new Set();
+  const active = new Set(db.users.map(u => u.id));
+  const removed = new Set(journal.entries.map(e => e.userId));
+  // Письма и журнал независимы. Даже при нуле обращений нельзя открывать
+  // восстановленную базу, если в неё снова попал удалённый аккаунт.
+  for (const id of removed) if (active.has(id)) fail();
+  for (const [i, entry] of review.entries.entries()) {
+    if (!exact(entry, ["seq", "userId", "receivedAt", "result"]) || entry.seq !== i + 1 ||
+        !Number.isSafeInteger(entry.userId) || entry.userId < 1 || entry.userId > targetSeq ||
+        !Number.isSafeInteger(entry.receivedAt) || entry.receivedAt < 1 || entry.receivedAt > review.reviewedAt) fail();
+    const request = entry.userId + ":" + entry.receivedAt;
+    if (seen.has(request)) fail();
+    seen.add(request);
+    if (entry.result === "deleted") {
+      if (active.has(entry.userId) || !removed.has(entry.userId)) fail();
+    } else if (entry.result !== "reconciled" || !active.has(entry.userId) || removed.has(entry.userId)) fail();
+  }
+}
+
+// Снимаем паузу регистрации только после проверки номеров и письменных отзывов.
 function confirmSeqFloor(dataDir, seq, options = {}) {
   if (!dataDir) throw new Error("confirmSeqFloor requires dataDir");
   const targetSeq = Number(seq);
@@ -749,6 +811,7 @@ function confirmSeqFloor(dataDir, seq, options = {}) {
   if (targetSeq < existingFloor) {
     throw new Error(`--confirm-seq (${targetSeq}) is lower than current users.json floor (${existingFloor})`);
   }
+  verifyWithdrawalReview(resolvedDir, flag, db, journal, targetSeq, options);
   db.seq = Math.max(existingFloor, targetSeq);
   writeFileAtomicSync(usersFile, JSON.stringify(db), { encoding: "utf8", fsync: true });
 
@@ -1305,6 +1368,7 @@ function backupErrorCategory(err) {
   if (err instanceof SyntaxError) return "invalid_json";
   if (["ENOENT", "EACCES", "EPERM", "ENOSPC", "EROFS", "EIO"].includes(err?.code)) return err.code;
   const message = String(err?.message || "");
+  if (message.includes("withdrawal_review_required")) return "withdrawal_review_required";
   if (message.startsWith("restore_target_conflict:")) return "restore_target_conflict";
   if (/retention_timestamp|report retention|invalid_timestamp/i.test(message)) return "retention_review_required";
   if (/journal|deletion.tip|deletions.complete/i.test(message)) return "check_deletion_journal";
@@ -1325,14 +1389,15 @@ function requireArgValue(args, index, flag) {
 if (require.main === module) {
   const USAGE = [
     "Usage:",
-    "  --require-core: require encrypted users, sync and donations for snapshot, --verify or --restore",
+    "  --require-core: require encrypted users, sync and donations for snapshot or --verify (always enforced on --restore)",
+    "  --restore invalidates sessions and requires a separate --confirm-seq with --withdrawal-review and --withdrawal-count",
     "  node backup.js [--allow-unencrypted] [--key-file <path>] [--data-dir <dir>] [--backup-dir <dir>] [--deletion-journal <path>]",
     "  node backup.js --backup-avatars [--allow-unencrypted] [--key-file <path>] [--data-dir <dir>] [--backup-dir <dir>]",
     "  node backup.js --verify <archive> [--key-file <path>]",
     "  node backup.js --inspect <archive> --out-dir <tmpDir> [--key-file <path>]",
-    "  node backup.js --restore <archive> --out-dir <dir> [--key-file <path>] --deletion-journal <path> (--expected-deletion-tip <seq:hash> | --confirm-deletions-complete-as-of <ts>) [--out-deletion-journal <path>] [--min-seq <N>] [--confirm-seq <N>] [--invalidate-sessions | --no-invalidate-sessions]",
+    "  node backup.js --restore <archive> --out-dir <dir> [--key-file <path>] --deletion-journal <path> (--expected-deletion-tip <seq:hash> | --confirm-deletions-complete-as-of <ts>) [--out-deletion-journal <path>] [--min-seq <N>] [--invalidate-sessions]",
     "  node backup.js --restore-avatars <archive> --out-dir <dir> [--key-file <path>] --deletion-journal <path> (--expected-deletion-tip <seq:hash> | --confirm-deletions-complete-as-of <ts>) [--out-deletion-journal <path>]",
-    "  node backup.js --confirm-seq <N> [--data-dir <dir>] [--out-deletion-journal <path>]",
+    "  node backup.js --confirm-seq <N> [--data-dir <dir>] [--out-deletion-journal <path>] [--withdrawal-review <absolute-file> --withdrawal-count <N>]",
   ].join("\n");
 
   const args = process.argv.slice(2);
@@ -1353,6 +1418,8 @@ if (require.main === module) {
   let confirmDeletionsCompleteAsOf = "";
   let minSeq;
   let confirmSeq;
+  let withdrawalReview;
+  let withdrawalCount;
   let invalidateSessions = true;
 
   try {
@@ -1403,6 +1470,12 @@ if (require.main === module) {
       } else if (arg === "--min-seq") {
         minSeq = requireArgValue(args, i, "--min-seq");
         i++;
+      } else if (arg === "--withdrawal-review") {
+        withdrawalReview = requireArgValue(args, i++, arg);
+      } else if (arg === "--withdrawal-count") {
+        const count = requireArgValue(args, i++, arg);
+        if (!/^(0|[1-9][0-9]*)$/.test(count)) throw new Error("Invalid count");
+        withdrawalCount = Number(count);
       } else if (arg === "--confirm-seq") {
         confirmSeq = requireArgValue(args, i, "--confirm-seq");
         i++;
@@ -1427,6 +1500,8 @@ if (require.main === module) {
       Boolean(backupAvatarsFlag),
       standaloneConfirmSeq,
     ].filter(Boolean).length;
+    if ((withdrawalReview !== undefined || withdrawalCount !== undefined) &&
+        (!standaloneConfirmSeq || !withdrawalReview || !Number.isSafeInteger(withdrawalCount))) throw new Error("Invalid review");
     if (activeModes > 1) {
       throw new Error("Usage error: cannot combine multiple action flags");
     }
@@ -1460,7 +1535,7 @@ if (require.main === module) {
     }
     if (restoreTarget) {
       const res = restoreBackup(restoreTarget, {
-        keyFile, requireCore,
+        keyFile, requireCore: true,
         outDir,
         deletionJournalFile,
         outDeletionJournalFile,
@@ -1472,7 +1547,7 @@ if (require.main === module) {
       });
       const skipNote = res.skipped.length ? `; skipped legacy: ${res.skipped.join(", ")}` : "";
       console.log(
-        `[Backup] RESTORE OK: ${res.restoredFiles.length} files -> ${res.outDir}; replayed=${res.replayedUserIds.length}; seqFloor=${res.seqFloor}; registrationPaused=${res.registrationPaused}; botReconciliationRequired=${res.botReconciliationRequired}${skipNote}`,
+        `[Backup] RESTORE OK: ${res.restoredFiles.length} files -> ${res.outDir}; replayed=${res.replayedUserIds.length}; seqFloor=${res.seqFloor}; registrationPaused=${res.registrationPaused}; withdrawalReviewRequired=${res.withdrawalReviewRequired}; botReconciliationRequired=${res.botReconciliationRequired}${skipNote}`,
       );
       return;
     }
@@ -1496,7 +1571,7 @@ if (require.main === module) {
     }
     if (confirmSeq !== undefined) {
       const targetDataDir = dataDir || process.env.ANIPULSE_DATA_DIR || DEFAULT_DATA_DIR;
-      const res = confirmSeqFloor(targetDataDir, confirmSeq, { outDeletionJournalFile });
+      const res = confirmSeqFloor(targetDataDir, confirmSeq, { outDeletionJournalFile, withdrawalReview, withdrawalCount });
       console.log(`[Backup] CONFIRM SEQ OK: dataDir=${res.dataDir} seq=${res.seq} flagRemoved=${res.flagRemoved}`);
       return;
     }

@@ -369,6 +369,7 @@ test('OPS-02: три зашифрованных потока, повтор уд�
   assert.equal(report.recovery.avatarsRestored, 2);
   assert.equal(report.recovery.avatarsExcluded, 2);
   assert.equal(report.recovery.registrationPaused, true);
+  assert.equal(report.recovery.withdrawalReviewRequired, true);
   assert.equal(report.recovery.sessionsInvalidated, true);
   assert.equal(report.fileAggregates.users.total, 2);
   const output = JSON.stringify(report) + formatDrillReportText(report);

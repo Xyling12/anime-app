@@ -597,8 +597,9 @@ fun ShikimoriImportProfileCard(
 ) {
     val isTv = rememberIsTv()
     if (isTv && !isPlus) return
-    var nickname by rememberSaveable { mutableStateOf("") }
-    var includeHold by rememberSaveable { mutableStateOf(false) }
+    // Ник для разового импорта не сохраняем при восстановлении экрана.
+    var nickname by remember { mutableStateOf("") }
+    var includeHold by remember { mutableStateOf(false) }
 
     Surface(
         modifier = modifier.fillMaxWidth(),

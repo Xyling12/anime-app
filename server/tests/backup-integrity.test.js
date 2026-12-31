@@ -222,11 +222,28 @@ test('DR: неполный снимок отклоняется до ротаци
 });
 
 test('DR: перенос журнала на пустой узел, второе удаление, повторное восстановление и запрет отката', async (t) => {
-  const { src, dest, root } = fixture(t);
+  const { src, dest, root } = coreFixture(t);
   const archive = await createBackup(src);
   const journal = path.join(src.backupDir, fs.readdirSync(src.backupDir).find(f => f.startsWith('anipulse-deletions-')));
   const live = path.join(root, 'state', 'account-deletions.jsonl');
   const script = path.resolve(__dirname, '../backup.js');
+  // Оператор пропустил --require-core. Штатный CLI всё равно закрывает
+  // восстановление неполного архива и не разрешает сохранить старые сеансы.
+  const legacy = fixture(t);
+  const incomplete = await createBackup(legacy.src);
+  for (const [file, input, target, flags] of [
+    [incomplete, legacy.src, legacy.dest, []],
+    [archive, src, dest, ['--no-invalidate-sessions']],
+    [archive, src, dest, ['--confirm-seq', '50']],
+  ]) {
+    const refusal = spawnSync(process.execPath, [script, '--restore', file, '--key-file', input.keyFile,
+      '--out-dir', target.outDir, '--deletion-journal', input.deletionJournalFile,
+      '--expected-deletion-tip', target.expectedDeletionTip, '--out-deletion-journal', live, ...flags],
+    { encoding: 'utf8', windowsHide: true });
+    assert.equal(refusal.status, 1);
+    assert.equal(fs.existsSync(target.outDir), false);
+    assert.equal(fs.existsSync(live), false);
+  }
   execFileSync(process.execPath, [script, '--restore', archive, '--key-file', src.keyFile, '--out-dir', dest.outDir,
     '--deletion-journal', journal, '--expected-deletion-tip', dest.expectedDeletionTip, '--out-deletion-journal', live]);
   assert.equal(readAndVerifyDeletionJournal(live).tip, dest.expectedDeletionTip);
@@ -234,9 +251,13 @@ test('DR: перенос журнала на пустой узел, второе
   assert.equal(next.tipSeq, 2);
   assert.throws(() => restoreBackup(archive, { ...dest, outDeletionJournalFile: live }), /regression/);
   assert.throws(() => confirmSeqFloor(dest.outDir, 51, { outDeletionJournalFile: live }), /floor/);
+  assert.throws(() => require('./_withdrawal-review.cjs')(dest.outDir, 56, live), /withdrawal_review_required/);
+  restoreBackup(archive, { ...dest, deletionJournalFile: live, expectedDeletionTip: next.tip, outDeletionJournalFile: live });
+  require('./_withdrawal-review.cjs')(dest.outDir, 56, live);
   const second = await createBackup({ ...src, dataDir: dest.outDir, deletionJournalFile: live });
   const outDir = path.join(root, 'second');
-  restoreBackup(second, { ...dest, outDir, deletionJournalFile: live, expectedDeletionTip: next.tip, confirmSeq: 56 });
+  restoreBackup(second, { ...dest, outDir, deletionJournalFile: live, expectedDeletionTip: next.tip });
+  require('./_withdrawal-review.cjs')(outDir, 56);
   assert.equal(readAndVerifyDeletionJournal(path.join(outDir, 'account-deletions.jsonl')).tip, next.tip);
   const db = JSON.parse(fs.readFileSync(path.join(outDir, 'users.json'), 'utf8'));
   assert.deepEqual(db.users.map(u => u.id), [3, 4]);
@@ -367,8 +388,8 @@ test('DR: смена привязки и отсутствие аккаунта �
 });
 
 test('DR: незакрытая сверка ботов видна в итоге и CLI, повтор не снимает флаг', async (t) => {
-  const { src, dest, usersFile } = fixture(t);
-  fs.writeFileSync(usersFile, JSON.stringify({ seq: 50, users: [], lastDeletionEventSeq: 1 }));
+  const { src, dest } = coreFixture(t);
+  fs.writeFileSync(path.join(src.dataDir, 'users.json'), JSON.stringify({ seq: 50, users: [], lastDeletionEventSeq: 1 }));
   const archive = await createBackup(src);
   const flag = path.join(dest.outDir, 'bot-reconciliation-required.flag');
   assert.equal(restoreBackup(archive, dest).botReconciliationRequired, false);

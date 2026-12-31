@@ -48,6 +48,8 @@ test('Q2: повторное восстановление в чистый кат
   const first = path.join(root, 'first');
   assert.equal(restore(original, first).botReconciliationRequired, true);
   const readUsers = dir => fs.readFileSync(path.join(dir, 'users.json'), 'utf8');
+  await assert.rejects(snapshot(first), /withdrawal_review_required/);
+  require('./_withdrawal-review.cjs')(first, 2);
   const before = readUsers(first);
   const secondArchive = await snapshot(first);
   assert.equal(readUsers(first), before);
@@ -65,6 +67,7 @@ test('Q2: повторное восстановление в чистый кат
   });
 
   // Сверка завершена в учебном каталоге. Очередной снимок не должен вернуть блокировку.
+  require('./_withdrawal-review.cjs')(second, 2);
   fs.unlinkSync(path.join(second, flag));
   const cleared = await snapshot(second);
   const third = path.join(root, 'third');
