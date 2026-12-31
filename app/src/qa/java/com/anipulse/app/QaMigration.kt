@@ -20,6 +20,7 @@ import java.util.UUID
 class QaMigration : Instrumentation() {
     private var coldProbe: String? = null
     private var syncProbe: String? = null
+    private var legacyVersion = 0
     private var scenario: String? = null
     private var noticeGuard: String? = null
 
@@ -27,6 +28,7 @@ class QaMigration : Instrumentation() {
         coldProbe = arguments?.getString("coldProbe")
         syncProbe = arguments?.getString("syncProbe")
         scenario = arguments?.getString("scenario")
+        legacyVersion = arguments?.getString("fromCode")?.toIntOrNull() ?: 0
         if (scenario != null) {
             noticeGuard = if (scenario in setOf("notifications", "notifications_resume") && coldProbe == null && syncProbe == null) {
                 runCatching { checkNotificationFixture(targetContext) }.getOrElse { "GUARD" }
@@ -36,6 +38,17 @@ class QaMigration : Instrumentation() {
     }
 
     override fun onStart() {
+        val phase = scenario
+        if (phase != null && phase.startsWith("legacy_") && syncProbe == null && coldProbe == null) {
+            val code = runCatching {
+                waitForIdleSync()
+                runBlocking { verifyLegacyUpgrade(targetContext, phase, legacyVersion) }
+            }.getOrDefault("START")
+            finish(if (code == "PASS") Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
+                putString("legacyUpgrade", code)
+            })
+            return
+        }
         if (scenario != null) {
             val code = noticeGuard ?: runCatching {
                 waitForIdleSync()
