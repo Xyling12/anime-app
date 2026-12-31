@@ -25,7 +25,7 @@ test('q1-verify не включает Gradle, APK, выкладку и внеш�
   assert.ok(steps.find(s => s.name === 'pipeline-tests').cmd.includes('scripts/security-check.test.mjs'));
   assert.ok(steps.some((s) => s.name === 'pre-commit-hooks'));
   assert.ok(steps.some((s) => s.name === 'r1-backup-restore'));
-  assert.ok(steps.some((s) => s.name === 'q2-deletion-replay'));
+  assert.ok(steps.find(s => s.name === 'q2-deletion-replay').cmd.includes('server/tests/moderation.test.js'));
   assert.ok(steps.some((s) => s.name === 'q2-retention-and-notices'));
   assert.ok(steps.some((s) => s.name === 'q2-metrika-consent'));
   assert.ok(steps.some((s) => s.name === 'q2-metrika-browser-e2e'));

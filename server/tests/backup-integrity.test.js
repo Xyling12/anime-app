@@ -301,6 +301,179 @@ test('DR: для изображений обязателен полный жур
   assert.deepEqual(restoreAvatars(archive, dest).restoredFiles, ['2.img']);
 });
 
+function imageFixture(t) {
+  const { root, src, dest } = coreFixture(t);
+  const pictures = path.join(src.dataDir, 'avatars');
+  const media = path.join(dest.outDir, 'avatars');
+  const flag = path.join(dest.outDir, 'registration-paused.flag');
+  const file = path.join(src.dataDir, 'users.json');
+  const db = JSON.parse(fs.readFileSync(file));
+  Object.assign(db.users[1], { customAvatar: true, customBanner: true });
+  fs.writeFileSync(file, JSON.stringify(db));
+  fs.mkdirSync(pictures);
+  for (const name of ['1.img', 'banner_1.img', '2.img', 'banner_2.img', '3.img', '99.img']) {
+    fs.writeFileSync(path.join(pictures, name), 'saved-' + name);
+  }
+  return { root, src, dest, pictures, media, flag };
+}
+
+test('Q2: возврат изображений не заменяет свежий баннер B и не меняет каталог при конфликте', async t => {
+  const { src, dest, media } = imageFixture(t);
+  const images = await backupAvatars(src);
+  fs.mkdirSync(media, { recursive: true });
+  const fresh = path.join(media, 'banner_2.img');
+  fs.writeFileSync(fresh, 'newer');
+  assert.throws(() => restoreAvatars(images, dest), /restore_target_conflict/);
+  assert.deepEqual(fs.readdirSync(media), ['banner_2.img']);
+  assert.equal(fs.readFileSync(fresh, 'utf8'), 'newer');
+  const main = await createBackup(src);
+  assert.throws(() => restoreBackup(main, dest), /restore_target_conflict/);
+  assert.deepEqual(fs.readdirSync(dest.outDir), ['avatars']);
+  assert.equal(fs.readFileSync(fresh, 'utf8'), 'newer');
+});
+
+test('Q2: архив изображений не может отступить от уже принятого журнала удалений', async t => {
+  const { src, dest, root, media, flag } = imageFixture(t);
+  const main = await createBackup(src);
+  const images = await backupAvatars(src);
+  restoreBackup(main, dest);
+  const pause = fs.readFileSync(flag);
+  const working = path.join(dest.outDir, 'account-deletions.jsonl');
+  fs.unlinkSync(working);
+  const empty = path.join(root, 'empty.jsonl');
+  fs.writeFileSync(empty, '');
+  const old = { ...dest, deletionJournalFile: empty, expectedDeletionTip: readAndVerifyDeletionJournal(empty).tip };
+  assert.throws(() => restoreAvatars(images, old), /journal/i);
+  assert.throws(() => restoreAvatars(images, dest), /journal/i);
+  fs.copyFileSync(src.deletionJournalFile, working);
+  const { tip } = appendDeletionJournalEntry(src.deletionJournalFile, { userId: 2, seqFloor: 60 });
+  assert.throws(() => restoreAvatars(images, { ...dest, expectedDeletionTip: tip }), /journal/i);
+  assert.equal(fs.existsSync(media), false);
+  assert.deepEqual(fs.readFileSync(flag), pause);
+  assert.ok(JSON.parse(fs.readFileSync(path.join(dest.outDir, 'users.json'))).users.some(u => u.id === 2));
+});
+
+test('Q2: к снятию паузы доступны только проверенные аватар и баннер B, повтор без потерь', async t => {
+  const { src, dest, media, flag, pictures } = imageFixture(t);
+  const confirm = () => require('./_withdrawal-review.cjs')(dest.outDir, 50);
+  const main = await createBackup(src);
+  const images = await backupAvatars(src);
+  fs.unlinkSync(path.join(pictures, 'banner_2.img'));
+  const incomplete = await backupAvatars(src);
+  restoreBackup(main, dest);
+  const pause = fs.readFileSync(flag);
+  assert.throws(confirm, /avatar_review_required/);
+  assert.throws(() => restoreAvatars(incomplete, dest), /avatar_review_required/);
+  assert.equal(fs.existsSync(media), false);
+  assert.deepEqual(fs.readFileSync(flag), pause);
+  const restored = restoreAvatars(images, dest);
+  assert.deepEqual(restored.skippedDeleted.sort(), ['1.img', 'banner_1.img']);
+  assert.deepEqual(fs.readdirSync(media).sort(), ['2.img', 'banner_2.img']);
+  const banner = path.join(media, 'banner_2.img');
+  const original = fs.readFileSync(banner);
+  const ok = fs.readFileSync(flag);
+  assert.equal(fs.readFileSync(path.join(media, '2.img'), 'utf8'), 'saved-2.img');
+  restoreAvatars(images, dest);
+  assert.deepEqual(fs.readFileSync(flag), ok);
+  fs.writeFileSync(banner, 'changed');
+  assert.throws(confirm, /avatar_review_required/);
+  assert.throws(() => restoreAvatars(images, dest), /restore_target_conflict/);
+  assert.equal(fs.readFileSync(banner, 'utf8'), 'changed');
+  assert.deepEqual(fs.readFileSync(flag), ok);
+  fs.writeFileSync(banner, original);
+  confirm();
+  assert.equal(fs.existsSync(flag), false);
+  assert.deepEqual(fs.readFileSync(banner), original);
+  assert.throws(() => restoreAvatars(images, dest), /restore_target_conflict/);
+});
+
+test('Q2: одинаковые имена разных снимков не дают вернуть старый баннер B', async t => {
+  const { src, dest, media, flag, pictures } = imageFixture(t);
+  const old = await backupAvatars(src);
+  const file = path.join(pictures, 'banner_2.img');
+  fs.writeFileSync(file, 'active');
+  const main = await createBackup(src);
+  const current = await backupAvatars(src);
+  // CLI возвращает картинки только после базы, даже если в папке пока нет файлов.
+  const cli = archive => spawnSync(process.execPath, [require.resolve('../backup'), '--restore-avatars', archive,
+    '--out-dir', dest.outDir, '--key-file', src.keyFile, '--deletion-journal', dest.deletionJournalFile,
+    '--expected-deletion-tip', dest.expectedDeletionTip], { encoding: 'utf8' });
+  assert.equal(cli(old).status, 1);
+  assert.equal(fs.existsSync(dest.outDir), false);
+  restoreBackup(main, dest);
+  const initial = fs.readFileSync(flag);
+  assert.throws(() => restoreAvatars(old, dest), /avatar_review_required/);
+  assert.match(cli(old).stderr, /avatar_review_required/);
+  assert.equal(fs.existsSync(media), false);
+  assert.deepEqual(fs.readFileSync(flag), initial);
+  assert.equal(cli(current).status, 0);
+  for (let i = 0; i < 2; i++) restoreBackup(main, dest);
+  for (const dir of [src.dataDir, dest.outDir]) {
+    assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(path.join(dir, 'users.json'))), 'backupImageHashes'), false);
+  }
+  assert.equal(fs.readFileSync(path.join(media, 'banner_2.img'), 'utf8'), 'active');
+  const good = fs.readFileSync(flag);
+  fs.renameSync(media, media + '-hold');
+  assert.throws(() => restoreBackup(main, dest), /avatar_review_required/);
+  assert.deepEqual(fs.readFileSync(flag), good);
+  fs.renameSync(media + '-hold', media);
+  require('./_withdrawal-review.cjs')(dest.outDir, 50);
+});
+
+test('Q2: удаление после основного снимка исключает изображения из контрольного списка', async t => {
+  const { src, dest, pictures, media } = imageFixture(t);
+  const main = await createBackup(src);
+  const images = await backupAvatars(src);
+  restoreBackup(main, dest);
+  restoreAvatars(images, dest);
+  const { tip } = appendDeletionJournalEntry(src.deletionJournalFile, { userId: 2, seqFloor: 62 });
+  fs.unlinkSync(path.join(pictures, '2.img'));
+  const later = await backupAvatars(src);
+  const next = { ...dest, expectedDeletionTip: tip };
+  restoreBackup(main, next);
+  assert.deepEqual(fs.readdirSync(media), []);
+  assert.deepEqual(restoreAvatars(later, next).restoredFiles, []);
+  require('./_withdrawal-review.cjs')(dest.outDir, 62);
+});
+
+test('Q2: пропажа или пустой баннер не ротируют последнюю исправную копию', async t => {
+  const { src, pictures } = imageFixture(t);
+  const main = await createBackup(src);
+  const original = fs.readFileSync(main);
+  const before = fs.readdirSync(src.backupDir).sort();
+  const file = path.join(pictures, 'banner_2.img');
+  fs.unlinkSync(file);
+  await assert.rejects(createBackup(src), /avatar_review_required/);
+  fs.writeFileSync(file, '');
+  await assert.rejects(createBackup(src), /avatar_review_required/);
+  assert.deepEqual(fs.readdirSync(src.backupDir).sort(), before);
+  assert.deepEqual(fs.readFileSync(main), original);
+  assert.equal(fs.readFileSync(path.join(pictures, '2.img'), 'utf8'), 'saved-2.img');
+});
+
+test('Q2: при обрыве возврата изображений из старой копии нельзя смешать два набора', async t => {
+  const { src, dest, media, pictures } = imageFixture(t);
+  const main = await createBackup({ ...src, requireCore: false });
+  const images = await backupAvatars(src);
+  fs.writeFileSync(path.join(pictures, 'banner_2.img'), 'other');
+  const alternate = await backupAvatars(src);
+  restoreBackup(main, dest);
+  const link = fs.linkSync;
+  const fail = t.mock.method(fs, 'linkSync', function(from, to) {
+    if (to === path.join(media, 'banner_2.img')) throw new Error('test interruption');
+    return link(from, to);
+  });
+  assert.throws(() => restoreAvatars(images, dest), /test interruption/);
+  fail.mock.restore();
+  assert.deepEqual(fs.readdirSync(media), ['2.img']);
+  const confirm = () => require('./_withdrawal-review.cjs')(dest.outDir, 50);
+  assert.throws(() => restoreAvatars(alternate, dest), /avatar_review_required/);
+  assert.throws(confirm, /avatar_review_required/);
+  restoreAvatars(images, dest);
+  confirm();
+  assert.equal(fs.readFileSync(path.join(media, 'banner_2.img'), 'utf8'), 'saved-banner_2.img');
+});
+
 test('DR: незавершённый платёж или повреждённая ревизия не публикуют снимок, завершённый даёт согласованную пару', async (t) => {
   const { src, dest, usersFile } = fixture(t);
   const state = path.join(src.dataDir, 'snapshot-revision.json');

@@ -3900,7 +3900,7 @@ async function removeReportedContent(report) {
     return removed;
   }
   if (report.type === 'profile') {
-    const targetUserId = Number(report.targetUserId || report.snapshot?.userId) || 0;
+    const targetUserId = reportedUserId(report);
     if (!targetUserId) return 0;
     return withUsersLock(() => {
       const db = loadUsers();
@@ -3919,8 +3919,19 @@ async function removeReportedContent(report) {
   return 0;
 }
 
+function reportAccountId(value) {
+  const id = typeof value === 'string' && /^[1-9]\d*$/.test(value) ? Number(value) : value;
+  return Number.isSafeInteger(id) && id > 0 ? id : 0;
+}
+
 function reportedUserId(report) {
-  return Number(report.targetUserId || report.snapshot?.userId) || 0;
+  // В старых жалобах поле отсутствовало. Явный null после удаления запрещает
+  // восстанавливать цель по снимку, который может относиться к другому человеку.
+  const snapshotId = reportAccountId(report.snapshot?.userId);
+  if (!Object.hasOwn(report, 'targetUserId')) return snapshotId;
+  const targetId = reportAccountId(report.targetUserId);
+  if (Object.hasOwn(report.snapshot || {}, 'userId') && snapshotId !== targetId) return 0;
+  return targetId;
 }
 
 async function banReportedUser(report, bannedUntil) {
@@ -4029,11 +4040,15 @@ async function handleAdmin(req, res) {
       return jsonRes(res, 409, { error: 'По жалобе уже выполняется другое решение' });
     }
 
+    const targetUserId = reportedUserId(report);
+    if (decision.remove && !targetUserId &&
+        (report.type === 'profile' || reportAccountId(report.targetUserId) || reportAccountId(report.snapshot?.userId))) {
+      return jsonRes(res, 400, { error: 'Нельзя применить действие без однозначного ID пользователя' });
+    }
     const plannedBannedUntil = decision.banHours > 0
       ? (report.action?.plannedBannedUntil || Date.now() + decision.banHours * 3600 * 1000)
       : 0;
     if (decision.banHours > 0) {
-      const targetUserId = reportedUserId(report);
       const target = targetUserId && loadUsersReadOnly()._byId.get(targetUserId);
       if (!targetUserId) return jsonRes(res, 400, { error: 'В старой жалобе нет надёжного ID пользователя — автоматический бан запрещён' });
       if (!target) return jsonRes(res, 400, { error: 'Исходный аккаунт уже удалён' });
@@ -4258,23 +4273,15 @@ async function handleComments(req, res) {
       rankById.set(r.userId, r);
     }
     const out = visible.map(({ userId, ...rest }) => {
-      const u = usersRo._byNick.get(String(rest.nick || '').toLowerCase()) || usersRo._byId.get(Number(userId));
-      if (!u) {
+      // Старый ник мог перейти к другому человеку. Клиенты используют его для
+      // ссылки на профиль и загрузки аватара, поэтому берём оба значения по ID.
+      const id = typeof userId === 'string' && /^[1-9]\d*$/.test(userId) ? Number(userId) : userId;
+      const u = Number.isSafeInteger(id) && id > 0 ? usersRo._byId.get(id) : null;
+      if (!u || isBanned(u)) {
         return {
           ...rest,
           userId,
-          avatar: rest.avatar || 0,
-          avatarRev: 0,
-          level: 1,
-          levelTitle: 'Новичок',
-          badge: '🌱',
-          supporter: { active: false, frame: 'none' },
-        };
-      }
-      if (isBanned(u)) {
-        return {
-          ...rest,
-          userId,
+          nick: u?.nick || 'Скрыто',
           avatar: 0,
           avatarRev: 0,
           level: 1,
@@ -4291,6 +4298,7 @@ async function handleComments(req, res) {
       return {
         ...rest,
         userId,
+        nick: u.nick,
         avatar: avatarOf(u),
         avatarRev: u.avatarRev || 0,
         level: lv.level,
@@ -4503,9 +4511,15 @@ function reportSnapshot(type, targetId, animeId, reporterId) {
   if (type === 'dm') {
     const all = loadJson(DM_FILE, { threads: {} });
     for (const [key, list] of Object.entries(all.threads || {})) {
-      if (!key.split(':').map(Number).includes(reporterId)) continue;
+      const participants = key.split(':').map(reportAccountId);
+      if (participants.length !== 2 || participants.includes(0) || !participants.includes(reporterId)) continue;
       const found = list.find(m => m.id === Number(targetId));
-      if (found) return found;
+      if (!found) continue;
+      // Участие в диалоге не доказывает авторство. ID постороннего тоже не принимаем.
+      if (found.userId != null && !participants.includes(reportAccountId(found.userId))) {
+        return { ...found, userId: null };
+      }
+      return found;
     }
     return null;
   }
@@ -4580,7 +4594,7 @@ async function handleModeration(req, res) {
     const snapshotNick = type === 'profile'
       ? snapshot.nick
       : (snapshot.nick || snapshot.from);
-    const targetUserId = Number(snapshot.userId) || userIdByNick(snapshotNick) || 0;
+    const targetUserId = reportAccountId(snapshot.userId);
     const evidence = { ...snapshot, ...(targetUserId ? { userId: targetUserId } : {}) };
     const report = {
       id: ++all.seq, reporterId: user.id, reporterNick: user.nick, type,

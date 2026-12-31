@@ -243,6 +243,95 @@ test('Q2: очистка одиночного платёжного оповещ�
   assert.equal(purgeUserFromNotificationsDb(db, 11), false);
 });
 
+test('Q2: комментарии сохраняют автора при смене ника, удалении и повторном восстановлении', async t => {
+  const root = mkTmp('anipulse-dr-comments-');
+  const gateways = [];
+  t.after(async () => {
+    for (const gw of gateways) await gw.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const dataDir = path.join(root, 'original');
+  const outDir = path.join(root, 'restored');
+  const keyFile = path.join(root, 'synthetic.key');
+  const deletionJournalFile = path.join(dataDir, 'account-deletions.jsonl');
+  fs.mkdirSync(dataDir);
+  fs.writeFileSync(keyFile, crypto.randomBytes(32), { mode: 0o600 });
+  fs.writeFileSync(deletionJournalFile, '');
+  const write = (name, value) => fs.writeFileSync(path.join(dataDir, name), JSON.stringify(value));
+  const salt = 'qa-comments';
+  const pass = salt + ':' + crypto.scryptSync(SYNTH_PASS, salt, 32).toString('hex');
+  write('users.json', { seq: 2, users: [
+    { id: 1, nick: 'ArchiveA', email: 'a@example.com', emailVerified: true, pass, avatar: 4, avatarRev: 11 },
+    { id: 2, nick: 'ArchiveB', email: 'b@example.com', emailVerified: true, pass, customAvatar: true, avatarRev: 22 },
+  ] });
+  write('sync.json', { users: {} });
+  write('donations.json', { operations: {}, history: [] });
+  const kept = [
+    { id: 21, userId: 2, nick: 'ArchiveA', avatar: 3, text: 'keep', spoiler: true },
+    { id: 22, nick: 'ArchiveB', avatar: -1, text: 'legacy' },
+    { id: 23, userId: 99, nick: 'ArchiveB', avatar: -1, text: 'missing' },
+  ];
+  write('comments.json', { 42: [...kept, { id: 24, userId: 1, nick: 'ArchiveB', text: 'delete' }] });
+  const portrait = Buffer.from('synthetic-avatar-of-second');
+  fs.mkdirSync(path.join(dataDir, 'avatars'));
+  fs.writeFileSync(path.join(dataDir, 'avatars', '2.img'), portrait);
+  const pictures = await backupAvatars({ dataDir, backupDir: path.join(root, 'backups'), keyFile });
+  async function checkComments(gw, before = false) {
+    const res = await apiJson(gw.baseUrl, '/alapi/comments?animeId=42');
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.json.map(c => c.id), before ? [21, 22, 23, 24] : [21, 22, 23]);
+    const [author, legacy, missing] = res.json;
+    // Загрузка пользовательской картинки использует актуальный ник вместе с ревизией.
+    assert.deepEqual([author.userId, author.nick, author.avatar, author.avatarRev, author.text, author.spoiler],
+      [2, 'ArchiveB', -1, 22, 'keep', true]);
+    const image = await fetch(gw.baseUrl + '/alapi/avatar-img?nick=' + encodeURIComponent(author.nick));
+    assert.equal(image.status, 200);
+    assert.deepEqual(Buffer.from(await image.arrayBuffer()), portrait);
+    for (const c of [legacy, missing]) {
+      assert.equal(c.nick, 'Скрыто');
+      assert.equal(c.avatar, 0);
+      assert.equal(c.avatarRev, 0);
+      assert.equal(c.supporter.active, false);
+    }
+    assert.equal(legacy.userId, undefined);
+    assert.equal(missing.userId, 99);
+  }
+  const live = await startGateway(dataDir);
+  gateways.push(live);
+  await checkComments(live, true);
+  const snapshot = await createBackup({ dataDir, backupDir: path.join(root, 'backups'), keyFile, requireCore: true });
+  const login = await apiJson(live.baseUrl, '/alapi/auth/login', {
+    method: 'POST', body: { login: 'ArchiveA', password: SYNTH_PASS },
+  });
+  assert.equal(login.status, 200);
+  const deleted = await apiJson(live.baseUrl, '/alapi/auth/delete-account', {
+    method: 'POST', token: login.json.token, body: { confirm: 'DELETE', password: SYNTH_PASS },
+  });
+  assert.equal(deleted.status, 200);
+  await checkComments(live);
+  const expectedDeletionTip = readAndVerifyDeletionJournal(deletionJournalFile).tip;
+  for (let i = 0; i < 2; i++) {
+    const result = restoreBackup(snapshot, { outDir, keyFile, requireCore: true, deletionJournalFile, expectedDeletionTip });
+    assert.deepEqual(result.replayedUserIds, [1]);
+    const images = restoreAvatars(pictures, { outDir, keyFile, deletionJournalFile, expectedDeletionTip });
+    assert.deepEqual(images.restoredFiles, ['2.img']);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(outDir, 'comments.json'), 'utf8')), { 42: kept });
+  }
+  require('./_withdrawal-review.cjs')(outDir, 2);
+  const recovered = await startGateway(outDir);
+  gateways.push(recovered);
+  const replacement = await apiJson(recovered.baseUrl, '/alapi/auth/register', {
+    method: 'POST', body: { nick: 'ArchiveA', email: 'new@example.com', password: SYNTH_PASS,
+      acceptTerms: true, privacyConsent: true },
+  });
+  assert.equal(replacement.status, 200);
+  assert.ok(replacement.json.userId > 2);
+  await checkComments(recovered);
+  for (const dir of [dataDir, outDir]) {
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'comments.json'), 'utf8')), { 42: kept });
+  }
+});
+
 test('Q2: удаление и повторное восстановление сохраняют второго владельца при совпадении старого ника', async t => {
   const root = mkTmp('anipulse-dr-pair-');
   const dataDir = path.join(root, 'original');

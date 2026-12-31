@@ -134,7 +134,8 @@ export function buildQ1Plan(opts = {}) {
       cmd: [process.execPath, '--test', 'server/tests/q2-deletion-replay.test.js',
         'server/tests/backup-integrity.test.js', 'server/tests/q2-reconciliation-restore.test.js',
         'server/tests/q2-restore-startup.test.js', 'server/tests/ops-backup-drill.test.js',
-        'server/tests/q2-recovery-delivery.test.js', 'server/tests/family-profile-conflict.test.js'],
+        'server/tests/q2-recovery-delivery.test.js', 'server/tests/family-profile-conflict.test.js',
+        'server/tests/moderation.test.js'],
     },
     {
       name: 'q2-retention-and-notices',

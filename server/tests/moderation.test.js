@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const { anonymizeUserInReportsDb } = require('../account-deletion');
 const { after, before, test } = require('node:test');
 const { spawn } = require('node:child_process');
 
@@ -86,6 +87,10 @@ before(async () => {
       {
         id: 4,
         nick: 'GoneUser',
+        bio: 'Биография нового владельца',
+        favoriteGenre: 'Приключения',
+        customAvatar: true,
+        avatar: -1,
         email: 'replacement@example.test',
         pass: passwordHash(password),
         linked: {},
@@ -95,18 +100,25 @@ before(async () => {
   });
   fs.writeFileSync(path.join(dataDir, 'auth-secret'), 'a'.repeat(64));
   writeJson('chat.json', {
-    seq: 14,
+    seq: 15,
     messages: [
       { id: 11, userId: 2, nick: 'Offender', text: 'chat evidence', at: 100 },
       { id: 14, userId: 3, nick: 'TargetUser', text: 'target evidence', at: 103 },
+      { id: 15, nick: 'GoneUser', text: 'До смены ника', at: 104 },
     ],
   });
   writeJson('comments.json', {
+    '43': [{ id: 16, userId: null, nick: 'GoneUser', text: 'Старый комментарий', at: 105 }],
     '42': [{ id: 12, userId: 2, nick: 'Offender', text: 'comment evidence', at: 101 }],
   });
   writeJson('dms.json', {
-    seq: 13,
+    seq: 19,
     threads: {
+      '1:3': [
+        { id: 17, from: 'GoneUser', to: 'Moderator', text: 'Без ID автора', at: 106 },
+        { id: 18, userId: '3', from: 'GoneUser', to: 'Moderator', text: 'До переименования', at: 107 },
+        { id: 19, userId: 4, from: 'GoneUser', to: 'Moderator', text: 'Автор вне диалога', at: 108 },
+      ],
       '1:2': [{ id: 13, from: 'Offender', to: 'Moderator', text: 'dm evidence', at: 102 }],
     },
     lastRead: {},
@@ -361,3 +373,110 @@ test('a reused nick is never treated as the deleted reported account', async () 
   assert.equal(replacement.nick, 'GoneUser');
   assert.equal(replacement.bannedUntil, undefined);
 });
+
+async function submitReport(type, targetId, animeId) {
+  const response = await api('/alapi/reports', {
+    method: 'POST',
+    body: { type, targetId, animeId, targetUserId: 4, reason: 'Проверка автора' },
+  });
+  assert.equal(response.status, 200);
+  const reports = await api('/alapi/admin/reports');
+  return reports.json.find(r => r.id === response.json.reportId);
+}
+
+function decideReport(id, action) {
+  return api('/alapi/admin/reports/action', { method: 'POST', body: { id, action } });
+}
+
+function replacementProfile() {
+  const { users } = JSON.parse(fs.readFileSync(path.join(dataDir, 'users.json')));
+  const { nick, bio, favoriteGenre, avatar, avatarRev, customAvatar, bannedUntil } = users.find(u => u.id === 4);
+  return { nick, bio, favoriteGenre, avatar, avatarRev, customAvatar, bannedUntil };
+}
+
+for (const [type, targetId, animeId] of [['chat', 15], ['comment', 16, '43'], ['dm', 17]]) {
+  test(`старый ${type} без ID автора не позволяет забанить нового владельца ника`, async () => {
+    const report = await submitReport(type, targetId, animeId);
+    assert.equal(report.targetUserId, 0);
+    assert.ok(report.snapshot.userId == null);
+    assert.equal((await decideReport(report.id, 'ban_24h')).status, 400);
+    assert.equal(replacementProfile().bannedUntil, undefined);
+    assert.equal((await decideReport(report.id, 'reject')).status, 200);
+  });
+}
+
+test('ID автора вне участников диалога не даёт заблокировать постороннего', async () => {
+  const report = await submitReport('dm', 19);
+  assert.equal((await decideReport(report.id, 'ban_24h')).status, 400);
+  assert.equal(replacementProfile().bannedUntil, undefined);
+});
+
+for (const mode of ['replay', 'conflict', 'zero', 'snapshot-null']) {
+  test(`неоднозначная жалоба на профиль сохраняет аватар и доступ второго пользователя (${mode})`, async () => {
+    const reports = JSON.parse(fs.readFileSync(path.join(dataDir, 'reports.json')));
+    const report = {
+      id: ++reports.seq, reporterId: 1, reporterNick: 'Moderator', type: 'profile',
+      targetId: 'GoneUser', targetNick: 'GoneUser', targetUserId: 98, reason: 'Проверка восстановления',
+      snapshot: { userId: 4, nick: 'GoneUser' }, status: 'open', createdAt: Date.now(),
+    };
+    if (mode === 'replay') {
+      const restored = { items: [report] };
+      anonymizeUserInReportsDb(restored, 98, 'GoneUser');
+      anonymizeUserInReportsDb(restored, 98, 'GoneUser');
+      assert.equal(report.targetUserId, null);
+      assert.equal(report.snapshot.userId, 4);
+    } else if (mode === 'zero') {
+      report.targetUserId = 0;
+    } else {
+      report.targetUserId = 4;
+      report.snapshot.userId = mode === 'snapshot-null' ? null : 3;
+    }
+    reports.items.push(report);
+    writeJson('reports.json', reports);
+    const avatar = path.join(dataDir, 'avatars', '4.img');
+    fs.writeFileSync(avatar, 'Аватар второго пользователя');
+    const before = replacementProfile();
+    const removal = await decideReport(report.id, 'remove');
+    const ban = await decideReport(report.id, 'ban_24h');
+    const combined = await decideReport(report.id, 'remove_ban_24h');
+    assert.deepEqual(replacementProfile(), before);
+    assert.equal(fs.readFileSync(avatar, 'utf8'), 'Аватар второго пользователя');
+    assert.equal(removal.status, 400);
+    assert.equal(ban.status, 400);
+    assert.equal(combined.status, 400);
+    assert.equal((await decideReport(report.id, 'reject')).status, 200);
+  });
+}
+
+test('в личном сообщении подтверждённый ID важнее прежнего ника', async () => {
+  const before = replacementProfile();
+  const report = await submitReport('dm', 18);
+  assert.equal(report.targetUserId, 3);
+  assert.equal((await decideReport(report.id, 'ban_24h')).status, 200);
+  const { users } = JSON.parse(fs.readFileSync(path.join(dataDir, 'users.json')));
+  assert.ok(users.find(u => u.id === 3).bannedUntil > Date.now());
+  assert.deepEqual(replacementProfile(), before);
+});
+
+for (const source of ['snapshot', 'target']) {
+  test(`старый профиль с единственным стабильным ID из ${source} обрабатывается после смены ника`, async () => {
+    const reports = JSON.parse(fs.readFileSync(path.join(dataDir, 'reports.json')));
+    const report = {
+      id: ++reports.seq, reporterId: 1, reporterNick: 'Moderator', type: 'profile',
+      targetId: 'GoneUser', targetNick: 'GoneUser', reason: 'Проверка старого формата',
+      snapshot: { nick: 'GoneUser' }, status: 'open', createdAt: Date.now(),
+    };
+    if (source === 'snapshot') report.snapshot.userId = '2';
+    else report.targetUserId = 2;
+    reports.items.push(report);
+    writeJson('reports.json', reports);
+    const avatar = path.join(dataDir, 'avatars', '2.img');
+    fs.writeFileSync(avatar, 'Аватар прежнего владельца');
+    const before = replacementProfile();
+    const response = await decideReport(report.id, 'remove');
+    assert.equal(response.status, 200);
+    assert.equal(response.json.removed, 1);
+    assert.equal(fs.existsSync(avatar), false);
+    assert.deepEqual(replacementProfile(), before);
+  });
+}

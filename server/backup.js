@@ -267,6 +267,15 @@ function validateUsers(content) {
     }
     ids.add(user.id);
   }
+  if (Object.hasOwn(db, "backupImageHashes")) {
+    const hashes = db.backupImageHashes;
+    const required = requiredImages(db);
+    if (!hashes || typeof hashes !== "object" || Array.isArray(hashes) ||
+        Object.keys(hashes).length !== required.size || [...required].some(name =>
+          typeof hashes[name] !== "string" || !/^[a-f0-9]{64}$/.test(hashes[name]))) {
+      throw new Error("avatar_review_required: invalid image list");
+    }
+  }
   return db;
 }
 
@@ -332,6 +341,12 @@ function restoreReceipt(bundle, outDir) {
 }
 
 function checkRestoreTarget(bundle, outDir) {
+  const pause = readPauseFlag(outDir);
+  // После записи решения база ещё может совпадать с исходным снимком,
+  // если замена users.json прервалась. Сам флаг сверки ботов в снимок не входит.
+  if (Object.hasOwn(pause, "withdrawalCorrection") || (pause.botCheck === true && !needsBotReconciliation(outDir))) {
+    throw new Error("restore_target_conflict: preserve withdrawal review and bot reconciliation");
+  }
   const present = [];
   for (const name of INCLUDED_DATA_FILES) {
     const stat = fs.lstatSync(path.join(outDir, name), { throwIfNoEntry: false });
@@ -348,7 +363,6 @@ function checkRestoreTarget(bundle, outDir) {
     const db = validateUsers(fs.readFileSync(path.join(outDir, "users.json"), "utf8"));
     if (!db.users.length && Object.keys(db).every(k => k === "seq" || k === "users")) return;
   }
-  const pause = readPauseFlag(outDir);
   if (!pause.restoring && pause.restoreReceipt && pause.restoreReceipt === restoreReceipt(bundle, outDir)) return;
   throw new Error("restore_target_conflict: use a clean directory");
 }
@@ -480,6 +494,12 @@ function readPauseFlag(outDir) {
       !/^[a-f0-9]{32}$/.test(String(flag.withdrawalReviewId)) || typeof flag.withdrawalReviewId !== "string" ||
       !Number.isSafeInteger(flag.pausedAt) || flag.pausedAt <= 0 ||
       !flag.journalTip || !flag.restoreReceipt)) throw new Error("withdrawal_review_required");
+  for (const field of ["expectedImages", "avatarReceipt"]) {
+    if (Object.hasOwn(flag, field) && (!flag.withdrawalReviewId ||
+        typeof flag[field] !== "string" || !/^[a-f0-9]{64}$/.test(flag[field]))) {
+      throw new Error("avatar_review_required");
+    }
+  }
   if (Object.hasOwn(flag, "journalTip")) {
     try { parseDeletionTip(flag.journalTip); }
     catch { throw new Error("Invalid registration pause journal tip"); }
@@ -589,9 +609,22 @@ function restoreBackup(backupFile, options = {}) {
   // 1. Валидируем ВЕСЬ архив в памяти ДО записи первого файла на диск.
   const { bundle, encrypted } = readBackupBundle(backupFile, options);
   if (options.requireCore) requireCoreStores(bundle, encrypted);
-  const { entriesToRestore, skipped } = validateAndCollectBundleEntries(bundle, resolvedOut, "restore");
+  const { entriesToRestore, skipped, users: archivedUsers } = validateAndCollectBundleEntries(bundle, resolvedOut, "restore");
+  const hashes = archivedUsers.backupImageHashes;
+  if (hashes) {
+    // Служебная опись принадлежит зашифрованному архиву, а не рабочей базе.
+    delete archivedUsers.backupImageHashes;
+    entriesToRestore.find(([name]) => name === "users.json")[1] = JSON.stringify(archivedUsers);
+  }
   if (options.requireCore && options.invalidateSessions === false) throw new Error("Strict restore requires session invalidation");
-  if (options.requireCore) checkRestoreTarget(bundle, resolvedOut);
+  if (options.requireCore) {
+    checkRestoreTarget(bundle, resolvedOut);
+    const flag = readPauseFlag(resolvedOut);
+    if (existingImages(resolvedOut).length || flag.avatarReceipt) {
+      if (!flag.avatarReceipt) throw new Error("restore_target_conflict: existing avatars");
+      checkRestoredImages(resolvedOut, flag, validateUsers(fs.readFileSync(path.join(resolvedOut, "users.json"), "utf8")));
+    }
+  }
   // Осмотр остаётся точной копией. При восстановлении не возвращаем данные
   // с истёкшим сроком даже из снимков до введения ограничений.
   const restoredAt = Date.now();
@@ -721,6 +754,13 @@ function restoreBackup(backupFile, options = {}) {
     flagPayload.withdrawalState = withdrawalChecksum(resolvedOut, usersDb)();
     flagPayload.botCheck = needsBotReconciliation(resolvedOut);
     flagPayload.withdrawalReviewId = crypto.randomBytes(16).toString("hex");
+    // Повтор мог добавить удаления. Учитываем только оставшиеся профили.
+    const required = requiredImages(usersDb);
+    if (hashes) flagPayload.expectedImages = imageReceipt(required, name => hashes[name]);
+    if (priorPause.avatarReceipt) {
+      flagPayload.avatarReceipt = imageReceipt(required, name => imageHash(fs.readFileSync(path.join(resolvedOut, "avatars", name))));
+      checkRestoredImages(resolvedOut, flagPayload, usersDb);
+    }
   }
   if (registrationPaused) writeFileAtomicSync(pauseFlagFile, JSON.stringify(flagPayload), { fsync: true });
   else fs.unlinkSync(pauseFlagFile);
@@ -962,6 +1002,7 @@ function confirmSeqFloor(dataDir, seq, options = {}) {
     throw new Error(`--confirm-seq (${targetSeq}) is lower than current users.json floor (${existingFloor})`);
   }
   const plan = verifyWithdrawalReview(resolvedDir, flag, db, journal, targetSeq, options);
+  if (flag.withdrawalReviewId) checkRestoredImages(resolvedDir, flag, db);
   if (options.correction !== undefined) {
     if (!plan) throw new Error("withdrawal_review_required");
     const { changes, planId, ...receipt } = plan;
@@ -1226,6 +1267,16 @@ async function createBackup(options = {}) {
 
   if (options.requireCore) {
     requireCoreStores(bundle, useEncryption);
+    const db = validateUsers(bundle["users.json"]);
+    const required = requiredImages(db);
+    if (required.size) {
+      const present = new Set(existingImages(dataDir));
+      db.backupImageHashes = Object.fromEntries([...required].map(name => {
+        if (!present.has(name)) throw new Error("avatar_review_required: missing image");
+        return [name, imageHash(fs.readFileSync(path.join(dataDir, "avatars", name)))];
+      }));
+      bundle["users.json"] = JSON.stringify(db);
+    }
     // При preview сохраняем исходный снимок, но до публикации и ротации
     // проверяем те же даты, которые потребуются при восстановлении.
     if (retentionMode === "preview") {
@@ -1398,6 +1449,53 @@ function parseTarBuffer(tarBuf) {
   return entries;
 }
 
+// Восстановление файлов идёт отдельным шагом. Список задаёт основная база
+// после применения удалений, а не случайный набор картинок из другого снимка.
+function requiredImages(db) {
+  const names = new Set();
+  for (const user of db.users) {
+    if (user.customAvatar) names.add(user.id + ".img");
+    if (user.customBanner) names.add("banner_" + user.id + ".img");
+  }
+  return names;
+}
+
+function existingImages(dir) {
+  const folder = path.join(dir, "avatars");
+  const stat = fs.lstatSync(folder, { throwIfNoEntry: false });
+  if (!stat) return [];
+  if (!stat.isDirectory()) throw new Error("restore_target_conflict: avatars");
+  const names = fs.readdirSync(folder).filter(name => AVATAR_ENTRY_RE.test(name));
+  for (const name of names) {
+    const file = fs.lstatSync(path.join(folder, name));
+    if (!file.isFile() || file.nlink !== 1 || file.size > MAX_AVATAR_ENTRY_BYTES) {
+      throw new Error("restore_target_conflict: avatar file");
+    }
+  }
+  return names;
+}
+
+function imageHash(bytes) {
+  if (!bytes?.length) throw new Error("avatar_review_required: отсутствуют аватары или баннеры");
+  return crypto.createHash("sha256").update(bytes).digest("hex");
+}
+
+function imageReceipt(names, hash) {
+  const sums = [...names].sort().map(name => [name, hash(name)]);
+  return crypto.createHash("sha256").update(JSON.stringify(sums)).digest("hex");
+}
+
+function checkRestoredImages(dir, flag, db) {
+  const files = existingImages(dir);
+  const required = requiredImages(db);
+  if (!files.length && !required.size && !flag.avatarReceipt) return;
+  if (files.length !== required.size || files.some(name => !required.has(name)) ||
+      (flag.expectedImages && flag.expectedImages !== flag.avatarReceipt) ||
+      flag.avatarReceipt !== imageReceipt(files, name => imageHash(fs.readFileSync(path.join(dir, "avatars", name))))) {
+    throw new Error("avatar_review_required");
+  }
+}
+
 function avatarEntryUserId(name) {
   const m = String(name).match(/^(?:banner_)?(\d+)\.img$/);
   return m ? Number(m[1]) : null;
@@ -1465,8 +1563,26 @@ function restoreAvatars(archiveFile, options = {}) {
   if (!outDir) throw new Error("restoreAvatars requires outDir");
   const resolvedOut = path.resolve(String(outDir));
 
-  const { journal } = verifiedRestoreJournal(resolvedOut, options, "avatar");
+  const { journal, target } = verifiedRestoreJournal(resolvedOut, options, "avatar");
   const deletedIds = new Set(journal.entries.map(entry => entry.userId));
+  const flag = readPauseFlag(resolvedOut);
+  const strict = Boolean(flag.withdrawalReviewId || flag.restoreReceipt);
+  if (flag.restoring) throw new Error("RESTORE_NOT_READY: incomplete restore");
+  if (flag.journalTip && journal.tip !== flag.journalTip) throw new Error("Deletion journal mismatch for images");
+  const usersFile = path.join(resolvedOut, "users.json");
+  const db = fs.existsSync(usersFile) ? validateUsers(fs.readFileSync(usersFile, "utf8")) : null;
+  if (db && ((db.lastDeletionEventSeq ?? 0) > journal.tipSeq || db.users.some(u => deletedIds.has(u.id)))) {
+    throw new Error("Deletion journal inconsistent with restored users");
+  }
+  if (options.requireCore && !strict) throw new Error("restore_target_conflict: no pending restore");
+  if (strict) {
+    if (!db || !flag.withdrawalReviewId || !archiveFile.endsWith(".enc")) throw new Error("avatar_review_required");
+    if (!fs.existsSync(target) || readAndVerifyDeletionJournal(target).tip !== journal.tip ||
+        db.lastDeletionEventSeq !== journal.tipSeq) throw new Error("Restored deletion journal missing or inconsistent");
+    if (withdrawalChecksum(resolvedOut, db)() !== (flag.withdrawalCorrection?.state ?? flag.withdrawalState)) {
+      throw new Error("withdrawal_review_required");
+    }
+  }
 
   const raw = fs.readFileSync(archiveFile);
   const encrypted = archiveFile.endsWith(".enc");
@@ -1482,26 +1598,48 @@ function restoreAvatars(archiveFile, options = {}) {
   const entries = parseTarBuffer(tarBuf);
 
   const avatarsOutDir = path.join(resolvedOut, "avatars");
-  ensureDir(resolvedOut);
-  ensureDir(avatarsOutDir);
-
-  const restoredFiles = [];
+  const required = strict ? requiredImages(db) : null;
   const skippedDeleted = [];
+  const selected = new Map();
   for (const { name, data } of entries) {
-    const uid = avatarEntryUserId(name);
-    if (uid !== null && deletedIds.has(uid)) {
+    if (deletedIds.has(avatarEntryUserId(name))) {
       skippedDeleted.push(name);
       continue;
     }
-    const targetPath = path.resolve(avatarsOutDir, name);
-    if (path.dirname(targetPath) !== avatarsOutDir) {
-      throw new Error(`Path traversal detected for avatar entry: ${name}`);
+    if (required && !required.has(name)) continue;
+    if (selected.has(name)) throw new Error("avatar_review_required: duplicate image");
+    selected.set(name, data);
+  }
+
+  // Проверить весь комплект до первой записи. Повтор после обрыва может
+  // дополнить файлы, но не подменить уже существующее изображение.
+  const receipt = required && imageReceipt(required, name => imageHash(selected.get(name)));
+  if (strict && flag.avatarReceipt && flag.avatarReceipt !== receipt) {
+    throw new Error("restore_target_conflict: avatar archive changed");
+  }
+  if (strict && flag.expectedImages && flag.expectedImages !== receipt) {
+    throw new Error("avatar_review_required: image archive does not match main snapshot");
+  }
+  const existing = new Set(existingImages(resolvedOut));
+  for (const name of existing) {
+    if (deletedIds.has(avatarEntryUserId(name))) continue;
+    if (!strict && !selected.has(name)) continue;
+    if (!selected.get(name)?.equals(fs.readFileSync(path.join(avatarsOutDir, name)))) {
+      throw new Error("restore_target_conflict: avatar already exists");
     }
-    const tmpPath = `${targetPath}.restore.tmp.${process.pid}`;
-    fs.writeFileSync(tmpPath, data, { mode: 0o600 });
-    try { fs.chmodSync(tmpPath, 0o600); } catch {}
-    fs.renameSync(tmpPath, targetPath);
-    try { fs.chmodSync(targetPath, 0o600); } catch {}
+  }
+  if (strict && !flag.expectedImages) {
+    // Старый снимок без описи. Фиксируем выбранный комплект до первой записи.
+    flag.expectedImages = receipt;
+    writeFileAtomicSync(path.join(resolvedOut, "registration-paused.flag"), JSON.stringify(flag), { fsync: true });
+  }
+  ensureDir(resolvedOut);
+  ensureDir(avatarsOutDir);
+  const restoredFiles = [];
+  for (const [name, data] of selected) {
+    if (!existing.has(name)) {
+      writeFileAtomicSync(path.join(avatarsOutDir, name), data, { fsync: true, exclusive: true });
+    }
     restoredFiles.push(name);
   }
 
@@ -1518,6 +1656,11 @@ function restoreAvatars(archiveFile, options = {}) {
     }
   }
 
+  if (strict) {
+    flag.avatarReceipt = receipt;
+    checkRestoredImages(resolvedOut, flag, db);
+    writeFileAtomicSync(path.join(resolvedOut, "registration-paused.flag"), JSON.stringify(flag), { fsync: true });
+  }
   return {
     ok: true,
     outDir: resolvedOut,
@@ -1535,6 +1678,7 @@ function backupErrorCategory(err) {
   if (err instanceof SyntaxError) return "invalid_json";
   if (["ENOENT", "EACCES", "EPERM", "ENOSPC", "EROFS", "EIO"].includes(err?.code)) return err.code;
   const message = String(err?.message || "");
+  if (message.includes("avatar_review_required")) return "avatar_review_required";
   if (message.includes("withdrawal_review_required")) return "withdrawal_review_required";
   if (message.startsWith("restore_target_conflict:")) return "restore_target_conflict";
   if (/retention_timestamp|report retention|invalid_timestamp/i.test(message)) return "retention_review_required";
@@ -1738,7 +1882,7 @@ if (require.main === module) {
     }
     if (restoreAvatarsTarget) {
       const res = restoreAvatars(restoreAvatarsTarget, {
-        keyFile,
+        keyFile, requireCore: true,
         outDir,
         deletionJournalFile,
         outDeletionJournalFile,

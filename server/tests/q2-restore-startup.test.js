@@ -218,6 +218,48 @@ test('Q2: до сверки письменных отзывов строгий �
   assert.equal(await startup(outDir), 'started');
 });
 
+// Проверяем также паузу с решениями, историю другого владельца и очередь отзывов.
+function assertRepeatBlocked(outDir, recover) {
+  const contents = () => fs.readdirSync(outDir, { withFileTypes: true })
+    .filter(entry => entry.isFile()).map(entry => [
+      entry.name, fs.readFileSync(path.join(outDir, entry.name)),
+    ]);
+  const before = contents();
+  assert.throws(recover, /restore_target_conflict/);
+  const after = new Map(contents());
+  assert.equal(after.size, before.length);
+  for (const [name, data] of before) assert.ok(after.get(name)?.equals(data), name);
+}
+
+test('Q2: повтор снимка не снимает требование сверки ботов при потере местного флага', async t => {
+  const { root, outDir, flag } = fixture(t);
+  const dataDir = path.join(root, 'input');
+  fs.mkdirSync(dataDir);
+  const json = (file, value) => fs.writeFileSync(file, JSON.stringify(value), { mode: 0o600 });
+  const keyFile = path.join(root, 'fixture.key');
+  fs.writeFileSync(keyFile, require('node:crypto').randomBytes(32));
+  const deletionJournalFile = path.join(dataDir, 'account-deletions.jsonl');
+  fs.writeFileSync(deletionJournalFile, '');
+  const options = { deletionJournalFile, keyFile, requireCore: true };
+  json(path.join(dataDir, 'users.json'), { seq: 2, users: [{ id: 1 }, { id: 2 }] });
+  json(path.join(dataDir, 'sync.json'), { users: { 2: { progress: { untouched: 321 } } } });
+  json(path.join(dataDir, 'donations.json'), { operations: {}, history: [] });
+  const snap = await createBackup({ ...options, dataDir, backupDir: path.join(root, 'snap') });
+  const recover = () => restoreBackup(snap, { ...options, outDir,
+    outDeletionJournalFile: path.join(outDir, 'account-deletions.jsonl'),
+    expectedDeletionTip: verifyDeletionJournalText('').tip });
+  // Требование было только в каталоге восстановления, в снимке его нет.
+  const botFlag = path.join(outDir, 'bot-reconciliation-required.flag');
+  json(botFlag, { required: true });
+  assert.equal(recover().botReconciliationRequired, true);
+  assert.equal(recover().botReconciliationRequired, true);
+  assert.equal(JSON.parse(fs.readFileSync(flag)).botCheck, true);
+  fs.unlinkSync(botFlag);
+  assertRepeatBlocked(outDir, recover);
+  json(botFlag, { required: true });
+  assert.equal(recover().botReconciliationRequired, true);
+});
+
 test('Q2: отказ от уведомлений после снимка сверяется с фактической настройкой нужного аккаунта', async t => {
   const { root, outDir, flag, users } = fixture(t);
   const { api, register, dataDir } = await require('./_gateway-sandbox').sandbox(t);
@@ -272,6 +314,7 @@ test('Q2: отказ от уведомлений после снимка све�
     assert.deepEqual(users(), original);
     if (!attempt) continue;
     const dbPath = path.join(outDir, 'users.json');
+    const beforeApply = fs.readFileSync(dbPath);
     const syncPath = path.join(outDir, 'sync.json');
     const sync = fs.readFileSync(syncPath);
     const paused = fs.readFileSync(flag);
@@ -334,9 +377,11 @@ test('Q2: отказ от уведомлений после снимка све�
     rejected();
     fs.writeFileSync(syncPath, sync);
     const after = fs.readFileSync(flag);
+    assertRepeatBlocked(outDir, recover);
     // Прерывание между записью ожидаемого результата и заменой базы.
-    json(dbPath, { ...original, users: [{ ...target, telegramPushEnabled: true }, peer] });
+    fs.writeFileSync(dbPath, beforeApply);
     rejected();
+    assertRepeatBlocked(outDir, recover);
     assert.deepEqual(fs.readFileSync(flag), after);
     json(dbPath, original);
     // Нельзя занулить обращения в обоих файлах после выполнения.
