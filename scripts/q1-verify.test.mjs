@@ -29,6 +29,14 @@ test('q1-verify не включает Gradle, APK, выкладку и внеш�
   assert.ok(steps.some((s) => s.name === 'q2-retention-and-notices'));
   assert.ok(steps.some((s) => s.name === 'q2-metrika-consent'));
   assert.ok(steps.some((s) => s.name === 'q2-metrika-browser-e2e'));
+  const worker = steps.find(s => s.name === 'q2-service-worker');
+  assert.equal(worker.envOverlay.QA_OFFLINE, '1');
+  assert.deepEqual(worker.cmd.slice(1), ['--test', 'scripts/q2-service-worker.browser.mjs']);
+  const cases = [1, 2, 3, 4].map(id => ({ name: 'Q2-SW' + id + ': проверка', depth: 0, state: 'pass' }));
+  assert.equal(checkTestEvents(cases, worker.expected).ok, true);
+  for (const omitted of cases) {
+    assert.equal(checkTestEvents(cases.filter(row => row !== omitted), worker.expected).ok, false);
+  }
   assert.ok(steps.some((s) => s.name === 'r2-web-solo-10'));
   const browserStep = steps.find((s) => s.name === 'r2-web-browser-e2e');
   assert.equal(browserStep?.envOverlay?.QA_OFFLINE, '1');
@@ -80,6 +88,8 @@ test('флаги --skip-browser и --skip-bot явно переводят шаг
   assert.equal(exitCode, 0);
   assert.equal(ran.includes('r2-web-browser-e2e'), false);
   assert.equal(ran.includes('q2-metrika-browser-e2e'), false);
+  assert.equal(ran.includes('q2-service-worker'), false);
+  assert.equal(results.find(r => r.name === 'q2-service-worker')?.state, 'SKIP');
   assert.equal(ran.includes('bot-preflight-offline'), false);
   assert.equal(results.find((r) => r.name === 'r2-web-browser-e2e')?.state, 'SKIP');
   assert.equal(results.find((r) => r.name === 'q2-metrika-browser-e2e')?.state, 'SKIP');

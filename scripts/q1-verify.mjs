@@ -64,6 +64,7 @@ export const metrikaUnitCases = [
   '^Q2-M1: отзыв в соседней вкладке',
   '^Q2-M1: отзыв согласия при недоступных cookie',
   '^Q2: запоздалый ответ выхода или удаления',
+  '^Q2: выход завершает локальную очистку после одновременного 401',
   '^Q2: операции смены сессии',
   '^Q2: синхронизация закрепляет владельца',
   '^Q2: синхронизация после импорта',
@@ -155,6 +156,17 @@ export function buildQ1Plan(opts = {}) {
       expected: metrikaUnitCases,
       cwd: webRoot,
       cmd: [process.execPath, '--experimental-strip-types', '--test', 'scripts/q2-metrika-consent.test.mjs'],
+    },
+    {
+      // Собственный loopback-стенд проверяет регистрацию настоящего SW. В общем
+      // Playwright-стенде SW выключен, чтобы контролировать запросы к шлюзу.
+      name: 'q2-service-worker',
+      cwd: webRoot,
+      skip: Boolean(opts.skipBrowser),
+      skipReason: opts.skipBrowser ? 'отключено флагом --skip-browser' : undefined,
+      expected: ['^Q2-SW1:', '^Q2-SW2:', '^Q2-SW3:', '^Q2-SW4:'],
+      envOverlay: { QA_OFFLINE: '1' },
+      cmd: [process.execPath, '--test', 'scripts/q2-service-worker.browser.mjs'],
     },
     {
       name: 'r2-web-full',
