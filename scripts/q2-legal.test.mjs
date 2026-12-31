@@ -1,83 +1,57 @@
-// Межрепозиторная проверка пяти пользовательских текстов без сборки Next и сетевых запросов.
+// Проверяем документы после рендера, без сборки Next и сетевых запросов.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { runInNewContext } from 'node:vm';
-import { createLegalHandlers, LEGAL_UPDATED } from '../server/legal-pages.js';
+import { consents, gatewayInfo, gatewayPage, legal, policies, terms, webPage, webSource } from './q2-legal-fixture.mjs';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-const web = path.resolve(root, '../anipulse-web');
-const webRequire = createRequire(path.join(web, 'package.json'));
-const ts = webRequire('typescript');
-const { renderToStaticMarkup } = webRequire('react-dom/server');
-const legal = {
-  operatorName: 'Оператор <QA>', operatorAddress: '', operatorInn: '',
-  serverCountry: 'Российская Федерация', contact: 'qa@example.invalid', updated: LEGAL_UPDATED,
-};
+const pairs = [['privacy', 'handlePrivacyPage'], ['personal-data-consent', 'handleConsentPage']];
+const allPages = [...pairs, ['terms', 'handleTermsPage']];
 
-// Отрисовываем сами страницы и Layout. Подменяем только зависимости Next и поставщика реквизитов.
-function renderModule(file, bindings) {
-  const fileName = path.join(web, 'src', file);
-  const compiled = ts.transpileModule(readFileSync(fileName, 'utf8'), {
-    fileName, reportDiagnostics: true,
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX,
-      module: ts.ModuleKind.CommonJS, esModuleInterop: true,
-    },
-  });
-  assert.equal(compiled.diagnostics.length, 0, file);
-  const exports = {};
-  runInNewContext(compiled.outputText, {
-    exports,
-    require(name) {
-      if (name === 'react/jsx-runtime') return webRequire(name);
-      if (name === 'next/link') return 'a';
-      if (name === '@/lib/meta') return { SITE_URL: 'https://example.invalid', pageMeta: x => x };
-      if (name === '@/lib/app-meta') return { safeJsonLd: JSON.stringify };
-      if (name === '@/lib/legal') return { getLegalInfo: async () => ({ ...legal }) };
-      assert.ok(Object.hasOwn(bindings, name), 'Неожиданная зависимость ' + name);
-      return bindings[name];
-    },
-  }, { filename: fileName });
-  return exports;
-}
+test('Q2-L · при сбое API сайт берёт те же реквизиты и дату, что шлюз и Яндекс ТВ', async () => {
+  const info = gatewayInfo();
+  const source = webSource(() => new Response(null, { status: 503 }));
+  const fallback = await source.getLegalInfo();
+  for (const key of Object.keys(info)) assert.ok(info[key] === fallback[key], key);
+  for (const html of [policies.tv, terms.tvTerms, ...await Promise.all(allPages.map(([route]) => webPage(route, source)))]) {
+    assert.ok(html.includes(info.updated));
+    assert.ok(html.includes('mailto:' + info.contact));
+    assert.ok(html.includes(info.operatorName));
+  }
+});
 
-const layout = renderModule('components/LegalLayout.tsx', {});
-async function webDocument(route) {
-  const page = renderModule('app/' + route + '/page.tsx', { '@/components/LegalLayout': layout });
-  const html = renderToStaticMarkup(await page.default());
-  assert.ok(html.includes('Оператор &lt;QA&gt;') && html.includes('mailto:' + legal.contact), route);
-  const body = html.match(/<article\b[^>]*>([\s\S]+?)<\/article>/)?.[1];
-  assert.ok(body, route);
-  return body;
-}
+test('Q2-L · пустые и повреждённые реквизиты не прерывают вывод документов', () => {
+  const defaults = gatewayInfo();
+  assert.equal(gatewayInfo({ operatorInn: 1234567890 }).operatorInn, '1234567890');
+  for (const cfg of [null, {}, { operatorName: '  ', serverCountry: ' ', contact: '  ' },
+    { operatorName: {}, operatorInn: [], contact: true, serverCountry: [], operatorAddress: {} }]) {
+    const info = gatewayInfo(cfg);
+    for (const key of Object.keys(defaults)) assert.ok(info[key] === defaults[key], key);
+    for (const [, name] of allPages) {
+      const html = gatewayPage(name, cfg);
+      assert.ok(html.includes('mailto:' + defaults.contact) && html.includes(defaults.operatorName), name);
+      assert.ok(!html.includes('[object Object]') && !html.includes('НЕ ЗАПОЛНЕНО'), name);
+    }
+  }
+});
 
-function gatewayDocument(name) {
-  const handlers = createLegalHandlers({ loadJson: () => ({ ...legal }) });
-  let body;
-  handlers[name]({
-    writeHead(status, headers) {
-      assert.equal(status, 200);
-      assert.match(headers['Content-Type'], /^text\/html/);
-    },
-    end(html) { body = html; },
-  });
-  assert.ok(body.includes('Оператор &lt;QA&gt;') && body.includes('mailto:' + legal.contact), name);
-  return body;
-}
-
-const policies = {
-  web: await webDocument('privacy'),
-  gateway: gatewayDocument('handlePrivacyPage'),
-  tv: readFileSync(path.join(root, 'store-assets/yandex-tv/privacy.html'), 'utf8'),
-};
-const consents = {
-  webConsent: await webDocument('personal-data-consent'),
-  gatewayConsent: gatewayDocument('handleConsentPage'),
-};
+test('Q2-L · ИНН и адрес показываются независимо, пробелы не ломают ссылку для отзыва', async () => {
+  for (const [operatorAddress, operatorInn] of [['  НЕ ЗАПОЛНЕНО ', ' 1234567890 '], [' <QA-адрес> ', '']]) {
+    const cfg = { ...legal, operatorAddress, operatorInn, contact: ' ' + legal.contact + ' ', extra: 'unexpected' };
+    const info = gatewayInfo(cfg);
+    assert.ok(!Object.hasOwn(info, 'extra'));
+    assert.equal(info.operatorAddress, operatorInn ? '' : '<QA-адрес>');
+    assert.equal(info.operatorInn, operatorInn.trim());
+    assert.equal(info.contact, legal.contact);
+    for (const [route, name] of pairs) {
+      const html = await webPage(route, webSource(() => Response.json(info)));
+      for (const page of [html, gatewayPage(name, cfg)]) {
+        assert.ok(page.includes('mailto:' + legal.contact + '"'), name);
+        assert.equal(page.includes('1234567890'), !!operatorInn, name);
+        assert.equal(page.includes('&lt;QA-адрес&gt;'), !operatorInn, name);
+        assert.ok(!page.includes('НЕ ЗАПОЛНЕНО'), name);
+      }
+    }
+  }
+});
 
 const visible = html => html.replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
   .replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
@@ -104,7 +78,10 @@ for (const [name, html] of Object.entries({ ...policies, ...consents })) {
     assert.match(text, /Чтобы отозвать согласие на обработку данных, напишите на/);
     assert.ok(html.includes('mailto:'), name);
     assert.doesNotMatch(text, /отозвать согласие, нажать|отозвать согласие или удалить аккаунт/);
-    if (name.endsWith('Consent')) assert.ok(html.includes('href="/privacy"'), name);
+    if (name.endsWith('Consent')) {
+      assert.ok(html.includes('href="/privacy"'), name);
+      assert.ok(/мини-чата комнат «Смотреть вместе».*в памяти на время жизни комнаты/.test(text), name);
+    }
   });
 }
 

@@ -151,6 +151,15 @@ after(async () => {
   await require('./_cleanup').stopChildAndCleanup(gateway, data);
 });
 
+function consentRecord(user) {
+  return [user.termsAcceptedAt, user.termsVersion, user.privacyConsentAt, user.privacyConsentVersion];
+}
+
+function assertRegistrationConsent(user) {
+  assert.ok(Number.isSafeInteger(user.createdAt) && user.createdAt > 0);
+  assert.deepEqual(consentRecord(user), [user.createdAt, '2026-07-22', user.createdAt, '2026-07-22']);
+}
+
 async function localVkFlow(state, device = 'local-device') {
   const init = await reqJson('/alapi/auth/vk?state=' + state, { headers: { 'x-forwarded-proto': 'https' } });
   assert.equal(init.status, 302);
@@ -167,6 +176,11 @@ async function localVkFlow(state, device = 'local-device') {
   assert.equal(callback.status, 302);
   assert.equal(callback.headers.get('referrer-policy'), 'no-referrer');
   const result = new URL(callback.headers.get('location'));
+  if (state === 'consent.2026-07-22') {
+    assert.equal(result.origin + result.pathname, 'https://anipulsetv.ru/auth/android-callback');
+    assert.ok(result.searchParams.get('code'));
+    return;
+  }
   if (state.startsWith('web.link.')) {
     assert.equal(result.origin + result.pathname, 'https://anipulsetv.ru/profile');
     return result.searchParams.get('linked') || result.searchParams.get('error');
@@ -215,12 +229,16 @@ test('VK ID: отказ провайдера возвращает на сайт,
 test('VK ID: согласие при создании, обмен кода, сессия сайта и повторный вход в тот же аккаунт', async () => {
   const signIn = localVkFlow;
   const linked = () => readUsers().users.filter(u => u.linked?.vk === '820145');
+  for (const prefix of ['', 'web.']) {
+    const old = await reqJson('/alapi/auth/vk?state=' + prefix + 'consent.2025-01-01');
+    assert.equal(old.status, 400);
+  }
   assert.equal(await signIn('web'), 'consent_required');
   assert.equal(linked().length, 0);
   const created = await signIn('web.consent.2026-07-22');
   assert.equal(linked().length, 1);
   assert.equal(created, linked()[0].id);
-  assert.ok(linked()[0].termsAcceptedAt && linked()[0].privacyConsentAt);
+  assertRegistrationConsent(linked()[0]);
   assert.equal(await signIn('web'), created);
   assert.equal(linked().length, 1);
 
@@ -244,6 +262,16 @@ test('VK ID: согласие при создании, обмен кода, се
     assert.ok(after[dateField(missing)] > 0);
     assert.equal(after[versionField(missing)], '2026-07-22');
   }
+
+  // Дата без версии не доказывает, какую редакцию видел владелец.
+  const legacy = readUsers();
+  const user = legacy.users.find(u => u.id === created);
+  delete user.termsVersion;
+  delete user.privacyConsentVersion;
+  fs.writeFileSync(path.join(data, 'users.json'), JSON.stringify(legacy));
+  await signIn('consent.2026-07-22');
+  assert.equal(linked().length, 1);
+  assert.deepEqual(consentRecord(linked()[0]), consentRecord(user));
 });
 
 test('VK ID: привязка к профилю, повторное использование ссылки и вход без дубликата', async () => {
@@ -257,12 +285,16 @@ test('VK ID: привязка к профилю, повторное исполь
     method: 'POST', body: {}, headers: { ...headers, cookie },
   });
   assert.equal(link.status, 200);
+  const record = () => consentRecord(readUsers().users.find(u => u.id === 5));
+  const original = record();
   const state = 'web.link.' + link.json.code;
   const before = readUsers().users.length;
   assert.equal(await localVkFlow(state, 'link-device'), 'vk');
+  assert.deepEqual(record(), original);
   assert.equal(readUsers().users.find(u => u.id === 5).linked.vk, '820146');
   assert.equal(await localVkFlow(state, 'link-device'), 'link_expired');
   assert.equal(await localVkFlow('web', 'link-device'), 5);
+  assert.deepEqual(record(), original);
   assert.equal(readUsers().users.length, before);
 });
 
@@ -294,7 +326,7 @@ test('pre-ATO: unverified user cannot create OAuth link code and reset clears pr
 test('Q2: обычный вход старого клиента не создаёт и не обновляет согласия', async () => {
   const consents = login => {
     const u = readUsers().users.find(user => user.nick === login);
-    return [u.termsAcceptedAt, u.termsVersion, u.privacyConsentAt, u.privacyConsentVersion];
+    return consentRecord(u);
   };
   for (const login of ['Verified', 'SocialTwo']) {
     const before = consents(login);
@@ -671,6 +703,33 @@ test('HEAD /alapi/apk returns headers without incrementing downloads', async () 
   assert.equal(analytics.totalDownloads, 1);
 });
 
+test('Q2: повреждённый legal.json не прерывает доступ к документам и остаётся нетронутым', async () => {
+  const file = path.join(data, 'legal.json');
+  const original = fs.readFileSync(file);
+  const broken = '{"contact":"incomplete';
+  try {
+    fs.writeFileSync(file, broken);
+    const info = await reqJson('/alapi/legal');
+    assert.equal(info.status, 200);
+    assert.equal(info.headers.get('cache-control'), 'no-store');
+    assert.ok(info.json?.contact && !info.text.includes('incomplete'));
+    for (const route of ['/privacy', '/personal-data-consent', '/terms']) {
+      const page = await reqJson(route);
+      assert.equal(page.status, 200);
+      assert.equal(page.headers.get('cache-control'), 'no-store');
+      assert.ok(page.text.includes('mailto:' + info.json.contact + '"'));
+      assert.ok(!page.text.includes('incomplete'));
+    }
+    assert.ok(fs.readFileSync(file, 'utf8') === broken);
+  } finally {
+    fs.writeFileSync(file, original);
+  }
+  const recovered = await reqJson('/alapi/legal');
+  assert.equal(recovered.status, 200);
+  assert.equal(recovered.headers.get('cache-control'), 'public, max-age=300');
+  assert.ok(recovered.json.operatorName === JSON.parse(original).operatorName);
+});
+
 test('legal HTML escaping, /for-right-holders 308 redirect, and assetlinks cache header', async () => {
   const privacy = await reqJson('/privacy');
   assert.equal(privacy.status, 200);
@@ -765,6 +824,8 @@ test('H-01: concurrent registrations never collide on user.id or drop records', 
   const u1 = users.find(u => u.nick === 'RaceUserOne');
   const u2 = users.find(u => u.nick === 'RaceUserTwo');
   assert.ok(u1 && u2, 'both concurrently registered users must be persisted');
+  assertRegistrationConsent(u1);
+  assertRegistrationConsent(u2);
   assert.notEqual(u1.id, u2.id, 'user IDs must be strictly unique');
 });
 

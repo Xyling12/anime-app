@@ -35,48 +35,64 @@ ${bodyHtml}
 </body></html>`;
 }
 
-function legalAddressText(cfg) {
-  const address = String(cfg.operatorAddress || '').trim();
-  if (!address || address === 'НЕ ЗАПОЛНЕНО') return '';
-  const inn = String(cfg.operatorInn || '').trim();
-  return ` Адрес: ${escapeHtml(address)}.${inn ? ` ИНН: ${escapeHtml(inn)}.` : ''}`;
+function legalAddressText({ operatorAddress, operatorInn }) {
+  const address = operatorAddress ? ` Адрес: ${escapeHtml(operatorAddress)}.` : '';
+  const inn = operatorInn ? ` ИНН: ${escapeHtml(operatorInn)}.` : '';
+  return address + inn;
 }
 
 function sendLegalPage(res, title, body) {
-  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300' });
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': res.getHeader?.('Cache-Control') || 'public, max-age=300' });
   res.end(legalPage(title, body));
 }
 
 function createLegalHandlers({ legalFile, loadJson, jsonRes }) {
-  function legalCfg() {
-    return loadJson(legalFile, {
-      operatorName: 'Ившин Максим Сергеевич',
-      operatorAddress: 'НЕ ЗАПОЛНЕНО',
-      operatorInn: '',
-      serverCountry: 'Российская Федерация',
-      contact: LEGAL_CONTACT,
-    });
+  const defaults = {
+    operatorName: 'Ившин Максим Сергеевич',
+    operatorAddress: '',
+    operatorInn: '',
+    serverCountry: 'Российская Федерация',
+    contact: LEGAL_CONTACT,
+  };
+
+  // HTML и API сайта получают одинаковые поля, без посторонних значений из файла.
+  let invalidJson = false;
+  function legalCfg(res) {
+    let cfg;
+    try {
+      cfg = loadJson(legalFile, defaults);
+      invalidJson = false;
+    } catch (error) {
+      // Только публичные реквизиты. Исходный файл сохраняем для исправления.
+      if (!(error instanceof SyntaxError)) throw error;
+      if (!invalidJson) console.warn('[legal] Некорректный JSON, показаны резервные реквизиты');
+      invalidJson = true;
+      res.setHeader('Cache-Control', 'no-store');
+      cfg = defaults;
+    }
+    const field = key => (typeof cfg?.[key] === 'string' && cfg[key].trim()) || defaults[key];
+    const address = field('operatorAddress');
+    return {
+      operatorName: field('operatorName'),
+      operatorAddress: address === 'НЕ ЗАПОЛНЕНО' ? '' : address,
+      operatorInn: Number.isSafeInteger(cfg?.operatorInn) && cfg.operatorInn > 0
+        ? String(cfg.operatorInn) : field('operatorInn'),
+      serverCountry: field('serverCountry'),
+      contact: field('contact'),
+      updated: LEGAL_UPDATED,
+    };
   }
 
   function handleLegalInfo(res) {
-    const cfg = legalCfg();
-    const address = String(cfg.operatorAddress || '').trim();
     res.setHeader('Cache-Control', 'public, max-age=300');
-    return jsonRes(res, 200, {
-      operatorName: String(cfg.operatorName || 'Ившин Максим Сергеевич').trim(),
-      operatorAddress: !address || address === 'НЕ ЗАПОЛНЕНО' ? '' : address,
-      operatorInn: String(cfg.operatorInn || '').trim(),
-      serverCountry: String(cfg.serverCountry || 'Российская Федерация').trim(),
-      contact: String(cfg.contact || LEGAL_CONTACT).trim() || LEGAL_CONTACT,
-      updated: LEGAL_UPDATED,
-    });
+    return jsonRes(res, 200, legalCfg(res));
   }
 
   function handlePrivacyPage(res) {
-    const cfg = legalCfg();
-    const operatorName = escapeHtml(cfg.operatorName || 'Ившин Максим Сергеевич');
-    const serverCountry = escapeHtml(cfg.serverCountry || 'Российская Федерация');
-    const contact = escapeHtml(cfg.contact || LEGAL_CONTACT);
+    const cfg = legalCfg(res);
+    const operatorName = escapeHtml(cfg.operatorName);
+    const serverCountry = escapeHtml(cfg.serverCountry);
+    const contact = escapeHtml(cfg.contact);
     sendLegalPage(res, 'Политика конфиденциальности', `
 <h2>1. Оператор персональных данных</h2>
 <p>Оператор персональных данных веб-сайта anipulsetv.ru и официального приложения AniPulse для Android, Android TV и Яндекс ТВ (YaOS): <b>${operatorName}</b>.${legalAddressText(cfg)} Контакт по вопросам 152-ФЗ: <a href="mailto:${contact}">${contact}</a>.</p>
@@ -135,9 +151,9 @@ function createLegalHandlers({ legalFile, loadJson, jsonRes }) {
   }
 
   function handleTermsPage(res) {
-    const cfg = legalCfg();
-    const operatorName = escapeHtml(cfg.operatorName || 'Ившин Максим Сергеевич');
-    const contact = escapeHtml(cfg.contact || LEGAL_CONTACT);
+    const cfg = legalCfg(res);
+    const operatorName = escapeHtml(cfg.operatorName);
+    const contact = escapeHtml(cfg.contact);
     sendLegalPage(res, 'Пользовательское соглашение', `
 <h2>1. Общие условия</h2>
 <p>AniPulse — информационный онлайн-сервис ${operatorName} (веб-сайт anipulsetv.ru и официальные приложения для Android, Android TV и Яндекс ТВ / YaOS). Используя сервис и создавая аккаунт, вы принимаете настоящие условия. Отдельные материалы каталога могут иметь возрастную маркировку вплоть до 18+.</p>
@@ -161,12 +177,12 @@ function createLegalHandlers({ legalFile, loadJson, jsonRes }) {
   }
 
   function handleConsentPage(res) {
-    const cfg = legalCfg();
-    const operatorName = escapeHtml(cfg.operatorName || 'Ившин Максим Сергеевич');
-    const contact = escapeHtml(cfg.contact || LEGAL_CONTACT);
+    const cfg = legalCfg(res);
+    const operatorName = escapeHtml(cfg.operatorName);
+    const contact = escapeHtml(cfg.contact);
     sendLegalPage(res, 'Согласие на обработку персональных данных', `
 <p>Я свободно, своей волей и в своём интересе даю ${operatorName}${legalAddressText(cfg)} согласие на автоматизированную обработку моих персональных данных: ника, email, ID аккаунта, идентификаторов VK ID и Яндекс OAuth при таком входе, Telegram ID, username и настройки уведомлений (фильтр озвучки) при самостоятельной привязке <code>@anipulsetv_bot</code>, аватара, обложки и настроек профиля, оценок, списков, публичных подборок, прогресса просмотра, добровольных баг-репортов, псевдонимизированной технической статистики (<code>installId</code>), комментариев, жалоб, данных о добровольной поддержке и технических сведений.</p>
-<p>Цели: создание и защита аккаунта, синхронизация между сайтом, Android, Android TV и Яндекс ТВ (YaOS), публикация комментариев и публичных подборок, учёт оценок, формирование таблицы лидеров, публичной карточки <code>/u/[ник]</code> и доски «Хранители AniPulse» (с возможностью скрытия ника через <code>hideName</code>), модерация, сервисные и Telegram-уведомления, техническая поддержка, учёт активности и сверка операций добровольной поддержки. Действия: сбор, запись, систематизация, накопление, хранение, уточнение, использование, передача указанным в политике обработчикам, обезличивание, блокирование, удаление и уничтожение.</p>
+<p>Цели: создание и защита аккаунта, синхронизация между сайтом, Android, Android TV и Яндекс ТВ (YaOS), публикация комментариев и публичных подборок, работа временного мини-чата комнат «Смотреть вместе» (в памяти на время жизни комнаты), учёт оценок, формирование таблицы лидеров, публичной карточки <code>/u/[ник]</code> и доски «Хранители AniPulse» (с возможностью скрытия ника через <code>hideName</code>), модерация, сервисные и Telegram-уведомления, техническая поддержка, учёт активности и сверка операций добровольной поддержки. Действия: сбор, запись, систематизация, накопление, хранение, уточнение, использование, передача указанным в политике обработчикам, обезличивание, блокирование, удаление и уничтожение.</p>
 <p>Идентификатор установки (<code>installId</code>) может связываться с аккаунтом после входа. Это собственная статистика AniPulse. Яндекс.Метрика работает только на сайте и включается после отдельного согласия в этом браузере. События плеера могут включать идентификатор тайтла и номер серии. Изменить выбор можно в профиле в разделе «Аналитика и приватность».</p>
 <p>Основная база аккаунтов и истории просмотра находится в России, в Москве. Резервный узел в Германии (<code>anipulsetv.duckdns.org:8443</code>) передаёт запросы к основному сервису, включая запросы авторизованных пользователей, и ретранслирует видео. На узле также хранятся зашифрованные резервные копии из России и отдельные данные ботов Telegram и VK, включая идентификаторы и подписки.</p>
 <p>При выборе входа через VK ID или Яндекс OAuth данные обрабатывает выбранный сервис. Почтовый провайдер получает адрес и текст сервисного письма. При использовании ботов Telegram и VK эти платформы обрабатывают идентификаторы и сообщения.</p>
@@ -177,12 +193,12 @@ function createLegalHandlers({ legalFile, loadJson, jsonRes }) {
   }
 
   function handleRecommendationsRulesPage(res) {
-    const contact = escapeHtml(legalCfg().contact || LEGAL_CONTACT);
+    const contact = escapeHtml(legalCfg(res).contact);
     sendLegalPage(res, 'Правила рекомендательных технологий', `<h2>Как формируется блок «Для вас»</h2><p>AniPulse подбирает тайтлы автоматически на основании выбранных пользователем жанров, списка «Моё», статусов, оценок и истории просмотра. Также учитываются общая популярность и рейтинг тайтлов. Рекомендации не используются для рекламы и не основаны на чувствительных персональных данных.</p><h2>Как изменить рекомендации</h2><p>Пользователь может изменить рекомендации, обновив любимый жанр, оценки и статусы в списке «Моё», удалив отдельные записи прогресса либо аккаунт целиком. При отсутствии достаточной истории показываются общие популярные тайтлы.</p><h2>Обращения</h2><p>Сообщить о неподходящей рекомендации или запросить сведения о правилах их формирования можно по адресу <a href="mailto:${contact}">${contact}</a>.</p>`);
   }
 
   function handleRightHoldersPage(res) {
-    const contact = escapeHtml(legalCfg().contact || LEGAL_CONTACT);
+    const contact = escapeHtml(legalCfg(res).contact);
     sendLegalPage(res, 'Для правообладателей', `
 <h2>О сервисе</h2>
 <p>AniPulse — информационный каталог и агрегатор ссылок на аниме. Мы не храним и не размещаем видеофайлы на своих серверах: воспроизведение происходит через сторонние публичные источники (Kodik, AniLibria), а описания и метаданные тайтлов поступают из открытого каталога Shikimori.</p>
