@@ -141,12 +141,23 @@ class MainActivity : ComponentActivity() {
             activity = this,
             onUpdateDownloaded = { rustoreUpdateDownloaded = true },
         )
-        // Android 13+: разрешение на пуши (каналы: ЛС, @упоминания, друзья, новые серии)
-        if (android.os.Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
-            android.content.pm.PackageManager.PERMISSION_GRANTED
-        ) {
-            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1001)
+        // Проверяем исходный интент до того, как обработчики уберут ссылку и номер серии.
+        if (android.os.Build.VERSION.SDK_INT >= 33 && savedInstanceState == null) {
+            val permission = android.Manifest.permission.POST_NOTIFICATIONS
+            val prompts = getSharedPreferences("permission_prompts", MODE_PRIVATE)
+            if (shouldAskForNotifications(
+                    action = intent?.action,
+                    categories = intent?.categories.orEmpty(),
+                    hasTarget = intent?.data != null || intent?.hasExtra("extra_episode") == true ||
+                        intent?.hasExtra("extra_anime_id") == true,
+                    granted = checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED,
+                    asked = prompts.getBoolean("notifications_asked", false),
+                    previouslyDenied = shouldShowRequestPermissionRationale(permission),
+                )
+            ) {
+                prompts.edit().putBoolean("notifications_asked", true).apply()
+                requestPermissions(arrayOf(permission), 1001)
+            }
         }
         if (savedInstanceState == null) {
             handleAuthDeepLink(intent)

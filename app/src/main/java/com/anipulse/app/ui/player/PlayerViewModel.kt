@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.anipulse.app.data.AnimeRepository
+import com.anipulse.app.data.PlaybackCheckpoint
 import com.anipulse.app.data.db.EpisodeProgress
 import com.anipulse.app.data.historyWrites
 import com.anipulse.app.data.localDataChanges
@@ -74,6 +75,7 @@ class PlayerViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val playbackAccount = localDataChanges.revisions.value.account
+    private val playbackCheckpoint = PlaybackCheckpoint()
     private val animeId: Long = session.animeId.takeIf { it > 0L }
         ?: savedStateHandle.get<Long>("animeId")
         ?: 0L
@@ -576,10 +578,13 @@ class PlayerViewModel @Inject constructor(
             totalEpisodes = s.totalEpisodes.takeIf { it > 0 } ?: session.totalEpisodes,
         )
         val sync = syncRepository
+        val checkpoint = playbackCheckpoint
         historyWrites.enqueue(
             scope = persistScope,
             account = playbackAccount,
-            write = { revision -> sync.savePlayback(revision, value, finish) },
+            write = { revision ->
+                checkpoint.persist(value, finish, revision) { event -> sync.savePlayback(revision, event, finish) }
+            },
             upload = { saved, revision -> if (pushCloud) sync.pushProgress(saved, revision) },
         )
     }

@@ -65,6 +65,7 @@ fun TitleScreen(
     onGenreClick: (Long) -> Unit = {},
     resumeEpisode: Int = 0,
     resumeRoomCode: String = "",
+    playerOnTop: Boolean = false,
     viewModel: TitleViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
@@ -97,6 +98,19 @@ fun TitleScreen(
             )
             onPlay()
         }
+    }
+    // При прямом старте на ТВ пропускаем тяжёлую отрисовку промежуточной
+    // карточки. При ошибке, пустом списке и возврате показываем её полностью.
+    val directStart = remember { resumePending }
+    if (isTv && deferTitleForPlayback(
+            directStart, resumePending, playerOnTop, state.isLoading || state.loadingDubs,
+            state.error != null || state.dubsError != null, readyToResume,
+        )
+    ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator()
+        }
+        return
     }
     val toastContext = LocalContext.current
     LaunchedEffect(state.downloadMessage) {

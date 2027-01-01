@@ -18,6 +18,56 @@ class HistoryWriteQueueTest {
     private val original = EpisodeProgress(7L, 3, 7000L, 20000L, updatedAt = 100L)
 
     @Test
+    fun `закрытие после сна не откатывает прогресс телефона и не воскрешает удаление`() = runBlocking {
+        val checkpoint = PlaybackCheckpoint()
+        var local: EpisodeProgress? = null
+        val uploads = mutableListOf<Long>()
+        suspend fun submit(event: EpisodeProgress) {
+            queue.enqueue(this, write = { revision ->
+                checkpoint.persist(event, finish = false, revision) { value ->
+                    value.asPlaybackUpdate(local, false)?.also { local = it }
+                }
+            }, upload = { value, _ ->
+                if (local == value) uploads.add(value.updatedAt)
+            }).join()
+        }
+        submit(original)
+        val phone = original.copy(positionMs = 14000L, updatedAt = 200L)
+        local = phone
+        submit(original.copy(updatedAt = 300L))
+        assertEquals(phone, local)
+        local = null
+        changes.historyChanged()
+        submit(original.copy(updatedAt = 400L))
+        assertNull(local)
+        assertEquals(listOf(100L), uploads)
+        val seek = original.copy(positionMs = 2000L, updatedAt = 500L)
+        submit(seek)
+        assertEquals(seek, local)
+    }
+
+    @Test
+    fun `повтор записи и отправки без продвижения сохраняет время события`() = runBlocking {
+        val checkpoint = PlaybackCheckpoint()
+        var writes = 0
+        val uploads = mutableListOf<Long>()
+        for (now in listOf(100L, 200L, 300L)) {
+            queue.enqueue(this, write = { revision ->
+                checkpoint.persist(original.copy(updatedAt = now), finish = false, revision) { value ->
+                    writes++
+                    if (writes == 1) error("диск")
+                    value
+                }
+            }, upload = { saved, _ ->
+                uploads.add(saved.updatedAt)
+                if (uploads.size == 1) error("сеть")
+            }).join()
+        }
+        assertEquals(2, writes)
+        assertEquals(listOf(100L, 100L), uploads)
+    }
+
+    @Test
     fun `отложенная запись и старый плеер не меняют другой профиль даже после возврата`() = runBlocking {
         val opened = changes.revisions.value.account
         var saved = original

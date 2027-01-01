@@ -582,6 +582,9 @@ fun AnimeLibRoot(
                 }
             }
         Box(Modifier.weight(1f).fillMaxWidth()) {
+            val directEpisodePending = androidx.compose.runtime.rememberUpdatedState(
+                pendingAnimeId != null && ((pendingEpisode ?: 0) > 0 || !pendingRoomCode.isNullOrBlank()),
+            )
             NavHost(
                 navController = navController,
                 startDestination = "home",
@@ -595,7 +598,14 @@ fun AnimeLibRoot(
                 popEnterTransition = { fadeIn(tween(300)) + scaleIn(tween(300), initialScale = 0.98f) },
                 popExitTransition = { fadeOut(tween(200)) + scaleOut(tween(200), targetScale = 1.02f) },
             ) {
-                composable("home") {
+                composable("home") { entry ->
+                    // При холодном запуске серии на ТВ оставляем экран в стеке для «Назад»,
+                    // но не создаём ленту и её запросы на время перехода к тайтлу.
+                    val directStart = remember { directEpisodePending.value }
+                    if (directStart && com.anipulse.app.ui.common.rememberIsTv()) {
+                        val active by navController.currentBackStackEntryAsState()
+                        if (directEpisodePending.value || active != entry) return@composable
+                    }
                     com.anipulse.app.ui.home.HomeScreen(
                         onTitleClick = { id -> navController.navigate("title/$id") },
                         onResume = { id, episode -> navController.navigate("title/$id?resumeEpisode=$episode") },
@@ -714,6 +724,7 @@ fun AnimeLibRoot(
                     val prevRoute = navController.previousBackStackEntry?.destination?.route
                     TitleScreen(
                         resumeEpisode = entry.arguments?.getInt("resumeEpisode") ?: 0,
+                        playerOnTop = navController.currentBackStackEntryAsState().value?.destination?.route == "player",
                         resumeRoomCode = entry.arguments?.getString("roomCode").orEmpty(),
                         onBack = { navController.popBackStack() },
                         onBackToHome = if (shouldShowBackToHomeShortcut(prevRoute)) {

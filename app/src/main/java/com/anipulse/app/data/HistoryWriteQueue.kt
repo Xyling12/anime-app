@@ -48,6 +48,44 @@ internal class HistoryWriteQueue(
 
 internal val historyWrites = HistoryWriteQueue(localDataChanges)
 
+/** Один экземпляр на плеер, вызовы только внутри FIFO HistoryWriteQueue.
+ * STOP и dispose могут прийти с одной позицией по разные стороны сна.
+ * Повтор отправки допустим только с прежней меткой и в том же поколении. */
+internal class PlaybackCheckpoint {
+    private var last: EpisodeProgress? = null
+    private var lastRevision: LocalDataRevision? = null
+    private var lastFinish = false
+    private var pending = false
+    private var saved: EpisodeProgress? = null
+
+    suspend fun persist(
+        event: EpisodeProgress,
+        finish: Boolean,
+        revision: LocalDataRevision,
+        write: suspend (EpisodeProgress) -> EpisodeProgress?,
+    ): EpisodeProgress? {
+        val previous = last
+        val same = previous != null && previous.animeId == event.animeId &&
+            previous.episode == event.episode && previous.positionMs == event.positionMs &&
+            previous.dubId == event.dubId && lastFinish == finish
+        if (same) {
+            if (lastRevision != revision) return null
+            if (!pending) return saved
+        } else {
+            last = event
+            lastRevision = revision
+            lastFinish = finish
+            pending = true
+            saved = null
+        }
+        // Исключение Room оставит pending=true. Ответ null означает, что
+        // более новая запись уже победила и повторять upsert нельзя.
+        saved = write(checkNotNull(last))
+        pending = false
+        return saved
+    }
+}
+
 /** Время события фиксируется плеером до постановки в очередь.
  * Новая перемотка назад допустима, поздно дошедшая старая позиция — нет. */
 internal fun EpisodeProgress.asPlaybackUpdate(existing: EpisodeProgress?, finish: Boolean): EpisodeProgress? {
