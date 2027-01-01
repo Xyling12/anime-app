@@ -8,6 +8,27 @@ const os = require('node:os');
 const path = require('node:path');
 const { after, before, test } = require('node:test');
 const { spawn } = require('node:child_process');
+const { prepare } = require('../../scripts/support-reply.cjs');
+
+test('Один ответ на три обращения, без повтора при перестановке, затем отдельный итог', () => {
+  const dates = [1, 2, 3].map(n => new Date(n).toISOString());
+  const rows = dates.map((ts, i) => ({ ts, kind: 'user', userId: 1, id: 'report' + i }));
+  const db = { seq: 1, byUser: { 2: [{ id: 1 }] } };
+  const send = (reports, status = 'accepted', at = dates) =>
+    prepare(reports, [{ id: 1 }, { id: 2 }], db, status, 'Спасибо!', at);
+  for (const change of [{ userId: 2 }, { userId: null }, { kind: 'crash' }]) {
+    assert.throws(() => send([{ ...rows[0], ...change }, ...rows.slice(1)]));
+  }
+  assert.throws(() => send(rows.slice(1)));
+  assert.throws(() => send([...rows, rows[1]]));
+  assert.equal(db.seq, 1);
+  assert.equal(send(rows).duplicate, false);
+  assert.equal(send(rows, 'accepted', [...dates].reverse()).duplicate, true);
+  assert.equal(db.byUser[1].length, 1);
+  assert.equal(send(rows, 'resolved').duplicate, false);
+  assert.deepEqual(db.byUser[1].map(n => n.supportStatus), ['accepted', 'resolved']);
+  assert.deepEqual(db.byUser[2], [{ id: 1 }]);
+});
 
 const root = path.resolve(__dirname, '..', '..');
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'anipulse-ann-'));
@@ -177,4 +198,39 @@ test('announcements: empty state, auth guards, allowlist, audience filtering, cl
   assert.equal(cleared.status, 200);
   assert.equal(cleared.body.active, null);
   assert.equal((await api('/alapi/announcements', 'GET', undefined, tokenFree)).body.announcement, null);
+});
+
+test('Личный ответ видит только автор, общая публикация остаётся на месте', async () => {
+  const file = path.join(data, 'notifications.json');
+  const reply = { type: 'system', from: 'AniPulse', supportStatus: 'accepted',
+    id: 21, at: Date.now() - 1000, text: 'Проверяем три обращения' };
+  const write = (note) => fs.writeFileSync(file, JSON.stringify({ seq: 21, byUser: { 1: [note] } }));
+  const get = async token => (await api('/alapi/announcements', 'GET', undefined, token)).body.announcement;
+  const pub = await api('/alapi/admin/announcement', 'POST',
+    { title: 'Для всех', body: 'Новости', audience: 'all' }, tokenAdmin);
+  assert.equal(pub.status, 200);
+  try {
+    write(reply);
+    const res = await api('/alapi/announcements', 'GET', undefined, tokenFree);
+    const personal = res.body.announcement;
+    assert.equal(personal.body, reply.text);
+    assert.equal(personal.sendPush, true);
+    assert.equal(personal.action, 'none');
+    assert.equal(personal.audience, 'private');
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await get(tokenFree), personal);
+    for (const token of [undefined, 'invalid', tokenKeeperNoTg, tokenAdmin]) {
+      assert.deepEqual(await get(token), pub.body.active);
+    }
+    const admin = await api('/alapi/admin/announcement', 'GET', undefined, tokenAdmin);
+    assert.ok(!JSON.stringify(admin.body).includes(reply.text));
+    for (const note of [{ ...reply, read: true }, { ...reply, type: 'mention' },
+      { ...reply, at: Date.now() - 8 * 86400000 }, { ...reply, supportStatus: undefined }]) {
+      write(note);
+      assert.deepEqual(await get(tokenFree), pub.body.active);
+    }
+  } finally {
+    fs.rmSync(file, { force: true });
+    await api('/alapi/admin/announcement', 'POST', { clear: true }, tokenAdmin);
+  }
 });

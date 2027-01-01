@@ -2174,6 +2174,26 @@ function isAnnouncementVisibleForUser(ann, user, nowMs = Date.now()) {
   return false;
 }
 
+// Личный ответ не попадает в базу общих объявлений и её историю.
+function supportAnnouncement(user, now) {
+  if (!Number.isSafeInteger(user?.id) || user.id <= 0) return null;
+  const list = loadJsonReadOnly(NOTIF_FILE, null)?.byUser?.[user.id];
+  if (!Array.isArray(list)) return null;
+  const note = list.findLast(n => n?.type === 'system' && n.from === 'AniPulse' &&
+    (n.supportStatus === 'accepted' || n.supportStatus === 'resolved'));
+  if (!note || note.read || !Number.isSafeInteger(note.id) || note.id <= 0 ||
+      typeof note.text !== 'string' || !note.text.trim() ||
+      !Number.isSafeInteger(note.at) || note.at > now) return null;
+  const expiresAt = note.at + 7 * 86400000;
+  if (expiresAt <= now) return null;
+  return {
+    id: 'support_' + note.id,
+    title: note.supportStatus === 'accepted' ? 'Обращения взяли в работу' : 'Ответ по вашему обращению',
+    body: note.text, audience: 'private', action: 'none', actionLabel: '', actionUrl: '',
+    sendPush: true, createdAt: note.at, expiresAt,
+  };
+}
+
 function handlePublicAnnouncement(req, res) {
   if (req.method !== 'GET') return jsonRes(res, 405, { error: 'method' });
   if (tooMany(proxyIpHits, 'ann:' + clientIp(req), 120, 60_000)) {
@@ -2182,8 +2202,11 @@ function handlePublicAnnouncement(req, res) {
   const user = authUser(req);
   const db = loadJsonReadOnly(ANNOUNCEMENTS_FILE, { active: null, history: [] });
   const active = db && db.active && typeof db.active === 'object' ? db.active : null;
-  const visible = isAnnouncementVisibleForUser(active, user, Date.now()) ? active : null;
+  const now = Date.now();
+  const visible = supportAnnouncement(user, now) ||
+    (isAnnouncementVisibleForUser(active, user, now) ? active : null);
   res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Vary', 'Authorization, Cookie, Origin');
   return jsonRes(res, 200, { announcement: visible });
 }
 
