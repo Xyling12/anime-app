@@ -90,10 +90,9 @@ class PlayerViewModel @Inject constructor(
     private var loadGeneration: Long = 0L
     private var skipFetchedKey: String? = null
     private var lastFetchedDurationSec: Int = 0
-    private var streamRefreshCount: Int = 0
+    private val recovery = PlayerRecovery()
 
     companion object {
-        private const val MAX_AUTO_STREAM_REFRESHES = 2
         private val WATCH_ROOM_CODE_RE = Regex("^[A-HJ-NP-Z2-9]{6}$")
         // Независимый от lifecycle ViewModel IO-скоуп: гарантирует сохранение прогресса при закрытии плеера.
         private val persistScope = kotlinx.coroutines.CoroutineScope(
@@ -261,42 +260,32 @@ class PlayerViewModel @Inject constructor(
         _state.update { it.copy(finishedSeason = false) }
     }
 
-    /** При ошибке потока пробует автоматически снизить качество, не портя настройку пользователя и позицию. */
-    fun tryLowerQuality(currentQuality: Int? = null, preservePositionMs: Long? = null): Boolean {
-        val stream = _state.value.stream ?: return false
-        val qualities = stream.byQuality.keys.sortedDescending()
-        if (qualities.size <= 1) return false
-        val currentQ = currentQuality ?: _state.value.forcedQuality ?: _state.value.preferredQuality.takeIf { it > 0 } ?: qualities.first()
-        val lower = qualities.firstOrNull { it < currentQ } ?: return false
-        _state.update {
-            it.copy(
-                forcedQuality = lower,
-                error = null,
-                resumePositionMs = preservePositionMs?.takeIf { p -> p > 0L } ?: it.resumePositionMs,
-                replayNonce = it.replayNonce + 1,
-            )
-        }
-        return true
+    internal fun onMediaAssigned(stream: EpisodeStream, quality: Int) {
+        recovery.assigned(stream, quality)
     }
 
-    /** Сбрасывает счётчик автообновлений потока, когда ExoPlayer успешно перешёл в STATE_READY. */
-    fun onPlaybackReady() {
-        streamRefreshCount = 0
-    }
-
-    /**
-     * Обновляет протухший поток (HTTP 403 Kodik / 410 HLS) с сохранением позиции воспроизведения.
-     * Ограничено [MAX_AUTO_STREAM_REFRESHES] автоматическими попытками на один поток.
-     */
-    fun refreshStreamPreservingPosition(positionMs: Long): Boolean {
-        if (streamRefreshCount >= MAX_AUTO_STREAM_REFRESHES) return false
-        streamRefreshCount++
-        val dub = _state.value.selectedDub
-        if (dub?.source == com.anipulse.app.data.video.VideoSourceType.ANILIBRIA) {
-            repo.invalidateAnilibria(dub.ref.toLongOrNull())
+    internal fun recoverPlayback(httpCode: Int?, positionMs: Long): PlayerRecovery.Action {
+        val action = recovery.failed(_state.value.stream, httpCode)
+        when (action) {
+            PlayerRecovery.Action.Ignore -> Unit
+            PlayerRecovery.Action.Refresh -> {
+                val dub = _state.value.selectedDub
+                if (dub?.source == com.anipulse.app.data.video.VideoSourceType.ANILIBRIA) {
+                    repo.invalidateAnilibria(dub.ref.toLongOrNull())
+                }
+                loadStream(preservePositionMs = positionMs.coerceAtLeast(0L), isAutoRefresh = true)
+            }
+            is PlayerRecovery.Action.Lower -> _state.update {
+                it.copy(
+                    forcedQuality = action.quality,
+                    error = null,
+                    resumePositionMs = positionMs.coerceAtLeast(0L),
+                    replayNonce = it.replayNonce + 1,
+                )
+            }
+            PlayerRecovery.Action.Stop -> reportPlaybackError("Ошибка воспроизведения видео")
         }
-        loadStream(preservePositionMs = positionMs.coerceAtLeast(0L), isAutoRefresh = true)
-        return true
+        return action
     }
 
     /** Комментарии к текущей серии: ключ "animeId:epN". */
@@ -372,13 +361,15 @@ class PlayerViewModel @Inject constructor(
         loadSkipTimesJob?.cancel()
         skipFetchedKey = null
         lastFetchedDurationSec = 0
-        if (!isAutoRefresh) streamRefreshCount = 0
+        if (!isAutoRefresh) recovery.reset()
         val generation = ++loadGeneration
         _state.update {
             it.copy(
                 loading = true,
                 error = null,
                 stream = null,
+                // Быстрый повтор может вернуть тот же URL до следующего кадра Compose.
+                replayNonce = it.replayNonce + 1,
                 forcedQuality = null,
                 skipTimes = com.anipulse.app.data.video.SkipTimes(),
             )
@@ -389,6 +380,11 @@ class PlayerViewModel @Inject constructor(
         }
         loadStreamJob = viewModelScope.launch {
             val s = _state.value
+            suspend fun resumeAt(): Long {
+                session.requestedPositionMs(animeId, s.episode, preservePositionMs)?.let { return it }
+                return runSuspendCatching { progressDao.get(animeId, s.episode) }.getOrNull()
+                    ?.takeUnless { it.watched }?.positionMs ?: 0L
+            }
             val downloadedItem = downloadManager.getAllDownloaded()
                 .firstOrNull { it.animeId == animeId && it.episode == s.episode }
             val useLocal = downloadedItem != null && (
@@ -402,29 +398,20 @@ class PlayerViewModel @Inject constructor(
                 }
             } else null
             if (localFile != null && localFile.exists() && localFile.length() > 0) {
-                val startOver = session.startOver && s.episode == session.episode
-                val explicitStartMs = session.startPositionMs?.takeIf { s.episode == session.episode }
-                session.startOver = false
-                session.startPositionMs = null
-                val saved = if (preservePositionMs != null || startOver || explicitStartMs != null) {
-                    null
-                } else {
-                    runSuspendCatching { progressDao.get(animeId, s.episode) }.getOrNull()
-                }
+                val positionMs = resumeAt()
                 ensureActive()
                 if (generation != loadGeneration) return@launch
                 val localStream = EpisodeStream(
                     byQuality = mapOf(720 to localFile.canonicalPath),
                     isLocal = true,
                 )
+                session.confirmPlayerStart(animeId, s.episode, localStream)
                 _state.update {
                     it.copy(
                         loading = false,
                         stream = localStream,
                         skipTimes = com.anipulse.app.data.video.SkipTimes(),
-                        resumePositionMs = preservePositionMs?.coerceAtLeast(0L)
-                            ?: explicitStartMs?.coerceAtLeast(0L)
-                            ?: (saved?.takeIf { p -> !p.watched }?.positionMs ?: 0L),
+                        resumePositionMs = positionMs,
                     )
                 }
                 return@launch
@@ -470,14 +457,7 @@ class PlayerViewModel @Inject constructor(
                 selected
             }
 
-            val startOver = session.startOver && s.episode == session.episode
-            val explicitStartMs = session.startPositionMs?.takeIf { s.episode == session.episode }
-            val saved = if (preservePositionMs != null || startOver || explicitStartMs != null) {
-                null
-            } else {
-                runSuspendCatching { progressDao.get(animeId, s.episode) }.getOrNull()
-            }
-            session.startOver = false
+            val positionMs = resumeAt()
             var missingEpMsg: String? = null
             val stream = try {
                 repo.episodeStream(dub, s.episode)
@@ -495,9 +475,7 @@ class PlayerViewModel @Inject constructor(
             ensureActive()
             if (generation != loadGeneration) return@launch
             val finalStream = stream
-            if (finalStream != null) {
-                session.startPositionMs = null
-            }
+            session.confirmPlayerStart(animeId, s.episode, finalStream)
             _state.update {
                 if (finalStream == null) it.copy(loading = false, error = missingEpMsg ?: "Не удалось получить видео")
                 else it.copy(
@@ -508,9 +486,7 @@ class PlayerViewModel @Inject constructor(
                         ending = finalStream.ending,
                         recap = finalStream.recap,
                     ),
-                    resumePositionMs = preservePositionMs?.coerceAtLeast(0L)
-                        ?: explicitStartMs?.coerceAtLeast(0L)
-                        ?: (saved?.takeIf { p -> !p.watched }?.positionMs ?: 0L),
+                    resumePositionMs = positionMs,
                 )
             }
         }
@@ -620,13 +596,12 @@ class PlayerViewModel @Inject constructor(
         savedStateHandle["episode"] = episode
         session.episode = episode
         session.startPositionMs = null
-        if (startOver) session.startOver = true
+        session.startOver = startOver
         _state.update {
             it.copy(
                 episode = episode,
                 comments = emptyList(),
                 finishedSeason = false,
-                replayNonce = it.replayNonce + 1,
             )
         }
         loadStream()

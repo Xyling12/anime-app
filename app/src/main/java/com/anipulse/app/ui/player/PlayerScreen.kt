@@ -303,6 +303,7 @@ fun PlayerScreen(
                 state = state,
                 onOpenTitle = onOpenTitle,
                 onReplayEpisode = {
+                    lastSavedPositionMs = 0L
                     viewModel.dismissFinished()
                     viewModel.setEpisode(state.episode, startOver = true)
                 },
@@ -393,7 +394,9 @@ private fun NativePlayer(
     // Сохранение позиции и состояния play/pause при смене качества, озвучки и автообновлении 403/410.
     var pendingResumeMs by remember { mutableLongStateOf(0L) }
     var pendingResumeEpisode by remember { mutableIntStateOf(-1) }
-    var lastKnownPositionMs by remember(state.episode) { mutableLongStateOf(0L) }
+    // Слушатель ExoPlayer живёт дольше серии. Обновляем общее значение при смене источника.
+    var lastKnownPositionMs by remember { mutableLongStateOf(0L) }
+    val trackCurrentPosition by rememberUpdatedState(onPositionTracked)
     var preservePlayWhenReady by remember { mutableStateOf<Boolean?>(null) }
 
     var holdingSpeed by remember { mutableStateOf(false) }
@@ -763,8 +766,8 @@ private fun NativePlayer(
             positionMsState.longValue = 0L
             return@LaunchedEffect
         }
-        val q = selectedQuality ?: s.bestQuality()
-        val url = s.byQuality[q] ?: s.byQuality.values.firstOrNull() ?: return@LaunchedEffect
+        val q = selectedQuality?.takeIf { it in s.byQuality } ?: s.bestQuality() ?: return@LaunchedEffect
+        val url = s.byQuality.getValue(q)
         val sameEpisode = loadedStreamKey != null &&
             loadedEpisode == state.episode &&
             loadedReplayNonce == state.replayNonce
@@ -790,9 +793,9 @@ private fun NativePlayer(
         mediaReadyStreamKey = null
         durationMs = 0L
         positionMsState.longValue = resumeAt
+        lastKnownPositionMs = resumeAt
         if (resumeAt > 0L) {
-            lastKnownPositionMs = resumeAt
-            onPositionTracked(resumeAt)
+            trackCurrentPosition(resumeAt)
         }
         val isLocal = s.isLocal
         val mediaUri = if (isLocal) {
@@ -811,6 +814,7 @@ private fun NativePlayer(
         val mediaSource = withContext(Dispatchers.IO) {
             videoCache.mediaSourceFactory(isLocal).createMediaSource(MediaItem.fromUri(mediaUri))
         }
+        viewModel.onMediaAssigned(s, q)
         exo.setMediaSource(mediaSource)
         exo.prepare()
         exo.setPlaybackSpeed(currentState.playbackSpeed)
@@ -858,29 +862,27 @@ private fun NativePlayer(
             }
             override fun onTracksChanged(tracks: Tracks) { subtitleTracks = tracks }
             override fun onPlayerError(error: PlaybackException) {
-                buffering = false
                 val wasPlayingBeforeError = isPlaying || exo.playWhenReady
                 val posMs = exo.currentPosition.takeIf { it > 0L }
                     ?: lastKnownPositionMs.takeIf { it > 0L }
                     ?: positionMsState.longValue
+                val action = viewModel.recoverPlayback(extractHttpErrorCode(error), posMs)
+                if (action == PlayerRecovery.Action.Ignore) return
+                buffering = false
                 isPlaying = false
                 mediaReadyStreamKey = null
                 if (posMs > 0L) {
                     pendingResumeMs = posMs
                     pendingResumeEpisode = loadedEpisode
                     lastKnownPositionMs = posMs
-                    onPositionTracked(posMs)
+                    trackCurrentPosition(posMs)
                 }
                 preservePlayWhenReady = wasPlayingBeforeError
-                val httpCode = extractHttpErrorCode(error)
-                if ((httpCode == 403 || httpCode == 410) && viewModel.refreshStreamPreservingPosition(posMs)) {
+                if (action == PlayerRecovery.Action.Refresh || action is PlayerRecovery.Action.Lower) {
                     loadedStreamKey = null
-                    Toast.makeText(context, "Обновляем ссылку на видео…", Toast.LENGTH_SHORT).show()
-                } else if (viewModel.tryLowerQuality(selectedQuality, preservePositionMs = posMs)) {
-                    loadedStreamKey = null
-                    Toast.makeText(context, "Снижаем качество из-за ошибки потока…", Toast.LENGTH_SHORT).show()
-                } else {
-                    viewModel.reportPlaybackError("Ошибка воспроизведения видео")
+                    val notice = if (action == PlayerRecovery.Action.Refresh) "Обновляем ссылку на видео…"
+                        else "Снижаем качество из-за ошибки потока…"
+                    Toast.makeText(context, notice, Toast.LENGTH_SHORT).show()
                 }
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -890,7 +892,6 @@ private fun NativePlayer(
                     if (loadedStreamKey != null && dur != C.TIME_UNSET && dur > 0L) {
                         mediaReadyStreamKey = loadedStreamKey
                         durationMs = dur
-                        viewModel.onPlaybackReady()
                     }
                 }
                 if (playbackState == Player.STATE_ENDED) {
@@ -933,7 +934,7 @@ private fun NativePlayer(
                         positionMsState.longValue = pos
                         if (pos > 0L) {
                             lastKnownPositionMs = pos
-                            onPositionTracked(pos)
+                            trackCurrentPosition(pos)
                         }
                     }
                     val rawDur = exo.duration

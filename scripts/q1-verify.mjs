@@ -142,12 +142,14 @@ export function buildQ1Plan(opts = {}) {
       name: 'video-source-checks',
       cwd: appRoot,
       cmd: [process.execPath, '--test', 'scripts/qa-video.test.mjs', 'server/tests/qa-video.test.js',
-        'server/tests/kodik-dubs.test.js', 'server/tests/kodik-decode.test.js'],
+        'server/tests/kodik-dubs.test.js', 'server/tests/kodik-decode.test.js',
+        'server/tests/bug-report-store.test.js', 'server/tests/playback-telemetry.test.js'],
     },
     {
       name: 'video-stream-errors',
       cwd: webRoot,
-      cmd: [process.execPath, '--experimental-strip-types', '--test', 'scripts/player-stream-errors.test.mjs'],
+      cmd: [process.execPath, '--experimental-strip-types', '--test', 'scripts/player-stream-errors.test.mjs',
+        'scripts/player-hls-recovery.test.mjs', 'scripts/player-source-revision.test.mjs'],
     },
     {
       name: 'pre-commit-hooks',
@@ -231,7 +233,7 @@ export function buildQ1Plan(opts = {}) {
     browserCheck('profile-browser-e2e', '14-profile-operations', ['14.1'], ['laptop', 'mobile-small']),
     browserCheck('collection-browser-e2e', ['05-plus-support-wave3', '15-q2-cross-client-sync'],
       ['14.2', '14.3'], ['laptop', 'mobile-small'], '14[.][23] '),
-    browserCheck('kodik-browser-e2e', '15-kodik-retry', ['15.1', '15.2'], ['laptop', 'mobile-small']),
+    browserCheck('kodik-browser-e2e', ['15-kodik-retry', '16-player-start'], ['15.1', '15.2', '16.1', '16.2'], ['laptop', 'mobile-small']),
     {
       name: 'bot-preflight-offline',
       cwd: botRoot,

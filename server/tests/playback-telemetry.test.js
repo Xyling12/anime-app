@@ -439,6 +439,44 @@ test('дедупликация и перестановка stall_12s/recovered/e
   }
 });
 
+test('запоздалый first_frame отделяет задержку старта от зависания в середине даже после exit и перезапуска', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'anipulse-playback-order-'));
+  try {
+    const start = makeEvent();
+    const waiting = makeEvent({ action: 'stall_12s', stallCount: 1, stallSeq: 1, ts: BASE_TS + 12_000 });
+    const frame = makeEvent({ action: 'first_frame', stallCount: 1, ttffMs: 14_000, ts: BASE_TS + 14_000 });
+    const recovery = makeEvent({ action: 'recovered', stallCount: 1, recoveredCount: 1, stallSeq: 1, ttffMs: 14_000, ts: BASE_TS + 19_000 });
+    const mid = makeEvent({ action: 'stall_12s', stallCount: 2, recoveredCount: 1, stallSeq: 2, ttffMs: 14_000, ts: BASE_TS + 40_000 });
+    const exit = makeEvent({ action: 'exit', stallCount: 2, recoveredCount: 1, ttffMs: 14_000, outcome: 'exited_after_stall', ts: BASE_TS + 42_000 });
+    for (const [label, early, late] of [
+      ['normal', [start, waiting, frame], [recovery, mid, exit]],
+      ['exit-first', [start, exit], [mid, recovery, waiting, frame, frame, exit]],
+      ['recovery-first', [start, recovery], [frame, frame, waiting, mid, exit]],
+      ['missing-stall', [start, mid], [exit, frame, recovery]],
+    ]) {
+      const file = path.join(dir, label + '.json');
+      const restored = path.join(dir, label + '-restored.json');
+      const now = BASE_TS + 60_000;
+      for (const event of early) telemetry.record(file, event, now);
+      telemetry.flush(file, now);
+      fs.copyFileSync(file, restored);
+      for (const event of late) telemetry.record(restored, event, now);
+      const result = telemetry.summary(restored, now).today;
+      assert.equal(result.preFirstFrameStalls, 1, label);
+      assert.equal(result.midPlaybackStalls, 1, label);
+      assert.equal(result.stalls, 2, label);
+      assert.equal(result.recovered, 1, label);
+      assert.equal(result.unrecoveredStalls, 1, label);
+      assert.equal(result.outcomes.exited_after_stall, 1, label);
+      assert.equal(result.ttffSamples, 1, label);
+      assertBreakdownsMatchTotal(result);
+    }
+  } finally {
+    telemetry.flushAll();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('уточнение playerType (hls -> native) до и включая first_frame переносит попытку без двойного учёта', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'anipulse-playback-ptype-'));
   try {

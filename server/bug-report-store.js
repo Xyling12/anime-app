@@ -457,6 +457,102 @@ function summarizeBugReports(filePath, { sinceDays = 30, maxCrashes = 15, nowMs 
   };
 }
 
+// Q3. Окна по времени получения, только завершённые сутки UTC. Старая
+// сводка сохраняет совместимость, в том числе с записями без даты.
+function triageBugReports(filePath, { nowMs = Date.now() } = {}) {
+  validateClock(nowMs);
+  const end = Math.floor(nowMs / DAY_MS) * DAY_MS;
+  const excluded = { invalid: 0, outside: 0 };
+  const rows = [];
+  const seen = new Set();
+  for (const line of (readRegular(filePath) || '').split('\n')) {
+    if (!line.trim()) continue;
+    let item;
+    try {
+      item = parseStrict(line);
+      requireValid(typeof item?.ts === 'string' && reportDay(item.ts) &&
+        new Date(item.ts).toISOString() === item.ts.replace(/(\d\d:\d\d:\d\d)Z$/, '$1.000Z') &&
+        Date.parse(item.ts) <= nowMs && typeof item.text === 'string' && item.text.trim());
+    } catch {
+      excluded.invalid++;
+      continue;
+    }
+    const age = end - Date.parse(item.ts);
+    if (age <= 0 || age > 30 * DAY_MS) {
+      excluded.outside++;
+      continue;
+    }
+    // Один и тот же стек ещё не означает повторную доставку записи.
+    const identified = typeof item.id === 'string' && /^[a-f0-9]{12}$/.test(item.id);
+    const duplicate = identified && seen.has(line);
+    if (identified) seen.add(line);
+    const kind = ['user', 'crash'].includes(item.kind) ? item.kind : detectKind(item.text);
+    const crash = kind === 'crash';
+    const raw = typeof item.appVersion === 'string' ? item.appVersion : '';
+    const version = reportVersion(crash ? extractAppVersion(raw, item.text) : raw);
+    const account = Number.isSafeInteger(item.userId) && item.userId > 0 ? item.userId : null;
+    const platform = typeof item.osVersion === 'string'
+      ? /^Android \d{1,2}(?=\.|$)/.exec(item.osVersion)?.[0] || 'unknown' : 'unknown';
+    const firstSupportedAbi = /(?:^|\s)ABI: (arm64-v8a|armeabi-v7a|x86_64|x86)(?=,|\s|$)/.exec(item.text)?.[1] || 'unknown';
+    const frames = crash ? crashLines(item.text).filter(l => /^at com\.anipulse\.app\./.test(l))
+      .slice(0, 3).map(l => l.split('(')[0]) : [];
+    // Только метка группы. Из произвольного текста не выводим названия методов и устройства.
+    const appFrames = frames.length ? crypto.createHash('sha256').update(frames.join('\n'))
+      .digest('hex').slice(0, 12) : 'unknown';
+    const scenario = /\bui\.(player|catalog|profile|home|details|library|tv)\./.exec(frames.join('\n'))?.[1] || 'unknown';
+    const thread = /(?:^|\n)Поток: (main|background)(?=\s|$)/.exec(item.text)?.[1] || 'unknown';
+    const key = crash ? JSON.stringify({
+      ...crashCategory(item.text), appFrames, version, platform, firstSupportedAbi, scenario, thread,
+    }) : null;
+    const missing = !crash && /^(?:Нет|Отсутствует) видео для тайтла #\d+\b/.test(item.text)
+      ? (item.device === 'web' ? 'web' : platform.startsWith('Android ') ? 'android' : 'unknown') : null;
+    // Повторная отправка с устройства получает новый id. Точность времени в шапке —
+    // одна секунда, поэтому это только оценка. Не вычитаем её из числа сообщений.
+    const stamp = crash && account && item.text.startsWith('[CRASH] AniPulse ')
+      ? /\nВремя: (\S+) \| ABI: /.exec(item.text)?.[1] : null;
+    const resendKey = stamp && reportDay(stamp) ? account + ':' + item.text : null;
+    rows.push({ age, duplicate, account, key, version, missing, resendKey });
+  }
+  if (!rows.length) throw new Error('Нет данных за период');
+
+  function window(from, to) {
+    const groups = new Map(), accounts = new Set(), byVersion = new Map();
+    const sent = new Set(), missingVideo = { web: 0, android: 0, unknown: 0 };
+    let reports = 0, crashes = 0, duplicateRows = 0, unattributedCrashes = 0, possibleResends = 0;
+    for (const row of rows) {
+      if (row.age <= from * DAY_MS || row.age > to * DAY_MS) continue;
+      if (row.duplicate) { duplicateRows++; continue; }
+      reports++;
+      byVersion.set(row.version, (byVersion.get(row.version) || 0) + 1);
+      if (row.missing) missingVideo[row.missing]++;
+      if (!row.key) continue;
+      if (row.resendKey) {
+        if (sent.has(row.resendKey)) possibleResends++;
+        sent.add(row.resendKey);
+      }
+      crashes++;
+      if (row.account) accounts.add(row.account);
+      else unattributedCrashes++;
+      const g = groups.get(row.key) || { count: 0, accounts: new Set() };
+      g.count++;
+      if (row.account) g.accounts.add(row.account);
+      groups.set(row.key, g);
+    }
+    return {
+      observed: reports > 0, reports, crashes, userReports: reports - crashes, duplicateRows, possibleResends, missingVideo,
+      knownCrashAccounts: accounts.size || null, unattributedCrashes,
+      byVersion: Object.fromEntries(byVersion),
+      groups: Array.from(groups, ([key, g]) => ({
+        ...JSON.parse(key), count: g.count, knownCrashAccounts: g.accounts.size || null,
+      })).sort((a,b) => b.count - a.count),
+    };
+  }
+  return {
+    untilExclusive: new Date(end).toISOString().slice(0, 10), excluded,
+    last30: window(0, 30), last7: window(0, 7), previous7: window(7, 14),
+  };
+}
+
 function formatSummaryText(summary) {
   const lines = [
     '=== AniPulse · сводка сбоев ===',
@@ -484,8 +580,16 @@ if (require.main === module) {
     else if (args[i] === '--file' && args[i + 1]) { file = args[++i]; }
     else if (args[i] === '--json') { asJson = true; }
   }
-  const summary = summarizeBugReports(file, { sinceDays: days });
-  console.log(asJson ? JSON.stringify(summary, null, 2) : formatSummaryText(summary));
+  if (args.includes('--triage')) {
+    try { console.log(JSON.stringify(triageBugReports(file), null, 2)); }
+    catch {
+      console.error('Нет данных для сравнения или журнал недоступен');
+      process.exitCode = 1;
+    }
+  } else {
+    const summary = summarizeBugReports(file, { sinceDays: days });
+    console.log(asJson ? JSON.stringify(summary, null, 2) : formatSummaryText(summary));
+  }
 }
 
 /** Не копируем поля обращения в почтовый ящик или Telegram. */
@@ -509,5 +613,6 @@ module.exports = {
   anonymizeUser,
   loadBugReports,
   summarizeBugReports,
+  triageBugReports,
   formatSummaryText,
 };

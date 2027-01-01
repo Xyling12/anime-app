@@ -687,8 +687,10 @@ function recordStallIncrement(day, attempt, count, preFirstFrame) {
   const wasZero = attempt.stalls === 0;
   attempt.stalls += count;
   day.stalls += count;
-  if (preFirstFrame) day.preFirstFrameStalls += count;
-  else day.midPlaybackStalls += count;
+  if (preFirstFrame) {
+    day.preFirstFrameStalls += count;
+    if (Number.isInteger(attempt.preFirstFrameStalls)) attempt.preFirstFrameStalls += count;
+  } else day.midPlaybackStalls += count;
   if (wasZero) day.stalledAttempts += 1;
   for (const b of buckets) b.stalls += count;
 }
@@ -726,6 +728,20 @@ function syncAttemptStalls(day, attempt, event) {
   if (targetStalls > attempt.stalls) {
     const preFirstFrame = (!attempt.firstFrame && event.ttffMs === null) || event.action === 'first_frame';
     recordStallIncrement(day, attempt, targetStalls - attempt.stalls, preFirstFrame);
+  }
+
+  // exit и recovered могут прийти раньше first_frame. У них уже есть TTFF,
+  // но часть накопленных задержек случилась ещё до первого кадра. Только
+  // first_frame даёт точную границу. Не переносим задержки старых попыток
+  // без сохранённого разбиения: суточные итоги включают и других зрителей.
+  if (event.action === 'first_frame' && !attempt.firstFrame && Number.isInteger(attempt.preFirstFrameStalls)) {
+    const startup = Math.max(0, event.stallCount - attempt.preFirstFrameStalls);
+    const moved = Math.min(startup, attempt.stalls - attempt.preFirstFrameStalls, day.midPlaybackStalls);
+    if (moved > 0) {
+      attempt.preFirstFrameStalls += moved;
+      day.preFirstFrameStalls += moved;
+      day.midPlaybackStalls -= moved;
+    }
   }
 
   const targetRecovered = Math.min(
@@ -769,6 +785,7 @@ function record(file, rawEvent, now = Date.now()) {
       firstFrame: false,
       ttffMs: null,
       stalls: 0,
+      preFirstFrameStalls: 0,
       recovered: 0,
       seenStallSeqs: [],
       recoveredStallSeqs: [],

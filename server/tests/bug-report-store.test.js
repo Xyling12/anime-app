@@ -554,3 +554,88 @@ test('POST /alapi/bugreport через реальный gateway сохраняе
   assert.equal(summary.topCrashes[0].count, 3);
   assert.deepEqual(summary.topCrashes[0].versions, ['1.2.12 (48)']);
 });
+
+
+test('Q3: полные сутки UTC, повторы доставки, пропуски и разные первые кадры приложения', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'q3-window-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'events.jsonl');
+  const end = Date.UTC(2027, 0, 1);
+  const day = 86400000;
+  const nowMs = end + 123456;
+  const row = (age, frame, userId = 8426743) => store.buildBugReportRecord({
+    text: '[CRASH] AniPulse v1.2.1 (37)\nВремя: fixture | ABI: arm64-v8a\nПоток: main\n' +
+      'java.lang.IllegalStateException: PrivateFixture\n' +
+      [1,2,3,4].map(n => ' at androidx.media3.Player.start(Player.java:' + n + ')').join('\n') +
+      '\n at com.anipulse.app.ui.player.' + frame + '(Player.kt:34)',
+    osVersion: 'Android 14', appVersion: '1.2.13', device: 'PrivateFixture', userId, nowMs: end - age,
+  });
+  const a = row(7*day, 'first');
+  const rows = [a, a, row(day, 'first'), row(day, 'second', null), row(7*day+1, 'first'),
+    row(14*day, 'first'), row(30*day, 'first'), row(30*day+1, 'first'), row(0, 'first'),
+    row(-day, 'first'), { ...a, ts:'2026-02-31T00:00:00Z' },
+    { text:'PrivateFixture', kind:'user', ts: new Date(end-day).toISOString() }];
+  fs.writeFileSync(file, rows.map(r => JSON.stringify(r)).join('\n') + '\n{');
+  const summary = store.triageBugReports(file, { nowMs });
+  assert.equal(summary.untilExclusive, '2027-01-01');
+  assert.equal(summary.excluded.invalid, 3);
+  assert.equal(summary.excluded.outside, 2);
+  assert.equal(summary.last30.reports, 7);
+  assert.equal(summary.previous7.crashes, 2);
+  assert.equal(summary.last7.reports, 4);
+  assert.equal(summary.last7.crashes, 3);
+  assert.equal(summary.last7.duplicateRows, 1);
+  assert.equal(summary.last7.knownCrashAccounts, 1);
+  assert.equal(summary.last7.unattributedCrashes, 1);
+  assert.equal(summary.last7.groups.length, 2);
+  assert.deepEqual(summary.last7.groups.map(g => g.count), [2,1]);
+  assert.equal(summary.last7.groups[0].version, '1.2.1 (37)');
+  assert.equal(summary.last7.groups[0].area, 'Media3');
+  assert.equal(summary.last7.groups[0].platform, 'Android 14');
+  assert.equal(summary.last7.groups[0].firstSupportedAbi, 'arm64-v8a');
+  assert.doesNotMatch(JSON.stringify(summary), /PrivateFixture|8426743|Player\.kt|\.first\b/);
+});
+
+test('Q3: новая отправка того же стека — наблюдение, но не второй известный аккаунт', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'q3-resend-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'events.jsonl');
+  const end = Math.floor(Date.now() / 86400000) * 86400000;
+  const text = '[CRASH] AniPulse v1.2.1 (37)\nВремя: 2026-12-29T11:00:00Z | ABI: arm64-v8a,armeabi-v7a\n' +
+    'Поток: main\njava.lang.IllegalStateException\n at com.anipulse.app.ui.player.PlayerScreen.play(Player.kt:120)';
+  const rows = [51, 51, 52, null, null].map((userId, index) =>
+    store.buildBugReportRecord({ text, userId, nowMs: end - (index+1)*2000 }));
+  rows.push(store.buildBugReportRecord({ device: 'web', appVersion:'1.2.13',
+    text:'Отсутствует видео для тайтла #123 «PrivateFixture»', nowMs:end-1000 }));
+  fs.writeFileSync(file, rows.map(r => JSON.stringify(r)).join('\n'));
+  const child = spawnSync(process.execPath, [require.resolve('../bug-report-store'), '--triage', '--file', file],
+    { encoding: 'utf8' });
+  assert.equal(child.status, 0);
+  assert.doesNotMatch(child.stdout + child.stderr, /PrivateFixture|PlayerScreen|11:00:00/);
+  const result = JSON.parse(child.stdout);
+  assert.equal(result.last7.reports, 6);
+  assert.equal(result.last7.duplicateRows, 0);
+  assert.equal(result.last7.possibleResends, 1);
+  assert.equal(result.last7.knownCrashAccounts, 2);
+  assert.equal(result.last7.unattributedCrashes, 2);
+  assert.equal(result.last7.groups[0].scenario, 'player');
+  assert.equal(result.last7.groups[0].thread, 'main');
+  assert.equal(result.last7.groups[0].count, 5);
+  assert.equal(result.last7.missingVideo.web, 1);
+  assert.equal(result.previous7.observed, false);
+  assert.equal(result.previous7.knownCrashAccounts, null);
+});
+
+test('Q3: недоступный журнал не выдаёт нулевую оценку и не раскрывает путь', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'q3-empty-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'PrivateFixture.jsonl');
+  for (const data of [null, '', 'not json']) {
+    if (data !== null) fs.writeFileSync(file, data);
+    const child = spawnSync(process.execPath, [require.resolve('../bug-report-store'), '--triage', '--file', file],
+      { encoding: 'utf8' });
+    assert.equal(child.status, 1);
+    assert.doesNotMatch(child.stdout + child.stderr, /PrivateFixture/);
+    assert.match(child.stderr, /нет данных/i);
+  }
+});
