@@ -72,12 +72,14 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -186,7 +188,7 @@ fun PlayerScreen(
     var isInPipMode by remember(componentActivity) {
         mutableStateOf(componentActivity?.isInPictureInPictureMode == true)
     }
-    var lastSavedPositionMs by remember(state.episode) { mutableLongStateOf(0L) }
+    var lastSavedPositionMs by remember(state.animeId, state.episode) { mutableStateOf<Long?>(null) }
 
     DisposableEffect(componentActivity, lifecycleOwner) {
         if (componentActivity == null) return@DisposableEffect onDispose {}
@@ -282,7 +284,7 @@ fun PlayerScreen(
                 isInPipMode = isInPipMode,
                 stableSmallestWidthDp = stableSmallestWidthDp,
                 overlayActive = overlayActive,
-                onPositionTracked = { pos -> if (pos > 0L) lastSavedPositionMs = pos },
+                onPositionTracked = { pos -> lastSavedPositionMs = pos },
                 onBack = onBack,
                 onOpenAuth = onOpenAuth,
             )
@@ -295,7 +297,7 @@ fun PlayerScreen(
             PlayerErrorOverlay(
                 state = state,
                 onSelectDub = viewModel::selectDub,
-                onRetry = { viewModel.retry(preservePositionMs = lastSavedPositionMs.takeIf { it > 0L }) },
+                onRetry = { viewModel.retry(preservePositionMs = lastSavedPositionMs) },
                 onBack = onBack,
             )
         } else if (state.finishedSeason) {
@@ -392,12 +394,24 @@ private fun NativePlayer(
     var milestoneDonateDialogOpen by remember { mutableStateOf(false) }
 
     // Сохранение позиции и состояния play/pause при смене качества, озвучки и автообновлении 403/410.
-    var pendingResumeMs by remember { mutableLongStateOf(0L) }
-    var pendingResumeEpisode by remember { mutableIntStateOf(-1) }
+    var pendingPlayback by remember(state.animeId) { mutableStateOf<PendingPlayback?>(null) }
     // Слушатель ExoPlayer живёт дольше серии. Обновляем общее значение при смене источника.
     var lastKnownPositionMs by remember { mutableLongStateOf(0L) }
     val trackCurrentPosition by rememberUpdatedState(onPositionTracked)
-    var preservePlayWhenReady by remember { mutableStateOf<Boolean?>(null) }
+    var preparingSource by remember { mutableStateOf(false) }
+    var playRequested by remember { mutableStateOf(false) }
+
+    fun currentPositionMs(): Long = playbackPosition(
+        ready = loadedStreamKey != null && loadedStreamKey == mediaReadyStreamKey,
+        currentMs = exo.currentPosition,
+        lastKnownMs = lastKnownPositionMs,
+    )
+
+    // Снимок принадлежит записи навигации. Берём его только при создании плеера,
+    // чтобы обычный выход из сна не перематывал живой ExoPlayer.
+    var savedFrame by rememberSaveable { mutableStateOf<LongArray?>(null) }
+    var restoredFrame by remember { mutableStateOf(savedFrame) }
+    var focusedSkip by remember { mutableIntStateOf(0) }
 
     var holdingSpeed by remember { mutableStateOf(false) }
     var resumed by remember(lifecycleOwner) { mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
@@ -405,6 +419,16 @@ private fun NativePlayer(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) resumed = true
             if (event == Lifecycle.Event.ON_PAUSE) resumed = false
+            // До Android 9 состояние Activity могут запросить ещё до ON_STOP.
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                if (loadedStreamKey != null && loadedStreamKey == mediaReadyStreamKey &&
+                    loadedEpisode == currentState.episode && loadedReplayNonce == currentState.replayNonce
+                ) {
+                    savedFrame = PlayerCheckpoint.capture(
+                        currentState.animeId, loadedEpisode, exo.currentPosition, exo.duration, focusedSkip,
+                    )
+                }
+            }
             if (event == Lifecycle.Event.ON_STOP) {
                 // Сначала отмечаем явную отправку. pause() может синхронно вызвать
                 // onIsPlayingChanged(false) и поставить в очередь тот же POST.
@@ -421,7 +445,7 @@ private fun NativePlayer(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    var isPlaying by remember { mutableStateOf(true) }
+    var isPlaying by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(true) }
     val positionMsState = remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
@@ -621,9 +645,7 @@ private fun NativePlayer(
             milestonePromptCount = watchedCount
         } else if ((forceNext || currentState.autoNextEpisode) && viewModel.hasNext()) {
             episodeFinishedHandled = true
-            pendingResumeMs = 0L
-            pendingResumeEpisode = -1
-            preservePlayWhenReady = null
+            pendingPlayback = null
             loadedStreamKey = null
             mediaReadyStreamKey = null
             viewModel.nextEpisode()
@@ -660,7 +682,8 @@ private fun NativePlayer(
     }
 
     val pipDialogBlocking = milestoneDonateDialogOpen || guestAuthPromptCount > 0 || milestonePromptCount > 0 || watchPartyDialog
-    LaunchedEffect(activity, pipSupported, videoBounds, videoSize, isPlaying, isInPipMode, overlayActive, pipDialogBlocking, maxPipActions) {
+    val showPause = if (preparingSource) pendingPlayback?.play == true else playRequested
+    LaunchedEffect(activity, pipSupported, videoBounds, videoSize, isPlaying, showPause, isInPipMode, overlayActive, pipDialogBlocking, maxPipActions) {
         if (activity != null && pipSupported) {
             runCatching {
                 activity.setPictureInPictureParams(
@@ -670,7 +693,7 @@ private fun NativePlayer(
                         videoWidth = videoSize.first,
                         videoHeight = videoSize.second,
                         autoEnter = isPlaying && !overlayActive && !pipDialogBlocking,
-                        isPlaying = isPlaying,
+                        isPlaying = showPause,
                         includeActions = true,
                         maxActions = maxPipActions,
                     ),
@@ -762,6 +785,7 @@ private fun NativePlayer(
     LaunchedEffect(state.stream, selectedQuality, state.replayNonce) {
         val s = state.stream
         if (s == null) {
+            preparingSource = false
             exo.pause()
             mediaReadyStreamKey = null
             durationMs = 0L
@@ -773,20 +797,13 @@ private fun NativePlayer(
         val sameEpisode = loadedStreamKey != null &&
             loadedEpisode == state.episode &&
             loadedReplayNonce == state.replayNonce
-        val resumeAt = when {
-            pendingResumeMs > 0L && (pendingResumeEpisode == state.episode || loadedEpisode == state.episode) -> pendingResumeMs
-            sameEpisode && exo.currentMediaItem != null ->
-                exo.currentPosition.takeIf { it > 0L } ?: positionMsState.longValue
-            else -> state.resumePositionMs
-        }.coerceAtLeast(0L)
-        val shouldPlay = when {
-            preservePlayWhenReady != null -> preservePlayWhenReady == true
-            sameEpisode && exo.currentMediaItem != null -> exo.playWhenReady || exo.isPlaying
-            else -> true
-        }
-        pendingResumeMs = 0L
-        pendingResumeEpisode = -1
-        preservePlayWhenReady = null
+        val plan = resumePlan(
+            state.episode, pendingPlayback, sameEpisode && exo.currentMediaItem != null,
+            currentPositionMs(), exo.playWhenReady, state.resumePositionMs,
+        )
+        val start = PlayerCheckpoint.start(restoredFrame, state, plan.positionMs, plan.play)
+        pendingPlayback = PendingPlayback(state.episode, start.positionMs, start.play)
+        preparingSource = true
 
         loadedEpisode = state.episode
         loadedReplayNonce = state.replayNonce
@@ -794,17 +811,16 @@ private fun NativePlayer(
         loadedStreamKey = nextKey
         mediaReadyStreamKey = null
         durationMs = 0L
-        positionMsState.longValue = resumeAt
-        lastKnownPositionMs = resumeAt
-        if (resumeAt > 0L) {
-            trackCurrentPosition(resumeAt)
-        }
+        positionMsState.longValue = start.positionMs
+        lastKnownPositionMs = start.positionMs
+        trackCurrentPosition(start.positionMs)
         val isLocal = s.isLocal
         val mediaUri = if (isLocal) {
             android.net.Uri.fromFile(java.io.File(url))
         } else {
             val safeUrl = runCatching { HlsPlaylist.requireHttpsUrl(url) }.getOrNull()
             if (safeUrl == null) {
+                preparingSource = false
                 exo.pause()
                 loadedStreamKey = null
                 mediaReadyStreamKey = null
@@ -816,7 +832,20 @@ private fun NativePlayer(
         val mediaSource = withContext(Dispatchers.IO) {
             videoCache.mediaSourceFactory(isLocal).createMediaSource(MediaItem.fromUri(mediaUri))
         }
+        // Во время ожидания IO модель могла сменить серию или озвучку до перерисовки.
+        if (!ownsPlayback(state.episode, state.replayNonce, viewModel.state)) return@LaunchedEffect
+        // Пока создавался источник, пользователь или ведущий комнаты могли нажать паузу.
+        val pending = pendingPlayback?.takeIf { it.episode == state.episode }
+        val resumeAt = pending?.positionMs ?: start.positionMs
+        val shouldPlay = pending?.play ?: start.play
+        pendingPlayback = null
+        preparingSource = false
+        lastKnownPositionMs = resumeAt
+        positionMsState.longValue = resumeAt
+        trackCurrentPosition(resumeAt)
         viewModel.onMediaAssigned(s, q)
+        if (restoredFrame == null) savedFrame = null
+        restoredFrame = null
         exo.setMediaSource(mediaSource)
         exo.prepare()
         exo.setPlaybackSpeed(currentState.playbackSpeed)
@@ -849,11 +878,41 @@ private fun NativePlayer(
     var volumeOverlay by remember { mutableFloatStateOf(-1f) }
     var gestureVolume by remember { mutableFloatStateOf(0f) }
 
+    // Слушатель не снимается при смене серии. Обработчик замыкает актуальные
+    // флаги окончания, привязанные к серии, озвучке и номеру попытки.
+    val handleEnded by rememberUpdatedState<() -> Unit> {
+        val dur = exo.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: durationMs
+        finishCurrentEpisode(
+            finishedEp = loadedEpisode,
+            posMs = exo.currentPosition,
+            durMs = dur.coerceAtLeast(0L),
+            forceNext = false,
+            fromEnded = true,
+        )
+    }
     DisposableEffect(exo) {
         val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                // На изолированном стенде сверяем с /proc/uptime перед am start.
+                // Без ссылок и других данных серии. В обычных сборках ветка недоступна.
+                if (BuildConfig.APPLICATION_ID == "com.anipulse.app.qa" &&
+                    loadedStreamKey != null && exo.currentMediaItem != null
+                ) {
+                    android.util.Log.println(
+                        android.util.Log.INFO, "AniPulseQA", "frameMs=" + android.os.SystemClock.elapsedRealtime(),
+                    )
+                }
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                playRequested = playWhenReady && exo.playbackState != Player.STATE_ENDED
+            }
+
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
-                if (!playing && loadedStreamKey != null && mediaReadyStreamKey == loadedStreamKey && exo.playbackState != Player.STATE_ENDED) {
+                if (!playing && loadedStreamKey != null && mediaReadyStreamKey == loadedStreamKey &&
+                    exo.playbackState != Player.STATE_ENDED && ownsPlayback(loadedEpisode, loadedReplayNonce, viewModel.state)
+                ) {
                     val dur = exo.duration
                     val nowMs = System.currentTimeMillis()
                     if (dur != C.TIME_UNSET && dur > 0L && nowMs - lastCloudSyncAtMs >= 5_000L) {
@@ -864,22 +923,17 @@ private fun NativePlayer(
             }
             override fun onTracksChanged(tracks: Tracks) { subtitleTracks = tracks }
             override fun onPlayerError(error: PlaybackException) {
-                val wasPlayingBeforeError = isPlaying || exo.playWhenReady
-                val posMs = exo.currentPosition.takeIf { it > 0L }
-                    ?: lastKnownPositionMs.takeIf { it > 0L }
-                    ?: positionMsState.longValue
+                if (preparingSource || loadedStreamKey == null || !ownsPlayback(loadedEpisode, loadedReplayNonce, viewModel.state)) return
+                val wasPlayingBeforeError = exo.playWhenReady
+                val posMs = currentPositionMs()
                 val action = viewModel.recoverPlayback(extractHttpErrorCode(error), posMs)
                 if (action == PlayerRecovery.Action.Ignore) return
                 buffering = false
                 isPlaying = false
                 mediaReadyStreamKey = null
-                if (posMs > 0L) {
-                    pendingResumeMs = posMs
-                    pendingResumeEpisode = loadedEpisode
-                    lastKnownPositionMs = posMs
-                    trackCurrentPosition(posMs)
-                }
-                preservePlayWhenReady = wasPlayingBeforeError
+                pendingPlayback = PendingPlayback(loadedEpisode, posMs, wasPlayingBeforeError)
+                lastKnownPositionMs = posMs
+                trackCurrentPosition(posMs)
                 if (action == PlayerRecovery.Action.Refresh || action is PlayerRecovery.Action.Lower) {
                     loadedStreamKey = null
                     val notice = if (action == PlayerRecovery.Action.Refresh) "Обновляем ссылку на видео…"
@@ -888,6 +942,8 @@ private fun NativePlayer(
                 }
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (preparingSource || !ownsPlayback(loadedEpisode, loadedReplayNonce, viewModel.state)) return
+                playRequested = exo.playWhenReady && playbackState != Player.STATE_ENDED
                 buffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
                     val dur = exo.duration
@@ -896,15 +952,8 @@ private fun NativePlayer(
                         durationMs = dur
                     }
                 }
-                if (playbackState == Player.STATE_ENDED) {
-                    val dur = exo.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: durationMs
-                    finishCurrentEpisode(
-                        finishedEp = loadedEpisode,
-                        posMs = exo.currentPosition,
-                        durMs = dur.coerceAtLeast(0L),
-                        forceNext = false,
-                        fromEnded = true,
-                    )
+                if (playbackState == Player.STATE_ENDED && loadedStreamKey != null && loadedStreamKey == mediaReadyStreamKey) {
+                    handleEnded()
                 }
             }
         }
@@ -923,21 +972,21 @@ private fun NativePlayer(
         }
     }
 
-    LaunchedEffect(Unit) {
-        var ticks = 0
+    // При новой серии берём свежие флаги пропуска, не обнуляя частоту записи прогресса.
+    var ticks by remember { mutableIntStateOf(0) }
+    LaunchedEffect(skipResetKey) {
         AppVisibility.foreground.collectLatest { active ->
             if (!active) return@collectLatest
             while (true) {
                 val latestState = currentState
-                val streamReady = loadedStreamKey != null && mediaReadyStreamKey == loadedStreamKey
+                val streamReady = loadedStreamKey != null && mediaReadyStreamKey == loadedStreamKey &&
+                    ownsPlayback(loadedEpisode, loadedReplayNonce, viewModel.state)
                 if (streamReady) {
                     if (!isScrubbing) {
                         val pos = exo.currentPosition.coerceAtLeast(0L)
                         positionMsState.longValue = pos
-                        if (pos > 0L) {
-                            lastKnownPositionMs = pos
-                            trackCurrentPosition(pos)
-                        }
+                        lastKnownPositionMs = pos
+                        trackCurrentPosition(pos)
                     }
                     val rawDur = exo.duration
                     if (rawDur != C.TIME_UNSET && rawDur > 0L) {
@@ -1000,6 +1049,11 @@ private fun NativePlayer(
 
     val playerFocusRequester = remember { FocusRequester() }
     val playButtonFocusRequester = remember { FocusRequester() }
+    val rewindFocus = remember { FocusRequester() }
+    val forwardFocus = remember { FocusRequester() }
+    var restoreSkip by remember {
+        mutableIntStateOf(PlayerCheckpoint.restore(restoredFrame, state.animeId, state.episode)?.focusedSkip ?: 0)
+    }
     val settingsButtonFocusRequester = remember { FocusRequester() }
     val seekBarFocusRequester = remember { FocusRequester() }
     var restoreSettingsFocus by remember { mutableStateOf(false) }
@@ -1011,12 +1065,14 @@ private fun NativePlayer(
     var controlsInteractionTick by remember { mutableIntStateOf(0) }
 
     fun seekBy(deltaMs: Long) {
+        if (preparingSource || loadedStreamKey == null || !ownsPlayback(loadedEpisode, loadedReplayNonce, viewModel.state)) return
         val now = System.currentTimeMillis()
-        val basePos = if (now - lastSeekAtMs < 1500L) positionMsState.longValue else exo.currentPosition
+        val basePos = if (now - lastSeekAtMs < 1500L) positionMsState.longValue else currentPositionMs()
         val maxPos = if (durationMs > 0L) durationMs else Long.MAX_VALUE
         val target = (basePos + deltaMs).coerceIn(0L, maxPos)
         positionMsState.longValue = target
         lastKnownPositionMs = target
+        trackCurrentPosition(target)
         lastSeekAtMs = now
         applyManualSeekRules(target)
         exo.seekTo(target)
@@ -1080,28 +1136,54 @@ private fun NativePlayer(
         if (!controlsVisible && !anyMenuOpen) {
             runCatching { playerFocusRequester.requestFocus() }
         } else if (controlsVisible && !anyMenuOpen) {
-            val target = if (restoreSettingsFocus) settingsButtonFocusRequester else playButtonFocusRequester
+            val target = when {
+                restoreSettingsFocus -> settingsButtonFocusRequester
+                restoreSkip == 10 -> forwardFocus
+                restoreSkip == -10 -> rewindFocus
+                else -> playButtonFocusRequester
+            }
+            restoreSkip = 0
             restoreSettingsFocus = false
-            runCatching { target.requestFocus() }
+            val focused = runCatching { target.requestFocus(androidx.compose.ui.focus.FocusDirection.Enter) }.getOrDefault(false)
+            if (!focused && target != playButtonFocusRequester) {
+                runCatching { playButtonFocusRequester.requestFocus() }
+            }
         }
     }
 
     var suppressNextPlayPauseKeyUp by remember { mutableStateOf(false) }
     var lastPlayPauseToggleMs by remember { mutableLongStateOf(0L) }
     val currentIsInPipMode by rememberUpdatedState(isInPipMode)
+    fun controlPlayback(requested: Boolean? = null, fromRoom: Boolean = false) {
+        val pending = pendingPlayback?.takeIf { it.episode == currentState.episode }
+        if (preparingSource && pending != null) {
+            pendingPlayback = pending.copy(play = requested ?: !pending.play)
+            return
+        }
+        if (loadedStreamKey == null || !ownsPlayback(loadedEpisode, loadedReplayNonce, viewModel.state)) return
+        when (transportAction(exo.playWhenReady, exo.playbackState == Player.STATE_ENDED, requested, fromRoom)) {
+            TransportAction.NONE -> return
+            TransportAction.PAUSE -> exo.pause()
+            TransportAction.PLAY -> {
+                episodeFinishedHandled = false
+                exo.play()
+            }
+            TransportAction.REPLAY -> {
+                episodeFinishedHandled = false
+                positionMsState.longValue = 0L
+                lastKnownPositionMs = 0L
+                trackCurrentPosition(0L)
+                exo.seekTo(0L)
+                exo.play()
+            }
+        }
+        isPlaying = exo.isPlaying
+    }
     val togglePlayPause: () -> Unit = {
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - lastPlayPauseToggleMs >= 200L) {
             lastPlayPauseToggleMs = now
-            if (exo.isPlaying) {
-                exo.pause()
-            } else {
-                if (exo.playbackState != Player.STATE_ENDED) {
-                    episodeFinishedHandled = false
-                }
-                exo.play()
-            }
-            isPlaying = exo.isPlaying
+            controlPlayback()
         }
         if (!currentIsInPipMode) controlsVisible = true
     }
@@ -1129,10 +1211,14 @@ private fun NativePlayer(
     }
 
     fun selectDubPreservingState(dub: com.anipulse.app.data.video.Dub) {
-        val pos = exo.currentPosition.takeIf { it > 0L } ?: lastKnownPositionMs.takeIf { it > 0L } ?: positionMsState.longValue
-        pendingResumeMs = pos
-        pendingResumeEpisode = state.episode
-        preservePlayWhenReady = exo.playWhenReady || exo.isPlaying
+        val active = viewModel.state.value
+        if (dub.id == active.selectedDub?.id && active.error == null) return
+        if (!ownsPlayback(state.episode, state.replayNonce, viewModel.state)) return
+        if (loadedEpisode == state.episode && loadedStreamKey != null && !preparingSource) {
+            pendingPlayback = PendingPlayback(state.episode, currentPositionMs(), exo.playWhenReady)
+        }
+        loadedStreamKey = null
+        mediaReadyStreamKey = null
         viewModel.selectDub(dub)
     }
 
@@ -1144,9 +1230,7 @@ private fun NativePlayer(
                 viewModel.saveProgress(exo.currentPosition, dur, loadedEpisode, pushCloud = true)
             }
         }
-        pendingResumeMs = 0L
-        pendingResumeEpisode = -1
-        preservePlayWhenReady = null
+        pendingPlayback = null
         loadedStreamKey = null
         mediaReadyStreamKey = null
         if (next) viewModel.nextEpisode() else viewModel.prevEpisode()
@@ -1191,14 +1275,11 @@ private fun NativePlayer(
                         true
                     }
                     Key.MediaPlay -> {
-                        if (exo.playbackState != Player.STATE_ENDED) episodeFinishedHandled = false
-                        exo.play()
-                        isPlaying = true
+                        controlPlayback(requested = true)
                         true
                     }
                     Key.MediaPause -> {
-                        exo.pause()
-                        isPlaying = false
+                        controlPlayback(requested = false)
                         controlsVisible = true
                         true
                     }
@@ -1664,7 +1745,13 @@ private fun NativePlayer(
                     }
                     IconButton(
                         onClick = { seekBy(-10_000L) },
-                        modifier = Modifier.size(54.dp).tvFocusHighlight(CircleShape),
+                        modifier = Modifier.size(54.dp)
+                            .focusRequester(rewindFocus)
+                            .onFocusChanged {
+                                if (it.isFocused) focusedSkip = -10
+                                else if (focusedSkip == -10 && resumed) focusedSkip = 0
+                            }
+                            .tvFocusHighlight(CircleShape),
                     ) {
                         Icon(
                             Icons.Filled.Replay10,
@@ -1681,13 +1768,20 @@ private fun NativePlayer(
                             .tvFocusHighlight(CircleShape),
                     ) {
                         Icon(
-                            if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = null, tint = Color.White, modifier = Modifier.size(52.dp),
+                            if (showPause) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = if (showPause) "Пауза" else "Воспроизвести",
+                            tint = Color.White, modifier = Modifier.size(52.dp),
                         )
                     }
                     IconButton(
                         onClick = { seekBy(10_000L) },
-                        modifier = Modifier.size(54.dp).tvFocusHighlight(CircleShape),
+                        modifier = Modifier.size(54.dp)
+                            .focusRequester(forwardFocus)
+                            .onFocusChanged {
+                                if (it.isFocused) focusedSkip = 10
+                                else if (focusedSkip == 10 && resumed) focusedSkip = 0
+                            }
+                            .tvFocusHighlight(CircleShape),
                     ) {
                         Icon(
                             Icons.Filled.Forward10,
@@ -1751,6 +1845,7 @@ private fun NativePlayer(
                         onScrubFinished = {
                             val target = positionMsState.longValue
                             lastKnownPositionMs = target
+                            trackCurrentPosition(target)
                             applyManualSeekRules(target)
                             exo.seekTo(target)
                             syncHostWatchRoom(target)
@@ -2037,9 +2132,7 @@ private fun NativePlayer(
             if (room.episode > 0 && room.episode != state.episode) {
                 applyingRoomSync = true
                 val targetMs = (room.positionSec * 1000).toLong().coerceAtLeast(0L)
-                pendingResumeMs = targetMs
-                pendingResumeEpisode = room.episode
-                preservePlayWhenReady = room.playing
+                pendingPlayback = PendingPlayback(room.episode, targetMs, room.playing)
                 loadedStreamKey = null
                 mediaReadyStreamKey = null
                 viewModel.setEpisode(room.episode, startOver = targetMs == 0L)
@@ -2055,12 +2148,19 @@ private fun NativePlayer(
                     0.0
                 }
                 val expectedMs = ((room.positionSec + elapsedSec) * 1000.0).toLong().coerceAtLeast(0L)
-                if (abs(exo.currentPosition - expectedMs) > 3000L) {
-                    exo.seekTo(expectedMs)
-                    positionMsState.longValue = expectedMs
+                if (preparingSource || state.stream == null || loadedStreamKey == null ||
+                    loadedEpisode != state.episode || loadedReplayNonce != state.replayNonce
+                ) {
+                    pendingPlayback = PendingPlayback(state.episode, expectedMs, room.playing)
+                } else {
+                    if (abs(exo.currentPosition - expectedMs) > 3000L) {
+                        exo.seekTo(expectedMs)
+                        positionMsState.longValue = expectedMs
+                        lastKnownPositionMs = expectedMs
+                        trackCurrentPosition(expectedMs)
+                    }
+                    controlPlayback(requested = room.playing, fromRoom = true)
                 }
-                if (room.playing && !exo.isPlaying) exo.play()
-                else if (!room.playing && exo.isPlaying) exo.pause()
             }
             delay(350L)
             applyingRoomSync = false
@@ -2130,12 +2230,10 @@ private fun NativePlayer(
                 selectedQuality = selectedQuality,
                 preferFullHd = preferFullHd,
                 onSelectAuto = {
-                    preservePlayWhenReady = exo.playWhenReady || exo.isPlaying
                     viewModel.setPreferredQuality(0)
                     selectedQuality = state.stream?.pickQuality(0, preferFullHd)
                 },
                 onSelectQuality = { q, isMaxOnNonFhd ->
-                    preservePlayWhenReady = exo.playWhenReady || exo.isPlaying
                     if (preferFullHd && isMaxOnNonFhd && (state.preferredQuality == 0 || state.preferredQuality == 1080)) {
                         viewModel.setPreferredQuality(0)
                     } else {
@@ -2163,9 +2261,7 @@ private fun NativePlayer(
                     PlayerUiPrefs.dismissGuestAuthNudge(context)
                     guestAuthPromptCount = 0
                     if (viewModel.hasNext()) {
-                        pendingResumeMs = 0L
-                        pendingResumeEpisode = -1
-                        preservePlayWhenReady = null
+                        pendingPlayback = null
                         loadedStreamKey = null
                         mediaReadyStreamKey = null
                         viewModel.nextEpisode()
@@ -2187,9 +2283,7 @@ private fun NativePlayer(
                     PlayerUiPrefs.dismissMilestoneDonate(context)
                     milestonePromptCount = 0
                     if (viewModel.hasNext()) {
-                        pendingResumeMs = 0L
-                        pendingResumeEpisode = -1
-                        preservePlayWhenReady = null
+                        pendingPlayback = null
                         loadedStreamKey = null
                         mediaReadyStreamKey = null
                         viewModel.nextEpisode()
@@ -2205,9 +2299,7 @@ private fun NativePlayer(
                 onDismiss = {
                     milestoneDonateDialogOpen = false
                     if (viewModel.hasNext()) {
-                        pendingResumeMs = 0L
-                        pendingResumeEpisode = -1
-                        preservePlayWhenReady = null
+                        pendingPlayback = null
                         loadedStreamKey = null
                         mediaReadyStreamKey = null
                         viewModel.nextEpisode()

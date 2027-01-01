@@ -748,6 +748,28 @@ fun AnimeLibRoot(
                     popEnterTransition = { androidx.compose.animation.EnterTransition.None },
                     popExitTransition = { androidx.compose.animation.ExitTransition.None },
                 ) {
+                    // После выгрузки Android восстанавливает маршрут сразу в плеер,
+                    // минуя карточку. Не ждём открытия Room в конструкторе на UI.
+                    if (com.anipulse.app.ui.common.rememberIsTv()) {
+                        val app = androidx.compose.ui.platform.LocalContext.current.applicationContext
+                        val ready by androidx.compose.runtime.produceState<Boolean?>(null, app) {
+                            value = awaitPlayerStorage {
+                                com.anipulse.app.data.db.AppDatabase.getInstance(app)
+                            }
+                        }
+                        if (ready != true) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                if (ready == false) {
+                                    androidx.compose.material3.Button(onClick = { navController.popBackStack() }) {
+                                        Text("Не удалось открыть хранилище. Назад")
+                                    }
+                                } else {
+                                    androidx.compose.material3.CircularProgressIndicator()
+                                }
+                            }
+                            return@composable
+                        }
+                    }
                     PlayerScreen(
                         onBack = { navController.popBackStack() },
                         onOpenTitle = { id ->

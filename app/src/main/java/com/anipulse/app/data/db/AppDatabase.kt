@@ -43,9 +43,15 @@ abstract class AppDatabase : RoomDatabase() {
         ): AppDatabase {
             System.loadLibrary("sqlcipher")
             DatabaseMigration.rekeyIfNeeded(context, databaseName, pendingRekeyFromPassphrase, passphrase)
-            DatabaseMigration.migratePlaintextIfNeeded(context, databaseName, passphrase)
+            val original = context.getDatabasePath(databaseName)
+            val compactTv = !android.os.Process.is64Bit() &&
+                context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
+            val verifyOnOpen = compactTv && pendingRekeyFromPassphrase == null && DatabaseFiles.canVerifyOnOpen(original)
+            if (!verifyOnOpen) {
+                DatabaseMigration.migratePlaintextIfNeeded(context, databaseName, passphrase)
+            }
             val db = Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, databaseName)
-                .openHelperFactory(DatabaseMigration.safeOpenHelperFactory(passphrase))
+                .openHelperFactory(DatabaseMigration.safeOpenHelperFactory(passphrase, original.takeIf { verifyOnOpen }))
                 .addMigrations(*migrations)
                 .build()
             // build() только создаёт объект. До снятия метки переноса проверяем SQLCipher и схему Room.

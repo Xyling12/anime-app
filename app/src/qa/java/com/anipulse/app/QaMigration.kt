@@ -3,7 +3,6 @@ package com.anipulse.app
 import android.app.Activity
 import android.app.Instrumentation
 import android.os.Bundle
-import androidx.room.Room
 import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
@@ -21,10 +20,12 @@ class QaMigration : Instrumentation() {
     private var coldProbe: String? = null
     private var syncProbe: String? = null
     private var legacyVersion = 0
+    private var argumentsJournalOnly = false
     private var scenario: String? = null
     private var noticeGuard: String? = null
 
     override fun onCreate(arguments: Bundle?) {
+        argumentsJournalOnly = arguments?.getString("journalProbe") == "tv"
         coldProbe = arguments?.getString("coldProbe")
         syncProbe = arguments?.getString("syncProbe")
         scenario = arguments?.getString("scenario")
@@ -62,6 +63,7 @@ class QaMigration : Instrumentation() {
             })
             return
         }
+        var journalTiming: String? = null
         val result = runCatching {
             runBlocking {
                 syncProbe?.let {
@@ -72,6 +74,11 @@ class QaMigration : Instrumentation() {
                     verifyColdStorage(targetContext, it)
                     return@runBlocking
                 }
+                if (argumentsJournalOnly) {
+                    System.loadLibrary("sqlcipher")
+                    journalTiming = verifyTvJournal(targetContext)
+                    return@runBlocking
+                }
                 verifyMigration()
                 verifyStorageRecovery(targetContext)
                 verifyRollbackRecovery(targetContext)
@@ -79,6 +86,7 @@ class QaMigration : Instrumentation() {
             }
         }
         finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
+            journalTiming?.let { putString("journal", it) }
             putString("migration", result.exceptionOrNull()?.javaClass?.simpleName ?: "PASS")
             result.exceptionOrNull()?.let { error ->
                 val location = error.stackTrace.firstOrNull { it.className.startsWith("com.anipulse.app.") }
@@ -94,9 +102,10 @@ class QaMigration : Instrumentation() {
         System.loadLibrary("sqlcipher")
         val key = ByteArray(32).also { SecureRandom().nextBytes(it) }
         val name = "fixture-${UUID.randomUUID()}.db"
-        fun factory() = SupportOpenHelperFactory(key.copyOf())
-        fun open() = Room.databaseBuilder(ctx, AppDatabase::class.java, name)
-            .openHelperFactory(factory()).addMigrations(DatabaseModule.MIGRATION_4_5).build()
+        val passphrase = android.util.Base64.encodeToString(key, android.util.Base64.NO_WRAP)
+        fun factory() = SupportOpenHelperFactory(passphrase.toByteArray(Charsets.UTF_8))
+        // Схему v4 создаёт независимый помощник. Перенос и повторный вход — тем же путём, что в приложении.
+        fun open() = AppDatabase.build(ctx, passphrase, arrayOf(DatabaseModule.MIGRATION_4_5), databaseName = name)
         try {
             val config = SupportSQLiteOpenHelper.Configuration.builder(ctx).name(name)
                 .callback(object : SupportSQLiteOpenHelper.Callback(4) {

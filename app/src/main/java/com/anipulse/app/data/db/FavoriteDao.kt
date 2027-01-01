@@ -29,6 +29,9 @@ interface FavoriteDao {
     @Query("SELECT * FROM favorites WHERE animeId = :animeId LIMIT 1")
     fun get(animeId: Long): Flow<Favorite?>
 
+    @Query("SELECT * FROM favorites WHERE animeId = :animeId LIMIT 1")
+    suspend fun forTitle(animeId: Long): Favorite?
+
     @Query("SELECT COUNT(*) FROM favorites")
     suspend fun count(): Int
 

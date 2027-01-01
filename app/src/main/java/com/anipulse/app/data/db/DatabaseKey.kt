@@ -3,7 +3,9 @@ package com.anipulse.app.data.db
 import android.content.Context
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import net.zetetic.database.DatabaseErrorHandler
+import net.zetetic.database.sqlcipher.SQLiteConnection
 import net.zetetic.database.sqlcipher.SQLiteDatabase
+import net.zetetic.database.sqlcipher.SQLiteDatabaseHook
 import net.zetetic.database.sqlcipher.SQLiteOpenHelper
 import java.io.DataInputStream
 import java.io.File
@@ -46,14 +48,36 @@ object DatabaseMigration {
 
     /** В SQLCipher 4.6.1 штатная SupportOpenHelperFactory передаёт null вместо
      * DatabaseErrorHandler. Сохраняем те же параметры и все обратные вызовы Room. */
-    internal fun safeOpenHelperFactory(passphrase: String): SupportSQLiteOpenHelper.Factory {
+    internal fun safeOpenHelperFactory(passphrase: String, verifyOnOpen: File?): SupportSQLiteOpenHelper.Factory {
         require(passphrase.isNotBlank()) { "Отсутствует ключ базы" }
         return object : SupportSQLiteOpenHelper.Factory {
             override fun create(configuration: SupportSQLiteOpenHelper.Configuration): SupportSQLiteOpenHelper {
                 val callback = configuration.callback
+                // SQLCipher 4.6.1 вызывает postKey до настройки журнала и локали.
+                // Сначала проверяем чтение схемы тем же соединением, которое получит Room.
+                val hook = verifyOnOpen?.let { original ->
+                    check(configuration.context.getDatabasePath(checkNotNull(configuration.name)) == original)
+                    object : SQLiteDatabaseHook {
+                        override fun preKey(connection: SQLiteConnection) = Unit
+
+                        override fun postKey(connection: SQLiteConnection) {
+                            if (!connection.isPrimaryConnection) return
+                            val tables = connection.executeForLong("SELECT count(*) FROM sqlite_master", null, null)
+                            val version = connection.executeForLong("PRAGMA user_version", null, null)
+                            if (tables == 0L || version != callback.version.toLong()) {
+                                // Сюда попадает и пустой зашифрованный файл, созданный до прерывания запуска.
+                                try {
+                                    verifyReadable(original, passphrase)
+                                } catch (_: Exception) {
+                                    throw android.database.sqlite.SQLiteException("Не удалось проверить схему базы")
+                                }
+                            }
+                        }
+                    }
+                }
                 return object : SQLiteOpenHelper(
                     configuration.context, configuration.name, passphrase.toByteArray(Charsets.UTF_8),
-                    null, callback.version, 0, preserveOriginal, null, false,
+                    null, callback.version, 0, preserveOriginal, hook, false,
                 ) {
                     override fun onConfigure(db: SQLiteDatabase) = callback.onConfigure(db)
                     override fun onCreate(db: SQLiteDatabase) = callback.onCreate(db)
@@ -264,6 +288,17 @@ internal object DatabaseFiles {
         val header = ByteArray(signature.size)
         DataInputStream(file.inputStream()).use { it.readFully(header) }
         return if (header.contentEquals(signature)) Kind.PLAINTEXT else Kind.ENCRYPTED
+    }
+
+    // Непустой WAL или журнал отката требуют прежнего пути восстановления.
+    fun canVerifyOnOpen(file: File): Boolean {
+        if (inspect(file) != Kind.ENCRYPTED) return false
+        val wal = attributes(File(file.path + "-wal"))
+        val index = attributes(File(file.path + "-shm"))
+        val rollback = attributes(File(file.path + "-journal"))
+        // После успешного wal_checkpoint(TRUNCATE) файл WAL пуст, индекс остаётся до закрытия.
+        if (index != null && wal == null) return false
+        return (wal?.size() ?: 0L) == 0L && (rollback?.size() ?: 0L) == 0L
     }
 
     private fun requireCheckpointed(file: File) {

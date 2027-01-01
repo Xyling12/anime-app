@@ -51,7 +51,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import com.anipulse.app.ui.common.ScreenPollingEffect
-import com.anipulse.app.ui.common.rememberIsTv
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -99,6 +98,8 @@ internal fun TitleHeaderSection(
     onBackToHome: (() -> Unit)? = null,
     onToggleNotify: () -> Unit,
     onToggleFavorite: () -> Unit,
+    restorePlayFocus: Boolean,
+    onPlayFocused: () -> Unit,
     onPlayResume: (Int) -> Unit,
     onSetStatus: (String) -> Unit,
 ) {
@@ -212,22 +213,14 @@ internal fun TitleHeaderSection(
                         val seconds = position / 1000
                         val seek = if (seconds > 0) " с %d:%02d".format(seconds / 60, seconds % 60) else ""
                         val shape = RoundedCornerShape(10.dp)
-                        val isTv = rememberIsTv()
                         val playFocus = remember { FocusRequester() }
-                        var openedPlayer by rememberSaveable(animeId) { mutableStateOf(false) }
-                        if (isTv) {
-                            var restorePlay by remember { mutableStateOf(false) }
-                            ScreenPollingEffect { active ->
-                                if (active && openedPlayer) {
-                                    openedPlayer = false
-                                    restorePlay = true
-                                }
-                            }
-                            LaunchedEffect(restorePlay) {
-                                if (restorePlay) {
+                        if (restorePlayFocus) {
+                            var resumed by remember { mutableStateOf(false) }
+                            ScreenPollingEffect { resumed = it }
+                            LaunchedEffect(resumed) {
+                                if (resumed) {
                                     withFrameNanos { }
-                                    playFocus.requestFocus()
-                                    restorePlay = false
+                                    if (playFocus.requestFocus()) onPlayFocused()
                                 }
                             }
                         }
@@ -237,10 +230,7 @@ internal fun TitleHeaderSection(
                                 .tvFocusHighlight(shape)
                                 .clip(shape)
                                 .focusRequester(playFocus)
-                                .clickable {
-                                    if (isTv) openedPlayer = true
-                                    onPlayResume(episode)
-                                },
+                                .clickable { onPlayResume(episode) },
                             color = MaterialTheme.colorScheme.primaryContainer,
                             contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                             shape = shape,

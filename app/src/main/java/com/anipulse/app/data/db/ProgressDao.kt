@@ -54,8 +54,10 @@ interface ProgressDao {
     @Query("SELECT DISTINCT animeId FROM episode_progress")
     suspend fun allAnimeIds(): List<Long>
 
-    // Статистика для Профиля
+    // Чтение при старте и в профиле. Общая очередь с первым снимком карточки
+    // исключает конкурирующие запросы сразу после открытия базы на ТВ.
     @Query("SELECT COUNT(*) FROM episode_progress WHERE watched = 1")
+    @androidx.room.Transaction
     suspend fun watchedEpisodes(): Int
 
     @Query("SELECT COALESCE(SUM(CASE WHEN durationMs > 0 THEN MIN(positionMs, durationMs) ELSE MIN(positionMs, 7200000) END), 0) FROM episode_progress")

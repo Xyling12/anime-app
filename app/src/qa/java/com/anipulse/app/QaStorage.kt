@@ -78,6 +78,32 @@ internal suspend fun verifyStorageRecovery(ctx: Context) = withContext(Dispatche
     }
     check(fixtures.none { it.exists() })
     try {
+        // Остановка после создания зашифрованного файла, до появления таблиц Room.
+        val flags = net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READWRITE or
+            net.zetetic.database.sqlcipher.SQLiteDatabase.CREATE_IF_NECESSARY or
+            net.zetetic.database.sqlcipher.SQLiteDatabase.NO_LOCALIZED_COLLATORS
+        net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(
+            file.absolutePath, first.toByteArray(Charsets.UTF_8), null, flags,
+            net.zetetic.database.DatabaseErrorHandler { error("Ошибка тестовой базы") }, null,
+        ).use { db ->
+            db.execSQL("CREATE TABLE scratch (id INTEGER)")
+            db.execSQL("DROP TABLE scratch")
+            check(db.version == 0)
+            db.rawQuery("SELECT count(*) FROM sqlite_master", null).use {
+                check(it.moveToFirst() && it.getInt(0) == 0)
+            }
+        }
+        check(!isPlaintext() && DatabaseFiles.canVerifyOnOpen(file))
+        expectRejection(wrong)
+        val initialized = open(first)
+        try {
+            check(initialized.openHelper.writableDatabase.version == 5 && !isPlaintext())
+            check(initialized.progressDao().allOnce().isEmpty())
+        } finally {
+            initialized.close()
+        }
+        check(ctx.deleteDatabase(name) && fixtures.none { it.exists() })
+
         // Снимок v1 с последней подтверждённой записью ещё в WAL, как после остановки процесса.
         SQLiteDatabase.openOrCreateDatabase(source, null).use { db ->
             check(db.enableWriteAheadLogging())

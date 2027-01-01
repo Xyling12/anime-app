@@ -41,6 +41,27 @@ class DatabaseFilesTest {
     }
 
     @Test
+    fun `совместная проверка допустима только для зашифрованной базы без активных журналов`() = fixture { db ->
+        assertFalse(DatabaseFiles.canVerifyOnOpen(db))
+        db.writeBytes(source)
+        assertFalse(DatabaseFiles.canVerifyOnOpen(db))
+        db.writeBytes(result)
+        assertTrue(DatabaseFiles.canVerifyOnOpen(db))
+        val index = File(db.path + "-shm")
+        index.writeBytes(source)
+        assertFalse(DatabaseFiles.canVerifyOnOpen(db))
+        for (suffix in listOf("-wal", "-journal")) {
+            val sidecar = File(db.path + suffix)
+            sidecar.writeBytes(source)
+            assertFalse(DatabaseFiles.canVerifyOnOpen(db))
+            assertArrayEquals(source, sidecar.readBytes())
+            sidecar.writeBytes(byteArrayOf())
+            assertTrue(DatabaseFiles.canVerifyOnOpen(db))
+        }
+        assertArrayEquals(result, db.readBytes())
+    }
+
+    @Test
     fun `осиротевший журнал не допускает создания новой базы`() = fixture { db ->
         File(db.path + "-wal").writeBytes(result)
         assertTrue(runCatching { DatabaseFiles.inspect(db) }.isFailure)

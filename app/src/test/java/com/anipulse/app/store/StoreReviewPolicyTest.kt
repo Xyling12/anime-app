@@ -8,6 +8,20 @@ class StoreReviewPolicyTest {
 
     private val dayMs = 24L * 60 * 60 * 1000L
 
+    @Test fun skipHistoryForIneligibleReview() = kotlinx.coroutines.runBlocking {
+        var reads = 0
+        val now = 90 * dayMs
+        suspend fun check(age: Long, last: Long = 0L, tries: Int = 0, count: Int = 3) =
+            StoreReviewPolicy.checkBeforeReview(now - age, last, 0, tries, now) { reads++; count }
+        assertFalse(check(dayMs - 1))
+        assertFalse(check(2 * dayMs, now - dayMs))
+        assertFalse(check(2 * dayMs, tries = 3))
+        org.junit.Assert.assertEquals(0, reads)
+        assertFalse(check(dayMs, count = 2))
+        assertTrue(check(dayMs, count = 3))
+        org.junit.Assert.assertEquals(2, reads)
+    }
+
     @Test
     fun waitsUntilEnoughWatchedEpisodesAndInstallAge() {
         val now = 1_700_000_000_000L

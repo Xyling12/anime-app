@@ -11,7 +11,8 @@ object Api {
     const val PRIMARY_HOST = "anipulsetv.ru"
     const val FALLBACK_HOST = "anipulsetv.duckdns.org"
     const val FALLBACK_PORT = 8443
-    private val localQa = BuildConfig.DEBUG && BuildConfig.APPLICATION_ID == "com.anipulse.app.qa"
+    private val localQa = BuildConfig.APPLICATION_ID == "com.anipulse.app.qa" &&
+        (BuildConfig.DEBUG || BuildConfig.BUILD_TYPE == "benchmark")
     private const val QA_ORIGIN = "https://localhost:18443"
     val TRUSTED_HOSTS = if (localQa) setOf("localhost") else setOf(PRIMARY_HOST, FALLBACK_HOST)
 

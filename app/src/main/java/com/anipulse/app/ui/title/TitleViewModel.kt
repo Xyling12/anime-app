@@ -8,8 +8,6 @@ import com.anipulse.app.data.AnimeRepository
 import com.anipulse.app.data.BugReportDraft
 import com.anipulse.app.data.db.EpisodeProgress
 import com.anipulse.app.data.db.Favorite
-import com.anipulse.app.data.db.FavoriteDao
-import com.anipulse.app.data.db.ProgressDao
 import com.anipulse.app.data.download.DownloadEvent
 import com.anipulse.app.data.shikimori.ShikiAnimeDetails
 import com.anipulse.app.data.video.Dub
@@ -22,6 +20,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 import retrofit2.HttpException
@@ -33,6 +32,8 @@ data class TitleState(
     val dubs: List<Dub> = emptyList(),
     val selectedDub: Dub? = null,
     val isLoading: Boolean = true,
+    val storageReady: Boolean = false,
+    val storageFailed: Boolean = false,
     val loadingDubs: Boolean = true,
     val dubsError: String? = null,
     val missingVideoReportBusy: Boolean = false,
@@ -76,12 +77,9 @@ class TitleViewModel @Inject constructor(
     @dagger.hilt.android.qualifiers.ApplicationContext private val context: android.content.Context,
     private val repo: AnimeRepository,
     private val session: PlaybackSession,
-    private val progressDao: ProgressDao,
-    private val favoriteDao: FavoriteDao,
+    private val local: dagger.Lazy<TitleStorage>,
     private val gateway: com.anipulse.app.data.GatewayApi,
     private val settings: com.anipulse.app.data.SettingsStore,
-    private val syncRepository: com.anipulse.app.data.SyncRepository,
-    private val downloadManager: com.anipulse.app.data.download.DownloadManager,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -94,18 +92,52 @@ class TitleViewModel @Inject constructor(
     val state: StateFlow<TitleState> = _state.asStateFlow()
     private val downloadPreparations = mutableMapOf<Int, Job>()
 
+    // Справочная информация о тайтле доступна до открытия Room. Данные профиля,
+    // действия пользователя и выбор озвучки доступны только после открытия.
+    private val storage = viewModelScope.async(kotlinx.coroutines.Dispatchers.IO) {
+        try {
+            local.get()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } catch (_: LinkageError) {
+            null
+        }
+    }
+    private val syncRepository get() = local.get().syncRepository
+    private val downloadManager get() = local.get().downloadManager
+
     init {
         load()
+        viewModelScope.launch {
+            val opened = storage.await()
+            if (opened == null) {
+                _state.update { it.copy(storageFailed = true) }
+                return@launch
+            }
+            observeStorage(opened)
+        }
+    }
+
+    private fun observeStorage(opened: TitleStorage) {
         // Прогресс просмотра — реактивно (обновляется после выхода из плеера).
         viewModelScope.launch {
-            progressDao.forAnimeFlow(animeId).collect { list ->
-                _state.update { it.copy(progress = list.associateBy { p -> p.episode }) }
-            }
-        }
-        viewModelScope.launch {
-            favoriteDao.get(animeId).collect { fav ->
-                _state.update { it.copy(isFavorite = fav != null, status = fav?.status ?: "none") }
-            }
+            opened.observeTitle(animeId)
+                .catch { error ->
+                    if (error is CancellationException) throw error
+                    _state.update { it.copy(storageReady = false, storageFailed = true) }
+                }
+                .collect { (progress, favorite) ->
+                    _state.update {
+                        it.copy(
+                            progress = progress,
+                            isFavorite = favorite != null,
+                            status = favorite?.status ?: "none",
+                            storageReady = true,
+                        )
+                    }
+                }
         }
         viewModelScope.launch {
             downloadManager.downloadedList.collect { list ->
@@ -172,6 +204,7 @@ class TitleViewModel @Inject constructor(
     }
 
     fun refreshAuthState() {
+        if (!_state.value.storageReady) return
         val subscribed = animeId.toString() in settings.episodeNotifyIds
         _state.update { it.copy(episodeNotifyEnabled = subscribed) }
         val loggedIn = settings.authToken != null
@@ -422,10 +455,7 @@ class TitleViewModel @Inject constructor(
         }
         // Сначала — озвучка/субтитры, которыми пользователь уже смотрел этот тайтл;
         // иначе — в соответствии с предпочтением в настройках («озвучка» или «субтитры»).
-        val lastDubId = runCatching {
-            progressDao.forAnime(animeId).maxByOrNull { it.updatedAt }?.dubId
-        }.getOrNull()
-        val ordered = orderDubsForUser(lookup.dubs, lastDubId, settings.preferredDubType)
+        val ordered = orderAfterStorage(lookup.dubs, state) { settings.preferredDubType } ?: return
         _state.update {
             it.copy(
                 dubs = ordered,

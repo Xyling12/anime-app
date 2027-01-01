@@ -80,13 +80,16 @@ fun TitleScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+    // При прямом запуске заголовка ещё нет. Сохраняем намерение вернуть
+    // фокус в самой записи навигации, в том числе при выгрузке процесса.
+    var openedFromPlay by rememberSaveable(resumeEpisode, resumeRoomCode) { mutableStateOf(false) }
     var resumePending by rememberSaveable(resumeEpisode, resumeRoomCode) {
         mutableStateOf(resumeEpisode > 0 || resumeRoomCode.isNotBlank())
     }
     var resumeRoomPending by rememberSaveable(resumeEpisode, resumeRoomCode) {
         mutableStateOf(resumeRoomCode.takeIf { it.isNotBlank() })
     }
-    val readyToResume = !state.isLoading && !state.loadingDubs && state.dubs.isNotEmpty()
+    val readyToResume = state.storageReady && !state.isLoading && !state.loadingDubs && state.dubs.isNotEmpty()
     LaunchedEffect(resumePending, readyToResume) {
         if (resumePending && readyToResume) {
             val room = resumeRoomPending
@@ -96,13 +99,20 @@ fun TitleScreen(
                 episode = (resumeEpisode.takeIf { it > 0 } ?: 1).coerceIn(1, viewModel.episodeCount().coerceAtLeast(1)),
                 watchRoomCode = room,
             )
+            openedFromPlay = isTv
             onPlay()
         }
     }
     // При прямом старте на ТВ пропускаем тяжёлую отрисовку промежуточной
     // карточки. При ошибке, пустом списке и возврате показываем её полностью.
     val directStart = remember { resumePending }
-    if (isTv && deferTitleForPlayback(
+    if (state.storageFailed) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            androidx.compose.material3.Button(onClick = onBack) { Text("Не удалось открыть хранилище. Назад") }
+        }
+        return
+    }
+    if (!state.storageReady || isTv && deferTitleForPlayback(
             directStart, resumePending, playerOnTop, state.isLoading || state.loadingDubs,
             state.error != null || state.dubsError != null, readyToResume,
         )
@@ -300,7 +310,10 @@ fun TitleScreen(
                     }
                 },
                 onToggleFavorite = viewModel::toggleFavorite,
+                restorePlayFocus = shouldRestorePlayFocus(isTv, openedFromPlay, playerOnTop),
+                onPlayFocused = { openedFromPlay = false },
                 onPlayResume = { ep ->
+                    openedFromPlay = isTv
                     viewModel.prepareSession(ep, startOver = false)
                     onPlay()
                 },

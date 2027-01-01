@@ -59,7 +59,16 @@ data class PlayerUiState(
     val watchRoom: com.anipulse.app.data.WatchRoomDto? = null,
     val watchRoomBusy: Boolean = false,
     val watchRoomError: String? = null,
+    /** Студия самого файла. Это не предпочтение для следующей серии. */
+    val downloadedDubTitle: String? = null,
+    val progressReadFailed: Boolean = false,
 )
+
+internal fun PlayerUiState.playedDubTitle(forEpisode: Int = episode): String? {
+    if (forEpisode != episode) return null
+    if (stream?.isLocal == true) downloadedDubTitle?.takeIf { it.isNotBlank() }?.let { return it }
+    return selectedDub?.title
+}
 
 @HiltViewModel
 class PlayerViewModel @Inject constructor(
@@ -83,6 +92,11 @@ class PlayerViewModel @Inject constructor(
         if (session.animeId > 0L) session.episode
         else savedStateHandle.get<Int>("episode") ?: session.episode
         ).coerceAtLeast(1)
+    private var dubChoice = if (session.animeId > 0L) {
+        PlayerDubChoice(session.selectedDubId, null)
+    } else {
+        PlayerDubChoice(savedStateHandle["dubId"], savedStateHandle["dubTitle"])
+    }
 
     private var loadStreamJob: Job? = null
     private var loadSkipTimesJob: Job? = null
@@ -113,9 +127,7 @@ class PlayerViewModel @Inject constructor(
             totalEpisodes = session.totalEpisodes.takeIf { it > 0 } ?: (savedStateHandle.get<Int>("totalEpisodes") ?: 0),
             rating = session.rating ?: savedStateHandle.get<String>("rating"),
             dubs = session.dubs,
-            selectedDub = session.dubs.firstOrNull {
-                it.id == session.selectedDubId || it.title.equals(session.selectedDubId, ignoreCase = true)
-            } ?: session.dubs.firstOrNull(),
+            selectedDub = dubChoice.select(session.dubs),
             autoSkipOpening = settings.autoSkipOpening,
             autoSkipRecap = settings.autoSkipRecap,
             autoNextEpisode = settings.autoNextEpisode,
@@ -178,7 +190,7 @@ class PlayerViewModel @Inject constructor(
                         animeTitle = st.title,
                         episode = st.episode,
                         timeSec = safeSec,
-                        dub = st.selectedDub?.title.orEmpty(),
+                        dub = st.playedDubTitle().orEmpty(),
                         profileId = activeProfileId,
                     ),
                 )
@@ -192,15 +204,30 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    private fun rememberDub(dub: Dub?) {
+        if (dub != null) {
+            dubChoice = PlayerDubChoice(dub.id, dub.title)
+            session.selectedDubId = dub.id
+        }
+        savedStateHandle["dubId"] = dubChoice.id
+        savedStateHandle["dubTitle"] = dubChoice.title
+    }
+
+    private fun confirmStart(episode: Int, stream: EpisodeStream?) {
+        session.confirmPlayerStart(animeId, episode, stream)
+        savedStateHandle["pendingStart"] = session.pendingStart()
+    }
+
     init {
         if (animeId > 0L) {
+            session.restoreStart(animeId, initialEpisode, savedStateHandle["pendingStart"])
+            savedStateHandle["pendingStart"] = session.pendingStart()
             savedStateHandle["animeId"] = animeId
             savedStateHandle["episode"] = initialEpisode
             if (session.title.isNotBlank()) savedStateHandle["title"] = session.title
             if (session.totalEpisodes > 0) savedStateHandle["totalEpisodes"] = session.totalEpisodes
             if (session.rating != null) savedStateHandle["rating"] = session.rating
-            val initialDubId = _state.value.selectedDub?.id ?: session.selectedDubId
-            if (!initialDubId.isNullOrBlank()) savedStateHandle["dubId"] = initialDubId
+            rememberDub(_state.value.selectedDub)
         }
         loadStream()
         loadComments()
@@ -351,11 +378,13 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun retry(preservePositionMs: Long? = null) {
-        val dub = _state.value.selectedDub
-        if (dub?.source == com.anipulse.app.data.video.VideoSourceType.ANILIBRIA) {
+        val state = _state.value
+        if (state.loading) return
+        val dub = state.selectedDub
+        if (!state.progressReadFailed && dub?.source == com.anipulse.app.data.video.VideoSourceType.ANILIBRIA) {
             repo.invalidateAnilibria(dub.ref.toLongOrNull())
         }
-        loadStream(preservePositionMs = preservePositionMs, isAutoRefresh = false)
+        loadStream(preservePositionMs = state.retryPositionMs(preservePositionMs), isAutoRefresh = false)
     }
 
     private fun loadStream(preservePositionMs: Long? = null, isAutoRefresh: Boolean = false) {
@@ -369,7 +398,9 @@ class PlayerViewModel @Inject constructor(
             it.copy(
                 loading = true,
                 error = null,
+                progressReadFailed = false,
                 stream = null,
+                downloadedDubTitle = null,
                 // Быстрый повтор может вернуть тот же URL до следующего кадра Compose.
                 replayNonce = it.replayNonce + 1,
                 forcedQuality = null,
@@ -382,36 +413,40 @@ class PlayerViewModel @Inject constructor(
         }
         loadStreamJob = viewModelScope.launch {
             val s = _state.value
-            suspend fun resumeAt(): Long {
-                session.requestedPositionMs(animeId, s.episode, preservePositionMs)?.let { return it }
-                return runSuspendCatching { progressDao.get(animeId, s.episode) }.getOrNull()
-                    ?.takeUnless { it.watched }?.positionMs ?: 0L
-            }
+            suspend fun resumeAt(): Long? = resolvePlayerPosition(
+                requestedMs = session.requestedPositionMs(animeId, s.episode, preservePositionMs),
+                readProgress = { progressDao.get(animeId, s.episode) },
+                isCurrent = { generation == loadGeneration },
+                onReadFailure = {
+                    _state.update {
+                        it.copy(
+                            loading = false,
+                            progressReadFailed = true,
+                            error = "Не удалось прочитать место остановки. Повторите попытку.",
+                        )
+                    }
+                },
+            )
             val downloadedItem = downloadManager.getAllDownloaded()
                 .firstOrNull { it.animeId == animeId && it.episode == s.episode }
-            val useLocal = downloadedItem != null && (
-                s.selectedDub == null ||
-                    downloadedItem.dubTitle.isBlank() ||
-                    s.selectedDub.title.equals(downloadedItem.dubTitle, ignoreCase = true)
-                )
+            val useLocal = downloadedItem != null && dubChoice.matchesDownload(downloadedItem.dubTitle)
             val localFile = if (useLocal) {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     downloadManager.getLocalFile(animeId, s.episode)
                 }
             } else null
             if (localFile != null && localFile.exists() && localFile.length() > 0) {
-                val positionMs = resumeAt()
-                ensureActive()
-                if (generation != loadGeneration) return@launch
+                val positionMs = resumeAt() ?: return@launch
                 val localStream = EpisodeStream(
                     byQuality = mapOf(720 to localFile.canonicalPath),
                     isLocal = true,
                 )
-                session.confirmPlayerStart(animeId, s.episode, localStream)
+                confirmStart(s.episode, localStream)
                 _state.update {
                     it.copy(
                         loading = false,
                         stream = localStream,
+                        downloadedDubTitle = downloadedItem?.dubTitle,
                         skipTimes = com.anipulse.app.data.video.SkipTimes(),
                         resumePositionMs = positionMs,
                     )
@@ -452,15 +487,13 @@ class PlayerViewModel @Inject constructor(
                     return@launch
                 }
                 session.dubs = loadedDubs
-                val preferredDub = savedStateHandle.get<String>("dubId") ?: session.selectedDubId
-                val selected = loadedDubs.firstOrNull {
-                    preferredDub != null && (it.id == preferredDub || it.title.equals(preferredDub, ignoreCase = true))
-                } ?: loadedDubs.first()
+                val selected = checkNotNull(dubChoice.select(loadedDubs))
+                rememberDub(selected)
                 _state.update { it.copy(dubs = loadedDubs, selectedDub = selected) }
                 selected
             }
 
-            val positionMs = resumeAt()
+            val positionMs = resumeAt() ?: return@launch
             var missingEpMsg: String? = null
             val stream = try {
                 repo.episodeStream(dub, s.episode)
@@ -478,7 +511,7 @@ class PlayerViewModel @Inject constructor(
             ensureActive()
             if (generation != loadGeneration) return@launch
             val finalStream = stream
-            session.confirmPlayerStart(animeId, s.episode, finalStream)
+            confirmStart(s.episode, finalStream)
             _state.update {
                 if (finalStream == null) it.copy(loading = false, error = missingEpMsg ?: "Не удалось получить видео")
                 else it.copy(
@@ -572,7 +605,7 @@ class PlayerViewModel @Inject constructor(
             positionMs = position,
             durationMs = duration,
             watched = finish || position >= duration * 0.80,
-            dubId = s.selectedDub?.title ?: s.selectedDub?.id,
+            dubId = s.playedDubTitle(episode) ?: dubChoice.title?.takeIf { s.episode == episode },
             title = s.title.ifBlank { session.title },
             posterId = session.posterId.takeIf { it > 0L } ?: animeId,
             totalEpisodes = s.totalEpisodes.takeIf { it > 0 } ?: session.totalEpisodes,
@@ -591,8 +624,7 @@ class PlayerViewModel @Inject constructor(
 
     fun selectDub(dub: Dub) {
         if (dub.id == _state.value.selectedDub?.id && _state.value.error == null) return
-        savedStateHandle["dubId"] = dub.title
-        session.selectedDubId = dub.id
+        rememberDub(dub)
         _state.update { it.copy(selectedDub = dub, error = null, finishedSeason = false) }
         loadStream()
     }
@@ -603,9 +635,11 @@ class PlayerViewModel @Inject constructor(
         session.episode = episode
         session.startPositionMs = null
         session.startOver = startOver
+        savedStateHandle["pendingStart"] = session.pendingStart()
         _state.update {
             it.copy(
                 episode = episode,
+                downloadedDubTitle = null,
                 comments = emptyList(),
                 finishedSeason = false,
             )

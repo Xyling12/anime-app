@@ -1,4 +1,6 @@
 import java.io.File
+import java.security.KeyStore
+import java.security.MessageDigest
 import java.util.Properties
 
 plugins {
@@ -25,6 +27,9 @@ if (hasSigningConfig) {
 }
 
 val localQa = providers.gradleProperty("aniPulseQa").orNull == "true"
+
+val localBenchmark = providers.gradleProperty("aniPulseBenchmark").orNull == "true"
+require(!localBenchmark || !localQa) { "Выберите один режим QA" }
 
 android {
     namespace = "com.anipulse.app"
@@ -106,6 +111,25 @@ android {
             // отладочная сборка на них не запустится.
             ndk { abiFilters += listOf("x86", "x86_64") }
         }
+        if (localBenchmark) {
+            create("benchmark") {
+                initWith(getByName("release"))
+                matchingFallbacks += "release"
+                applicationIdSuffix = ".qa"
+                isDebuggable = false
+
+                // Настоящая проверка подписи, но только локальный сертификат тестового пакета.
+                val localSigning = signingConfigs.getByName("debug")
+                signingConfig = localSigning
+                val store = requireNotNull(localSigning.storeFile)
+                require(store.isFile) { "Сначала соберите локальный Direct Debug QA" }
+                val certificate = KeyStore.getInstance(store, localSigning.storePassword!!.toCharArray())
+                    .getCertificate(localSigning.keyAlias).encoded
+                val fingerprint = MessageDigest.getInstance("SHA-256").digest(certificate)
+                    .joinToString(":") { "%02X".format(it) }
+                buildConfigField("String", "RELEASE_CERT_SHA256", "\"$fingerprint\"")
+            }
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -122,9 +146,19 @@ android {
         }
     }
 
+    if (localBenchmark) {
+        sourceSets.getByName("benchmark").res.srcDir(rootProject.file("qa-report/android-local/res"))
+    }
+
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+}
+
+if (localBenchmark) {
+    androidComponents.beforeVariants(androidComponents.selector().withBuildType("benchmark")) {
+        it.enable = it.productFlavors.contains("dist" to "direct")
     }
 }
 

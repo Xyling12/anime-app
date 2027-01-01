@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.anipulse.app.BuildConfig
 import com.anipulse.app.data.db.AppDatabase
 import com.anipulse.app.data.db.ContinueHiddenDao
 import com.anipulse.app.data.db.FavoriteDao
@@ -92,6 +93,9 @@ object DatabaseModule {
         @ApplicationContext context: Context,
         settings: com.anipulse.app.data.SettingsStore,
     ): AppDatabase {
+        // Только замер на тестовом стенде. Содержимое и состояние хранилища не записываем.
+        val measure = BuildConfig.BUILD_TYPE == "benchmark" && BuildConfig.APPLICATION_ID == "com.anipulse.app.qa"
+        val started = if (measure) android.os.SystemClock.elapsedRealtime() else 0L
         val passphrase = settings.keyForDatabase(context)
         if (passphrase != null) {
             val database = try {
@@ -110,7 +114,19 @@ object DatabaseModule {
                 // На устройстве не удалось загрузить SQLCipher. Файлы оставляем до нового запуска.
                 null
             }
-            if (database != null) return database
+            if (measure) {
+                val elapsed = android.os.SystemClock.elapsedRealtime() - started
+                val main = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+                android.util.Log.println(android.util.Log.INFO, "AniPulseQA", "dbMs=$elapsed main=$main")
+            }
+            if (database != null) {
+                if (!android.os.Process.is64Bit() &&
+                    context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
+                ) {
+                    com.anipulse.app.data.db.observeTvBackground(database)
+                }
+                return database
+            }
         }
         settings.useTemporaryStorage()
         return AppDatabase.temporary(context)

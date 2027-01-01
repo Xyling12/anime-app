@@ -5,6 +5,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TitlePlaybackTransitionTest {
+    @Test fun playFocusWaitsForTvReturnAndDoesNotStealFocusAfterConsumption() {
+        assertFalse(shouldRestorePlayFocus(true, true, true))
+        assertTrue(shouldRestorePlayFocus(true, true, false))
+        assertFalse(shouldRestorePlayFocus(true, false, false))
+        assertFalse(shouldRestorePlayFocus(false, true, false))
+    }
+
     @Test fun directStartSkipsIntermediateCardUntilBack() {
         assertTrue(deferTitleForPlayback(true, true, false, true, false, false))
         assertTrue(deferTitleForPlayback(true, true, false, false, false, true))

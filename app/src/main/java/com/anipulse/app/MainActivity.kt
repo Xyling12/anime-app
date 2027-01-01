@@ -404,21 +404,23 @@ class MainActivity : ComponentActivity() {
                         }
 
                         LaunchedEffect(reauthNotice, pendingLogin, pendingCrash) {
+                            if (!com.anipulse.app.store.StoreReviewHelper.showRateInStoreAction) return@LaunchedEffect
                             if (reauthNotice || pendingLogin != null || pendingCrash != null) return@LaunchedEffect
                             delay(4_000)
                             if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@LaunchedEffect
-                            val watched = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                runCatching { progressDao.get().watchedEpisodes() }.getOrDefault(0)
-                            }
-                            if (com.anipulse.app.store.StoreReviewPolicy.shouldPromptReview(
-                                    watchedEpisodes = watched,
-                                    firstSeenAtMs = settings.firstSeenAtMs,
-                                    lastPromptAtMs = settings.lastReviewPromptAtMs,
-                                    lastAttemptAtMs = settings.lastReviewAttemptAtMs,
-                                    promptCount = settings.reviewPromptCount,
-                                    nowMs = System.currentTimeMillis(),
-                                )
+                            val eligible = com.anipulse.app.store.StoreReviewPolicy.checkBeforeReview(
+                                firstSeenAtMs = settings.firstSeenAtMs,
+                                lastPromptAtMs = settings.lastReviewPromptAtMs,
+                                lastAttemptAtMs = settings.lastReviewAttemptAtMs,
+                                promptCount = settings.reviewPromptCount,
+                                nowMs = System.currentTimeMillis(),
                             ) {
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    if (com.anipulse.app.data.ClientTelemetry.detectInstallSource(this@MainActivity) == "yandex_tv") 0
+                                    else runCatching { progressDao.get().watchedEpisodes() }.getOrDefault(0)
+                                }
+                            }
+                            if (eligible && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                                 com.anipulse.app.store.StoreReviewHelper.maybeRequestReview(
                                     activity = this@MainActivity,
                                     onPromptAttempted = { settings.lastReviewAttemptAtMs = System.currentTimeMillis() },
