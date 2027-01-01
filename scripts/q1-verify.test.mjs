@@ -3,9 +3,50 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkDrill, drillFiles } from './q2-restore-drill.mjs';
 import { buildQ1Plan, executeQ1Plan, parseQ1Args, runCheckedStep, checkTestEvents, checkPlaywrightReport, webBuildState, readBotCounts, r2Cases } from './q1-verify.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+
+test('Ежемесячное восстановление включает все серверные проверки возврата и сроков', () => {
+  const plan = buildQ1Plan();
+  const files = drillFiles(plan);
+  assert.ok(files.length >= 13);
+  for (const omitted of ['q2-reconciliation-restore', 'family-profile-conflict', 'moderation']) {
+    const partial = plan.map(s => ({ ...s, cmd: s.cmd.filter(f => f !== 'server/tests/' + omitted + '.test.js') }));
+    assert.throws(() => drillFiles(partial), /Нет обязательного файла/);
+  }
+  assert.equal(files.length, new Set(files).size);
+  assert.ok(files.every(f => f.startsWith('server/tests/')));
+  const replay = plan.find(s => s.name === 'q2-deletion-replay');
+  replay.cmd.push('server/tests/another-restore.test.js');
+  assert.ok(drillFiles(plan).includes('server/tests/another-restore.test.js'));
+  replay.cmd.push('server/tests/nested/restore.test.js');
+  assert.throws(() => drillFiles(plan));
+  replay.cmd.pop();
+  replay.skip = true;
+  assert.throws(() => drillFiles(plan));
+});
+
+test('Ежемесячное восстановление требует успешные тесты из каждого файла', () => {
+  const files = drillFiles();
+  const events = files.map(file => ({
+    name: 'Проверка', state: 'pass', depth: 0, location: file.split('/').pop() + ':10',
+  }));
+  const reconciliation = events.find(e => e.location.startsWith('q2-reconciliation-restore.'));
+  reconciliation.name = 'Q2: повторное восстановление в чистый каталог сохраняет сверку привязок';
+  events.push({ ...reconciliation, name: 'Q2: повреждённая отметка сверки в архиве останавливает проверку' });
+  assert.equal(checkDrill(events, files).ok, true);
+  assert.equal(checkDrill([...events, reconciliation], files).ok, false);
+  for (const row of events) {
+    const rest = events.filter(e => e !== row);
+    assert.equal(checkDrill(rest, files).ok, false);
+    assert.equal(checkDrill([...rest, { ...row, fileOnly: true }], files).ok, false);
+    for (const state of ['skip', 'fail']) {
+      assert.equal(checkDrill([...events, { ...row, state }], files).ok, false);
+    }
+  }
+});
 
 function tempStep(t) {
   const parent = join(root, 'qa-report');

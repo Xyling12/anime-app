@@ -313,7 +313,8 @@ test('Plus subscription payment, anti-tamper sum, themes, banner upload, moments
   assert.equal(replayRes.status, 410);
 
   // sync-state и user-card возвращают привязанного пользователя
-  const syncState = await api('/alapi/internal/tg/sync-state', 'GET', null, null, { 'x-anipulse-edge-secret': edgeSecret });
+  const fullState = () => api('/alapi/internal/tg/sync-state', 'GET', null, null, { 'x-anipulse-edge-secret': edgeSecret });
+  const syncState = await fullState();
   assert.equal(syncState.status, 200);
   assert.equal(syncState.body.linkedUsers.length, 1);
   assert.equal(syncState.body.linkedUsers[0].tag, 'Хранитель');
@@ -337,6 +338,21 @@ test('Plus subscription payment, anti-tamper sum, themes, banner upload, moments
   assert.ok(fresh.body.linkedUsers[0].linkRevision);
   assert.equal(fresh.body.linkedUsers[0].linkRevision, syncState.body.linkedUsers[0].linkRevision);
   assert.equal(fresh.body.linkedUsers[0].plusActive, true);
+
+  // В сводке участвуют только те, кто оставил имя открытым. Для доставки имя не требуется.
+  assert.ok(syncState.body.weeklyNewMembers.some(row => row.nick === 'PlusViewer'));
+  assert.ok(!Object.hasOwn(syncState.body.linkedUsers[0], 'nick'));
+  assert.deepEqual(syncState.body.linkedUsers[0], fresh.body.linkedUsers[0]);
+  const visibility = hideName => api('/alapi/profile/supporter', 'POST', { hideName }, tokenFree);
+  assert.equal((await visibility(true)).status, 200);
+  const hidden = await fullState();
+  assert.equal(hidden.status, 200);
+  assert.ok(!JSON.stringify(hidden.body).includes('PlusViewer'));
+  assert.deepEqual(hidden.body.linkedUsers, syncState.body.linkedUsers);
+  assert.deepEqual((await lookup(selected)).body.linkedUsers, hidden.body.linkedUsers);
+  assert.equal((await visibility(false)).status, 200);
+  assert.ok((await fullState()).body.weeklyNewMembers.some(row => row.nick === 'PlusViewer'));
+
   const gate = path.join(data, 'bot-reconciliation-required.flag');
   fs.writeFileSync(gate, '{}');
   try { assert.equal((await lookup(selected)).status, 503); } finally { fs.unlinkSync(gate); }

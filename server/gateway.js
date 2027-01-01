@@ -5196,7 +5196,6 @@ async function handleInternalTg(req, res) {
 
       linkedUsers.push({
         userId: u.id,
-        ...(single ? {} : { nick: u.nick }),
         telegramId: Number(u.telegramId),
         linkRevision: u.botLinkRevision || null,
         tag: banned ? '' : info.tgTag,

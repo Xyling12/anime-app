@@ -129,7 +129,8 @@ export function buildQ1Plan(opts = {}) {
     {
       name: 'r1-backup-restore',
       cwd: appRoot,
-      cmd: [process.execPath, '--test', 'server/tests/q1-backup-restore-r1.test.js'],
+      cmd: [process.execPath, '--test', 'server/tests/q1-backup-restore-r1.test.js',
+        'server/tests/backup.test.js', 'server/tests/q2-backup-retention.test.js'],
     },
     {
       name: 'q2-deletion-replay',

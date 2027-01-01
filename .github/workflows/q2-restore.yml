@@ -24,23 +24,4 @@ jobs:
           QA_OFFLINE: '1'
         run: |
           set -euo pipefail
-          report="$RUNNER_TEMP/restore.tap"
-          trap 'rm -f -- "$report"' EXIT
-          rc=0
-          node --require ./scripts/q1-local.cjs --test --test-concurrency=1 --test-reporter=tap \
-            server/tests/q1-backup-restore-r1.test.js \
-            server/tests/ops-backup-drill.test.js \
-            server/tests/q2-deletion-replay.test.js \
-            server/tests/q2-data-retention.test.js \
-            server/tests/q2-report-retention.test.js \
-            server/tests/q2-backup-retention.test.js \
-            server/tests/q2-recovery-delivery.test.js \
-            server/tests/q2-restore-startup.test.js \
-            server/tests/backup-integrity.test.js \
-            server/tests/backup.test.js > "$report" 2>&1 || rc=$?
-          grep -E '^# (tests|pass|fail|skipped|todo|cancelled) [0-9]+$' "$report" | tee -a "$GITHUB_STEP_SUMMARY"
-          test "$rc" = 0
-          grep -Eq '^# pass [1-9][0-9]*$' "$report"
-          for counter in fail skipped todo cancelled; do
-            grep -Eq "^# $counter 0$" "$report"
-          done
+          node scripts/q2-restore-drill.mjs | tee -a "$GITHUB_STEP_SUMMARY"
