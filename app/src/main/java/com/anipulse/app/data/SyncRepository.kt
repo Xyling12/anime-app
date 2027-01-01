@@ -293,6 +293,10 @@ class SyncRepository @Inject constructor(
 
     /** Отправляем только текущий слот. В отличие от syncAll, никогда не меняем владельца. */
     internal suspend fun syncBeforeLogout(current: () -> Boolean, finish: () -> Unit) = mutex.withLock {
+        syncBeforeLogoutLocked(current, finish)
+    }
+
+    private suspend fun syncBeforeLogoutLocked(current: () -> Boolean, finish: () -> Unit) {
         check(current())
         val token = checkNotNull(settings.authToken)
         val scope = checkOwner(token)
@@ -304,6 +308,78 @@ class SyncRepository @Inject constructor(
             merge = { merge(token, it) },
             finish = finish,
         )
+    }
+
+    /** Сначала проверяем владельца Room и отправляем его данные строго со старой сессией.
+     * В finish уже удерживаются mutex и очередь истории. Не входим в них повторно. */
+    internal suspend fun finishLogin(
+        origin: LoginOrigin,
+        incoming: String,
+        verifiedOwner: Long? = null,
+        sameOwnerOnly: Boolean = false,
+        confirmExpired: (suspend () -> Boolean)? = null,
+        committed: (LoginResult) -> Unit = {},
+    ): LoginResult = withContext(Dispatchers.IO) {
+        val next = incoming.substringBefore('.').toLongOrNull() ?: return@withContext LoginResult.Changed
+        if (next <= 0L || (verifiedOwner != null && verifiedOwner != next)) return@withContext LoginResult.Changed
+        val current = { origin.matches(settings.authToken, localDataChanges.revisions.value.account) }
+        try {
+            // После 401 старый сеанс недоступен. Не держим блокировки, пока человек принимает решение.
+            suspend fun expiredState(scope: SyncScope) = Triple(
+                scope, snapshot(scope.profileId), deletions.pending(scope.ownerId, scope.profileId),
+            )
+            val expired = if (!sameOwnerOnly && confirmExpired != null && settings.authToken == null && current()) {
+                mutex.withLock {
+                    val scope = localScope()
+                    if (scope.ownerId > 0L && scope.ownerId != next && current()) {
+                        historyWrites.exclusive { expiredState(scope) }
+                    } else null
+                }
+            } else null
+            if (expired != null && confirmExpired?.invoke() != true) return@withContext LoginResult.Unsaved
+            mutex.withLock {
+                if (!current()) return@withLock LoginResult.Changed
+                val old = settings.authToken
+                val active = old?.substringBefore('.')?.toLongOrNull()
+                val scope = localScope()
+                val local = scope.ownerId
+                val previous = local.takeIf { it != 0L } ?: active ?: 0L
+                if ((old != null && active != previous) || (sameOwnerOnly && active != next)) {
+                    return@withLock LoginResult.Changed
+                }
+                suspend fun install() = guardLoginSwitch(
+                    previousOwner = previous,
+                    nextOwner = next,
+                    authenticated = old != null,
+                    discardConfirmed = expired != null,
+                    current = current,
+                    protect = { finish -> syncBeforeLogoutLocked(current, finish) },
+                    commit = { switching ->
+                        synchronized(settings) {
+                            if (!current()) return@synchronized false
+                            if (switching) {
+                                if (!settings.clearAuth()) return@synchronized false
+                                db.clearAllTables()
+                                PlayerUiPrefs.setLastSyncOwnerUserId(context, 0L)
+                                PlayerUiPrefs.clearAccountScopedData(context)
+                            }
+                            settings.persistSession(incoming)
+                        }
+                    },
+                )
+                val result = if (expired == null) install() else historyWrites.exclusive {
+                    if (old != null || expiredState(scope) != expired) LoginResult.Changed else install()
+                }
+                // Запускаем завершение входа до возврата на UI. Activity может закрыться
+                // в промежутке между успешной записью сеанса и возобновлением на Main.
+                if (result.error == null) committed(result)
+                result
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            LoginResult.Failed
+        }
     }
 
     /** Очистка после явного выхода. При 401 сюда не попадаем. */

@@ -382,18 +382,12 @@ class ProfileViewModel @Inject constructor(
      * чтобы данные аккаунта A не перетекли в аккаунт B.
      */
     @OptIn(coil.annotation.ExperimentalCoilApi::class)
-    private suspend fun clearAccountPrefsIfSwitchingUser(newToken: String): Boolean {
-        val newUserId = newToken.substringBefore('.').toLongOrNull()?.takeIf { it > 0L } ?: 0L
-        val prevOwner = com.anipulse.app.data.PlayerUiPrefs.getLastSyncOwnerUserId(context)
-            .takeIf { it > 0L }
-            ?: settings.authToken?.substringBefore('.')?.toLongOrNull()?.takeIf { it > 0L }
-            ?: 0L
-        if (newUserId > 0L && prevOwner != 0L && prevOwner != newUserId) {
-            if (!settings.clearAccountEpisodes()) return false
-            settings.clearRecentSearches()
-            settings.avatarId = 0
-            settings.authAdmin = false
-            com.anipulse.app.data.PlayerUiPrefs.clearAccountScopedData(context)
+    private suspend fun acceptLogin(origin: com.anipulse.app.data.LoginOrigin, newToken: String): String? {
+        val result = syncRepository.finishLogin(
+            origin, newToken, confirmExpired = com.anipulse.app.data.ExpiredLoginPrompt::ask,
+        )
+        if (result.error != null) return result.error
+        if (result == com.anipulse.app.data.LoginResult.Switched) {
             if (!com.anipulse.app.data.StorageHealth.temporary.value) {
                 com.anipulse.app.notify.NotifyWorker.syncSchedule(context)
                 runCatching { context.deleteSharedPreferences("anipulse_notify_state") }
@@ -410,7 +404,7 @@ class ProfileViewModel @Inject constructor(
                 runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(context) }
             }
         }
-        return true
+        return if (settings.authToken == newToken) null else com.anipulse.app.data.LoginResult.Changed.error
     }
 
     init {
@@ -502,20 +496,17 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
-    private suspend fun saveSession(value: String): Boolean =
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            settings.persistSession(value)
-        }
-
     private fun authCall(call: suspend () -> com.anipulse.app.data.AuthResponse) {
+        val origin = com.anipulse.app.data.LoginOrigin.capture(settings)
         _state.update { it.copy(authBusy = true, authError = null) }
         viewModelScope.launch {
             val resp = runCatching { call() }.getOrElse { e ->
                 com.anipulse.app.data.AuthResponse(error = extractHttpError(e) ?: "Ошибка сети")
             }
             if (resp.token != null) {
-                if (!clearAccountPrefsIfSwitchingUser(resp.token) || !saveSession(resp.token)) {
-                    _state.update { it.copy(authBusy = false, authError = "Не удалось сохранить вход на устройстве") }
+                val error = acceptLogin(origin, resp.token)
+                if (error != null) {
+                    _state.update { it.copy(authBusy = false, authError = error) }
                     return@launch
                 }
                 settings.authNick = resp.nick
@@ -759,6 +750,7 @@ class ProfileViewModel @Inject constructor(
 
     fun startTvQrLogin() {
         tvQrPollJob?.cancel()
+        val origin = com.anipulse.app.data.LoginOrigin.capture(settings)
         _state.update { it.copy(tvQrBusy = true, tvQrError = null, tvQrCode = null, tvQrUrl = null) }
         tvQrPollJob = viewModelScope.launch {
             val res = runCatching { gateway.requestTvLoginCode() }.getOrElse { e ->
@@ -805,9 +797,10 @@ class ProfileViewModel @Inject constructor(
                     "approved" -> {
                         val token = poll.token
                         if (!token.isNullOrBlank()) {
-                            if (!clearAccountPrefsIfSwitchingUser(token) || !saveSession(token)) {
+                            val error = acceptLogin(origin, token)
+                            if (error != null) {
                                 _state.update { it.copy(tvQrBusy = false, tvQrCode = null, tvQrUrl = null,
-                                    tvQrError = "Не удалось сохранить вход на телевизоре") }
+                                    tvQrError = error) }
                                 return@launch
                             }
                             settings.authNick = poll.nick
@@ -932,6 +925,7 @@ class ProfileViewModel @Inject constructor(
             _state.update { it.copy(bindEmailError = "Пароль: от 8 до 128 символов") }
             return
         }
+        val origin = com.anipulse.app.data.LoginOrigin.capture(settings)
         _state.update { it.copy(bindEmailBusy = true, bindEmailError = null, bindEmailSuccess = null) }
         viewModelScope.launch {
             runCatching {
@@ -943,7 +937,8 @@ class ProfileViewModel @Inject constructor(
                 if (!resp.ok || resp.token.isNullOrBlank() || resp.email.isNullOrBlank()) {
                     _state.update { it.copy(bindEmailBusy = false, bindEmailError = resp.error ?: "Не удалось привязать почту") }
                 } else {
-                    if (!saveSession(resp.token)) {
+                    if (settings.authToken != token ||
+                        syncRepository.finishLogin(origin, resp.token, sameOwnerOnly = true).error != null) {
                         _state.update { it.copy(bindEmailBusy = false, bindEmailError = "Войдите снова, чтобы обновить сессию") }
                         return@launch
                     }

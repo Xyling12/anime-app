@@ -2,6 +2,8 @@ package com.anipulse.app
 
 import android.content.Context
 import com.anipulse.app.data.Api
+import com.anipulse.app.data.LoginOrigin
+import com.anipulse.app.data.LoginResult
 import com.anipulse.app.data.StorageHealth
 import com.anipulse.app.data.PlayerUiPrefs
 import com.anipulse.app.data.historyWrites
@@ -55,15 +57,19 @@ internal suspend fun verifySyncProbe(context: Context, step: String) {
     fun health(): JSONObject = fixture("health").also {
         check(it.getBoolean("offline") && it.getInt("sandboxPort") == 18099 && it.getInt("frontPort") == 3005)
     }
-    suspend fun login(role: String) {
+    fun fixtureSession(role: String): Pair<String, String> {
         health()
         var session = ""
         val body = fixture("session?role=" + role) { response ->
             session = response.getHeaderField("Set-Cookie").substringBefore(';').substringAfter("anipulse_session=", "")
         }
         check(body.getString("role") == role && session.isNotBlank())
+        return session to body.getString("nick")
+    }
+    suspend fun login(role: String) {
+        val (session, nick) = fixtureSession(role)
         check(settings.persistSession(session))
-        settings.authNick = body.getString("nick")
+        settings.authNick = nick
         check(settings.authToken == session)
         sync.syncAll()
         check(settings.authToken == session)
@@ -110,6 +116,72 @@ internal suspend fun verifySyncProbe(context: Context, step: String) {
     }
     when (step) {
         "seed" -> { login("plus"); mainAt(615000L) }
+        "loginSwitch" -> {
+            mainAt(615000L)
+            val first = checkNotNull(settings.authToken)
+            val second = fixtureSession("regular").first
+            fun origin() = LoginOrigin.capture(settings)
+            val old = checkNotNull(progress.get(52991, 2))
+            val next = old.copy(positionMs = 675000L, updatedAt = maxOf(old.updatedAt + 1, System.currentTimeMillis()))
+            historyWrites.exclusive {
+                checkNotNull(sync.savePlayback(localDataChanges.revisions.value, next, finish = false))
+            }
+            val stale = origin()
+            settings.expireSession(first) {}
+            check(sync.finishLogin(stale, second, 1L) == LoginResult.Changed)
+            var asked = false
+            check(sync.finishLogin(origin(), second, 1L, confirmExpired = {
+                asked = true
+                false
+            }) == LoginResult.Unsaved)
+            check(asked)
+            check(settings.authToken == null)
+            mainAt(675000L)
+            check(sync.finishLogin(origin(), first, 2L) == LoginResult.Saved)
+            check(sync.finishLogin(origin(), second, sameOwnerOnly = true) == LoginResult.Changed)
+            var committed = false
+            check(sync.finishLogin(origin(), second, 1L, committed = {
+                committed = it == LoginResult.Switched && settings.authToken == second
+            }) == LoginResult.Switched)
+            check(committed)
+            check(progress.allOnce().isEmpty() && favorites.allOnce().isEmpty())
+            sync.syncAll()
+            check(queue.scope() == SyncScope(1, "main"))
+            check(progress.get(52991, 2) == null && progress.get(52991, 1)?.positionMs == 420000L)
+            check(sync.finishLogin(origin(), first, 2L) == LoginResult.Switched)
+            sync.syncAll()
+            mainAt(675000L)
+        }
+        // Одна песочница на два устройства. Второе получает запись первого только по сети.
+        "logoutPhoneOffline", "logoutTvOffline", "logoutPhoneRetry", "logoutTvRetry" -> {
+            val phone = step.startsWith("logoutPhone")
+            val offline = step.endsWith("Offline")
+            val from = if (phone) 615000L else 675000L
+            val to = from + 60000L
+            mainAt(if (offline) from else to)
+            val session = checkNotNull(settings.authToken)
+            val revision = localDataChanges.revisions.value
+            if (offline) {
+                val old = checkNotNull(progress.get(52991, 2))
+                val next = old.copy(positionMs = to, updatedAt = maxOf(old.updatedAt + 1, System.currentTimeMillis()))
+                historyWrites.exclusive { checkNotNull(sync.savePlayback(revision, next, finish = false)) }
+            }
+            var finished = false
+            val guard = com.anipulse.app.ui.profile.LogoutGuard()
+            val current = { settings.authToken == session && localDataChanges.revisions.value == revision }
+            guard.request(current, { finish -> sync.syncBeforeLogout(current, finish) }, { finished = true })
+            if (offline) {
+                check(guard.step.value == com.anipulse.app.ui.profile.LogoutStep.ConfirmDiscard)
+                guard.decide(false)
+            }
+            // Заменяем только финальную очистку, чтобы отдельно проверить результат на другом клиенте.
+            check(finished == !offline && guard.step.value == null && current())
+            mainAt(to)
+        }
+        "logoutReadPhone", "logoutReadTv", "logoutMain" -> {
+            if (step == "logoutMain") sync.switchFamilyProfile("main") else sync.syncAll()
+            mainAt(if (step == "logoutReadPhone") 675000L else 735000L)
+        }
         // Одноразовая QA на физическом устройстве. Стенд изолирован, проверка начинается
         // без сеанса и не удаляет данные на сервере до возвращения прежнего владельца.
         "searchStart" -> {

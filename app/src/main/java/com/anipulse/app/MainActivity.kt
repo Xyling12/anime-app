@@ -39,7 +39,11 @@ import com.anipulse.app.ui.common.tvFocusHighlight
 import com.anipulse.app.ui.theme.AnimeLibTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import dagger.hilt.android.AndroidEntryPoint
+import com.anipulse.app.data.LoginOrigin
+import com.anipulse.app.data.LoginResult
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -62,7 +66,7 @@ class MainActivity : ComponentActivity() {
     private var storeUpdateHelper: com.anipulse.app.store.StoreUpdateHelper? = null
     /** После обмена одноразового App Link-кода токен дополнительно проверяется через /auth/me
      * и сохраняется только после явного подтверждения пользователя. */
-    private var pendingLogin by mutableStateOf<Pair<String, com.anipulse.app.data.MeResponse>?>(null)
+    private var pendingLogin by mutableStateOf<Triple<String, com.anipulse.app.data.MeResponse, LoginOrigin>?>(null)
     private var pendingEpisodeNotice by mutableStateOf<String?>(null)
     private var pendingWidgetAnimeId by mutableStateOf<Long?>(null)
     private var pendingWidgetEpisode by mutableStateOf<Int?>(null)
@@ -190,7 +194,8 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                if (reauthNotice || pendingLogin != null || pendingCrash != null || rustoreUpdateDownloaded) {
+                val expiredSwitch by com.anipulse.app.data.ExpiredLoginPrompt.pending.collectAsState()
+                if (reauthNotice || pendingLogin != null || pendingCrash != null || rustoreUpdateDownloaded || expiredSwitch != null) {
                     val savedAccent by com.anipulse.app.data.PlayerUiPrefs.accentThemeFlow.collectAsState()
                     val previewAccent by com.anipulse.app.data.PlayerUiPrefs.previewAccentFlow.collectAsState()
                     val activeAccent = previewAccent ?: savedAccent
@@ -223,7 +228,33 @@ class MainActivity : ComponentActivity() {
                             )
                         }
 
-                        pendingLogin?.let { (token, me) ->
+                        expiredSwitch?.let { answer ->
+                            AlertDialog(
+                                onDismissRequest = { answer.complete(false) },
+                                title = { Text("Сменить аккаунт без сохранения?") },
+                                text = {
+                                    Text("Срок прежнего входа истёк. Чтобы сохранить прогресс, отмените смену и войдите в прежний аккаунт. Если продолжить, несохранённые изменения на этом устройстве будут удалены.")
+                                },
+                                confirmButton = {
+                                    val cancelFocus = remember(answer) { FocusRequester() }
+                                    LaunchedEffect(cancelFocus) {
+                                        androidx.compose.runtime.withFrameNanos {}
+                                        runCatching { cancelFocus.requestFocus() }
+                                    }
+                                    TextButton(
+                                        onClick = { answer.complete(false) },
+                                        modifier = Modifier.focusRequester(cancelFocus).tvFocusHighlight(RoundedCornerShape(8.dp)),
+                                    ) { Text("Отмена") }
+                                },
+                                dismissButton = {
+                                    TextButton(
+                                        onClick = { answer.complete(true) },
+                                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
+                                    ) { Text("Войти без сохранения") }
+                                },
+                            )
+                        }
+                        pendingLogin?.let { (token, me, origin) ->
                             val nick = me.nick.orEmpty()
                             AlertDialog(
                                 onDismissRequest = { pendingLogin = null },
@@ -236,7 +267,7 @@ class MainActivity : ComponentActivity() {
                                     TextButton(
                                         onClick = {
                                             pendingLogin = null
-                                            commitOAuthLogin(token, me)
+                                            commitOAuthLogin(token, me, origin)
                                         },
                                         modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
                                     ) { Text("Войти") }
@@ -487,22 +518,23 @@ class MainActivity : ComponentActivity() {
 
     private fun exchangeAndPromptLogin(code: String) {
         if (!isValidOAuthCode(code)) return
+        val origin = LoginOrigin.capture(settings)
         lifecycleScope.launch {
             val response = runCatching {
                 gateway.exchangeOAuthCode(com.anipulse.app.data.OAuthCodeRequest(code))
             }.getOrNull()
             val token = response?.token
-            if (token != null) validateAndPromptLogin(token)
+            if (token != null) validateAndPromptLogin(token, origin)
             else Toast.makeText(this@MainActivity, "Ссылка входа уже использована или устарела", Toast.LENGTH_LONG).show()
         }
     }
 
     /** Токен подтверждается сервером (не доверяем query-параметру nick) до показа диалога входа. */
-    private fun validateAndPromptLogin(token: String) {
+    private fun validateAndPromptLogin(token: String, origin: LoginOrigin) {
         lifecycleScope.launch {
             val me = runCatching { gateway.me("Bearer $token") }.getOrNull()
             if (me?.nick != null) {
-                pendingLogin = token to me
+                pendingLogin = Triple(token, me, origin)
             } else {
                 Toast.makeText(this@MainActivity, "Не удалось войти — ссылка недействительна", Toast.LENGTH_LONG).show()
             }
@@ -510,39 +542,35 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Атомарная фиксация OAuth-входа: при прямой смене аккаунта A -> B целиком
-     * выполняется в независимом NonCancellable-контексте (переживает пересоздание/закрытие
-     * Activity), полностью очищает локальные данные/кэши прежнего пользователя и только
-     * затем записывает новый токен и запускает syncAll().
+     * Сначала ждём подтверждения истории прежнего владельца. Только завершение уже
+     * подтверждённого входа и очистка кешей переживают пересоздание Activity.
      */
-    @OptIn(coil.annotation.ExperimentalCoilApi::class)
-    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    private fun commitOAuthLogin(token: String, me: com.anipulse.app.data.MeResponse) {
-        val appCtx = applicationContext
-        val nick = me.nick.orEmpty()
-        val newUserId = me.userId.takeIf { it > 0L }
-            ?: token.substringBefore('.').toLongOrNull()?.takeIf { it > 0L }
-            ?: 0L
-        val prevOwner = com.anipulse.app.data.PlayerUiPrefs.getLastSyncOwnerUserId(appCtx)
-            .takeIf { it > 0L }
-            ?: settings.authToken?.substringBefore('.')?.toLongOrNull()?.takeIf { it > 0L }
-            ?: 0L
-        val switchingAccount = newUserId > 0L && prevOwner != 0L && prevOwner != newUserId
-
-        if (switchingAccount) {
-            settings.clearAuth()
-            com.anipulse.app.data.PlayerUiPrefs.clearAccountScopedData(appCtx)
-            if (!com.anipulse.app.data.StorageHealth.temporary.value) {
-                com.anipulse.app.notify.NotifyWorker.syncSchedule(appCtx)
-                runCatching { appCtx.deleteSharedPreferences("anipulse_notify_state") }
+    private fun commitOAuthLogin(token: String, me: com.anipulse.app.data.MeResponse, origin: LoginOrigin) {
+        lifecycleScope.launch {
+            val result = syncRepository.get().finishLogin(
+                origin, token, me.userId,
+                confirmExpired = com.anipulse.app.data.ExpiredLoginPrompt::ask,
+                committed = { completeOAuthLogin(token, me, it == LoginResult.Switched) },
+            )
+            if (result.error != null) {
+                Toast.makeText(this@MainActivity, result.error, Toast.LENGTH_LONG).show()
+                return@launch
             }
         }
+    }
 
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun completeOAuthLogin(token: String, me: com.anipulse.app.data.MeResponse, switchingAccount: Boolean) {
+        val appCtx = applicationContext
+        val nick = me.nick.orEmpty()
         OAUTH_COMMIT_SCOPE.launch(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+            if (settings.authToken != token) return@launch
             if (switchingAccount) {
-                runCatching { syncRepository.get().clearLocalData() }
                 runCatching { coil.Coil.imageLoader(appCtx).memoryCache?.clear() }
                 if (!com.anipulse.app.data.StorageHealth.temporary.value) {
+                    com.anipulse.app.notify.NotifyWorker.syncSchedule(appCtx)
+                    runCatching { appCtx.deleteSharedPreferences("anipulse_notify_state") }
                     runCatching { okHttpClient.get().cache?.evictAll() }
                     runCatching { coil.Coil.imageLoader(appCtx).diskCache?.clear() }
                     runCatching { videoCache.get().clear() }
@@ -550,18 +578,13 @@ class MainActivity : ComponentActivity() {
                     runCatching { downloadManager.get().cancelAllActiveDownloads() }
                 }
             }
-            if (!settings.persistSession(token)) {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                    if (!isFinishing && !isDestroyed) {
-                        Toast.makeText(this@MainActivity, "Не удалось сохранить вход на устройстве", Toast.LENGTH_LONG).show()
-                    }
-                }
-                return@launch
+            synchronized(settings) {
+                if (settings.authToken != token) return@launch
+                settings.authNick = nick
+                settings.authEmail = me.email
+                settings.avatarId = me.avatar
+                settings.authAdmin = me.admin
             }
-            settings.authNick = nick
-            settings.authEmail = me.email
-            settings.avatarId = me.avatar
-            settings.authAdmin = me.admin
             runCatching { appCtx.sendBroadcast(Intent(ACTION_AUTH_CHANGED).setPackage(appCtx.packageName)) }
             runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(appCtx) }
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {

@@ -130,7 +130,7 @@ test('q1-verify не включает Gradle, APK, выкладку и внеш�
   assert.ok(collection.cmd.includes('e2e/05-plus-support-wave3.spec.ts'));
   assert.ok(collection.cmd.includes('e2e/15-q2-cross-client-sync.spec.ts'));
   const kodik = steps.find(s => s.name === 'kodik-browser-e2e');
-  assert.deepEqual(kodik.requiredIds, ['15.1', '15.2', '16.1', '16.2']);
+  assert.deepEqual(kodik.requiredIds, ['15.1', '15.2', '16.1', '16.2', '16.3']);
   assert.ok(kodik.cmd.includes('e2e/16-player-start.spec.ts'));
   assert.ok(steps.find(s => s.name === 'video-stream-errors').cmd.includes('scripts/player-hls-recovery.test.mjs'));
   assert.ok(steps.find(s => s.name === 'video-stream-errors').cmd.includes('scripts/player-source-revision.test.mjs'));

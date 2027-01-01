@@ -233,7 +233,7 @@ export function buildQ1Plan(opts = {}) {
     browserCheck('profile-browser-e2e', ['14-profile-operations', '17-logout-sync'], ['14.1', '17.1', '17.2'], ['laptop', 'mobile-small']),
     browserCheck('collection-browser-e2e', ['05-plus-support-wave3', '15-q2-cross-client-sync'],
       ['14.2', '14.3'], ['laptop', 'mobile-small'], '14[.][23] '),
-    browserCheck('kodik-browser-e2e', ['15-kodik-retry', '16-player-start'], ['15.1', '15.2', '16.1', '16.2'], ['laptop', 'mobile-small']),
+    browserCheck('kodik-browser-e2e', ['15-kodik-retry', '16-player-start'], ['15.1', '15.2', '16.1', '16.2', '16.3'], ['laptop', 'mobile-small']),
     {
       name: 'bot-preflight-offline',
       cwd: botRoot,
