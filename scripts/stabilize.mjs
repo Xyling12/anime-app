@@ -1,7 +1,7 @@
 // Локальная проверка трёх соседних репозиториев. Без выкладки и смены версии.
 import { spawnSync } from "node:child_process";
-import { checkTestEvents } from "./q1-verify.mjs";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { checkTestEvents, networkSummary } from "./q1-verify.mjs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -11,7 +11,7 @@ const parent = dirname(app);
 const web = join(parent, "anipulse-web");
 const reports = join(app, "qa-report", "stabilization");
 
-export function plan(mode) {
+export function plan(mode, env = process.env) {
   if (!["check", "verify"].includes(mode)) throw new Error("Команда: node scripts/stabilize.mjs [check|verify]");
   const ps = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass"];
   const preflight = [...ps, "-File", join(app, "scripts/preflight.ps1")];
@@ -21,7 +21,9 @@ export function plan(mode) {
   ];
   if (mode === "verify") steps.push(
     ["unit", app, [...preflight, "-RunTests"]],
-    ["web-build", web, [...ps, "-Command", "pnpm.cmd run build; exit $LASTEXITCODE"]],
+    ["web-build", web, env.QA_OFFLINE === "1"
+      ? [process.execPath, "scripts/qa-offline-build.mjs"]
+      : [...ps, "-Command", "pnpm.cmd run build; exit $LASTEXITCODE"]],
     ["web-regression", web, [...ps, "-Command", "pnpm.cmd run test:regression; exit $LASTEXITCODE"]],
   );
   return steps;
@@ -96,6 +98,14 @@ export function regressionSummary(file) {
   }
 }
 
+export function offlineStep(log, offset, name) {
+  const contents = existsSync(log) ? readFileSync(log, "utf8") : "";
+  const counts = networkSummary(contents.slice(offset));
+  // Предварительная проверка PowerShell может завершиться без запуска Node.
+  const ok = contents.length >= offset && !counts.blocked && (name === "baseline" || counts.nodes > 0);
+  return { ok, counts, offset: contents.length };
+}
+
 function main() {
   const mode = process.argv[2] ?? "check";
   const steps = plan(mode);
@@ -109,6 +119,7 @@ function main() {
   mkdirSync(tmp);
   const env = { ...localTestEnv(process.env, dir), TEMP: tmp, TMP: tmp, TMPDIR: tmp, NEXT_TELEMETRY_DISABLED: "1",
     PYTHONPYCACHEPREFIX: join(tmp, "pycache"), PYTEST_ADDOPTS: "-p no:cacheprovider" };
+  let offset = 0;
   const save = results => writeFileSync(file, JSON.stringify({ started, mode, offline: env.QA_OFFLINE === "1", repos, results }, null, 2) + "\n");
   console.log("Отчёт:", file);
   try {
@@ -118,6 +129,15 @@ function main() {
       const childEnv = events ? regressionEnv(env, events) : env;
       const child = spawnSync(cmd, args, { cwd, env: childEnv, stdio: "inherit", windowsHide: true });
       if (child.error) console.error(name, child.error.code);
+      if (env.QA_OFFLINE === "1") {
+        const network = offlineStep(env.Q1_NETWORK_LOG, offset, name);
+        offset = network.offset;
+        row.network = network.counts;
+        if (!network.ok) {
+          console.error("Не подтверждена изоляция шага", name, "отклонено обращений", network.counts.blocked);
+          return child.status || 1;
+        }
+      }
       if (events) {
         row.tests = regressionSummary(events);
         if (!row.tests.ok) return child.status || 1;

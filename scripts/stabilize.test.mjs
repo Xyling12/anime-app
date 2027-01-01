@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { execute, plan, localTestEnv, regressionEnv, regressionSummary } from "./stabilize.mjs";
+import { execute, plan, localTestEnv, offlineStep, regressionEnv, regressionSummary } from "./stabilize.mjs";
 
 test("в отчёте регрессии остаются только счётчики и файл со строкой сбоя", t => {
   const dir = mkdtempSync(join(tmpdir(), "q2-regression-test-"));
@@ -93,7 +93,7 @@ test("после сбоя сборки веб-регрессия не запус
 
 test("последовательно выполняются проверки, сборка сайта и тесты готовой сборки", () => {
   const commands = [];
-  const code = execute(plan("verify"), (_name, _cwd, file, args) => {
+  const code = execute(plan("verify", {}), (_name, _cwd, file, args) => {
     commands.push([file, ...args].join(" "));
     return 0;
   }, () => {});
@@ -102,4 +102,23 @@ test("последовательно выполняются проверки, с
   assert.match(commands[3], /pnpm.cmd run build/);
   assert.match(commands[4], /pnpm.cmd run test:regression/);
   assert.doesNotMatch(commands.join(" "), /deploy|publish|--remote|global-qa|qa-canary/i);
+});
+
+test("автономная сборка использует тестовый каталог, блокировка сети останавливает прогон", t => {
+  const steps = plan("verify", { QA_OFFLINE: "1" });
+  assert.deepEqual(steps[3][2], [process.execPath, "scripts/qa-offline-build.mjs"]);
+  const dir = mkdtempSync(join(tmpdir(), "q2-offline-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const log = join(dir, "network.log");
+  assert.equal(offlineStep(log, 0, "web-build").ok, false);
+  writeFileSync(log, "node\ngateway\n");
+  const unit = offlineStep(log, 0, "unit");
+  assert.equal(unit.ok, true);
+  assert.equal(offlineStep(log, unit.offset, "web-build").ok, false);
+  writeFileSync(log, "node\ngateway\nnode\nblocked-tcp\n");
+  const build = offlineStep(log, unit.offset, "web-build");
+  assert.equal(build.counts.nodes, 1);
+  assert.equal(build.counts.gateways, 0);
+  assert.equal(build.counts.blocked, 1);
+  assert.equal(build.ok, false);
 });

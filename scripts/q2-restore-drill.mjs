@@ -2,7 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import { basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildQ1Plan, checkTestEvents } from './q1-verify.mjs';
+import { buildQ1Plan, checkTestEvents, replayCases, snapshotCases } from './q1-verify.mjs';
 
 export function drillFiles(plan = buildQ1Plan()) {
   const files = [];
@@ -28,10 +28,7 @@ export function drillFiles(plan = buildQ1Plan()) {
 }
 
 export function checkDrill(events, files) {
-  const { counts, ok, missing: absent } = checkTestEvents(events, [
-    '^Q2: повторное восстановление в чистый каталог сохраняет сверку привязок',
-    '^Q2: повреждённая отметка сверки в архиве останавливает проверку',
-  ]);
+  const { counts, ok, missing: absent } = checkTestEvents(events, [], [...snapshotCases, ...replayCases]);
   const passed = new Set(events.filter(e => !e.fileOnly && e.depth === 0 && e.state === 'pass')
     .map(e => e.location?.split(':')[0]));
   const missing = files.filter(f => !passed.has(basename(f))).length;
@@ -39,10 +36,13 @@ export function checkDrill(events, files) {
 }
 
 function run() {
+  const all = process.argv[2] === '--all-server';
+  if (process.argv.length !== (all ? 3 : 2)) throw new Error('Неизвестный режим проверки');
   const files = drillFiles();
   const child = spawnSync(process.execPath, [
-    '--require', './scripts/q1-local.cjs', '--test', '--test-concurrency=1',
-    '--test-reporter=' + new URL('./q1-events.mjs', import.meta.url).href, ...files,
+    '--require', './scripts/q1-local.cjs', '--test', ...(all ? [] : ['--test-concurrency=1']),
+    '--test-reporter=' + new URL('./q1-events.mjs', import.meta.url).href,
+    ...(all ? ['server/tests/*.test.js'] : files),
   ], {
     cwd: fileURLToPath(new URL('../', import.meta.url)),
     env: { ...process.env, QA_OFFLINE: '1' },
@@ -50,7 +50,11 @@ function run() {
   });
   const events = child.stdout.trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
   const result = checkDrill(events, files);
-  console.log(`Файлов ${files.length}, без подтверждения ${result.missing}, расхождений по сверке ${result.absent}, пройдено ${result.pass}, ошибок ${result.fail}, пропущено ${result.skip}`);
+  console.log(`Обязательных файлов ${files.length}, без подтверждения ${result.missing}, расхождений по обязательным сценариям ${result.absent}, пройдено ${result.pass}, ошибок ${result.fail}, пропущено ${result.skip}`);
+  if (!result.ok || child.status !== 0) {
+    const failed = events.filter(e => e.state !== 'pass' && /^[\w.-]+\.test\.js:\d+$/.test(e.location));
+    for (const { location } of failed.slice(0, 12)) console.error(location);
+  }
   return child.status === 0 && result.ok ? 0 : 1;
 }
 

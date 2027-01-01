@@ -12,7 +12,7 @@
 
 ## Как повторить сверку
 
-При `QA_OFFLINE=1` [общий прогон](../scripts/stabilize.mjs) использует локальные ограничения Q1 для Node и Python, а [предварительная проверка](../scripts/preflight.ps1) передаёт `--offline` Gradle. В журнал сети записывается только вид события. Проверка опубликованной среды остаётся отдельной задачей.
+При `QA_OFFLINE=1` [общий прогон](../scripts/stabilize.mjs) использует локальные ограничения Q1 для Node и Python, а [предварительная проверка](../scripts/preflight.ps1) передаёт `--offline` Gradle. В журнал сети записывается только вид события. Сборка сайта в этом режиме использует [автономный стенд](../../anipulse-web/scripts/qa-offline-build.mjs) с синтетическим каталогом. Архивы этой сборки нельзя публиковать. Внешнее обращение, отмеченное фильтром как заблокированное, останавливает прогон. Проверка опубликованной среды остаётся отдельной задачей.
 
 Из `anime-app` выполнить `node --test scripts/quality-inventory.test.mjs` и `node scripts/quality-inventory.mjs` (или единый прогон Q1: `node scripts/q1-verify.mjs`). Префиксы ссылок в обратных кавычках — `app:` (`anime-app`), `web:` (`anipulse-web`), `bot:` (`AnimuPuls_TG`).
 
@@ -246,6 +246,8 @@
 ---
 
 ## R1 · Резервирование и восстановление (двухснимочный тест A/B)
+
+В [проверке с двумя снимками](../server/tests/q1-backup-restore-r1.test.js) сравнение исторических состояний R1 и строгий откат Q2 выполняются раздельно. Для Q2 берём основную базу из A, журнал и подтверждённый поздний номер из B. До завершения сверки отзывов действует пауза. После неё сравниваем оба профиля оставшегося владельца с состоянием в A. [Ежемесячное учение](../scripts/q2-restore-drill.mjs) и [локальная проверка](../scripts/q1-verify.mjs) требуют обе проверки.
 
 > *Исторический базовый срез Q1 от 29.12.2026. Перечисленные ниже пробелы R1 (журнал удалений + STOP-gate replay КП-1, защита `db.seq` + `registration-paused.flag` + `--confirm-seq` + `--invalidate-sessions` КП-2, отвязка `donations.json` Вариант A КП-3, UTC+секунды + pre-backup flush) устранены и подтверждены локально в Q2 (`app:server/tests/q2-deletion-replay.test.js`, `app:server/tests/q1-backup-restore-r1.test.js`, `app:server/tests/backup.test.js`); выкладка на рабочие серверы ведётся отдельно — см. [Q2_DATA_PROTECTION_MATRIX.md](Q2_DATA_PROTECTION_MATRIX.md) и [STABILIZATION.md](STABILIZATION.md).*
 

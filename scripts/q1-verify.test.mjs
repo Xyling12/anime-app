@@ -30,14 +30,36 @@ test('Ежемесячное восстановление включает вс�
 
 test('Ежемесячное восстановление требует успешные тесты из каждого файла', () => {
   const files = drillFiles();
-  const events = files.map(file => ({
+  const plan = buildQ1Plan();
+  const pairs = plan.find(s => s.name === 'r1-backup-restore').requiredCases;
+  const replays = plan.find(s => s.name === 'q2-deletion-replay').requiredCases;
+  assert.ok(pairs.some(([file, title]) => file === 'q1-backup-restore-r1.test.js' && title.startsWith('Q2: снимок A с журналом B')));
+  assert.ok(replays.some(([file, title]) => file === 'q2-restore-startup.test.js' && title.startsWith('Q2: письменная отвязка')));
+  const cases = [...pairs, ...replays];
+  assert.equal(cases.length, 13);
+  for (const prefix of ['pauses new registrations', 'epoch u.tv invalidates']) {
+    assert.ok(replays.some(([file, title]) => file === 'q2-deletion-replay.test.js' && title.includes(prefix)));
+  }
+  const all = buildQ1Plan({ includeServerAll: true }).find(s => s.name === 'server-tests-all');
+  assert.deepEqual(all.requiredCases, cases);
+  const events = files.filter(file => !cases.some(([name]) => file.endsWith('/' + name))).map(file => ({
     name: 'Проверка', state: 'pass', depth: 0, location: file.split('/').pop() + ':10',
   }));
-  const reconciliation = events.find(e => e.location.startsWith('q2-reconciliation-restore.'));
-  reconciliation.name = 'Q2: повторное восстановление в чистый каталог сохраняет сверку привязок';
-  events.push({ ...reconciliation, name: 'Q2: повреждённая отметка сверки в архиве останавливает проверку' });
+  for (const [file, name] of cases) events.push({ name, state: 'pass', depth: 0, location: file + ':10' });
   assert.equal(checkDrill(events, files).ok, true);
-  assert.equal(checkDrill([...events, reconciliation], files).ok, false);
+  for (const required of [pairs, replays]) {
+    assert.equal(checkTestEvents(events, [], required).ok, true);
+    for (const [, name] of required) {
+      const event = events.find(e => e.name === name);
+      const other = events.filter(e => e !== event);
+      for (const changed of [{ depth: 1 }, { name: 'Посторонняя проверка' }, { location: 'backup.test.js:1' }]) {
+        const partial = [...other, { ...event, ...changed }];
+        assert.equal(checkDrill(partial, files).ok, false);
+        assert.equal(checkTestEvents(partial, [], required).ok, false);
+      }
+      assert.equal(checkDrill([...events, event], files).ok, false);
+    }
+  }
   for (const row of events) {
     const rest = events.filter(e => e !== row);
     assert.equal(checkDrill(rest, files).ok, false);

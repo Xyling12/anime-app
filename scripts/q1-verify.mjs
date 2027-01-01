@@ -38,6 +38,24 @@ export function parseQ1Args(argv) {
 }
 
 // Независимый контракт — изменение заголовка или исчезновение теста требует явного пересмотра.
+export const snapshotCases = [
+  ['q1-backup-restore-r1.test.js', 'R1 [интеграционный]: два синтетических снимка A и B'],
+  ['q1-backup-restore-r1.test.js', 'Q2: снимок A с журналом B исключает удалённого'],
+];
+export const replayCases = [
+  ['q2-deletion-replay.test.js', 'КП-1 (Q2-B3): fail-closed --restore'],
+  ['q2-deletion-replay.test.js', 'КП-2 (Q2-B4a): DR restore pauses new registrations'],
+  ['q2-deletion-replay.test.js', 'КП-2 (Q2-B4a): DR restore epoch u.tv invalidates'],
+  ['q2-deletion-replay.test.js', 'Q2: удаление и повторное восстановление сохраняют второго владельца'],
+  ['q2-deletion-replay.test.js', 'Q2: старый снимок не возвращает отозванный вход по QR'],
+  ['q2-restore-startup.test.js', 'Q2: до сверки письменных отзывов строгий откат'],
+  ['q2-restore-startup.test.js', 'Q2: отказ от уведомлений после снимка'],
+  ['q2-restore-startup.test.js', 'Q2: письменная отвязка Telegram, VK или Яндекса'],
+  ['q2-restore-startup.test.js', 'DR: шлюз не запускается между заменой users и replay'],
+  ['q2-reconciliation-restore.test.js', 'Q2: повторное восстановление в чистый каталог сохраняет сверку привязок'],
+  ['q2-reconciliation-restore.test.js', 'Q2: повреждённая отметка сверки в архиве останавливает проверку'],
+];
+
 export const r2Cases = [
   ['1', '^R2-Web 1\\.\\.2 '],
   ['3', '^R2-Web 3\\.\\.4 '],
@@ -129,12 +147,14 @@ export function buildQ1Plan(opts = {}) {
     },
     {
       name: 'r1-backup-restore',
+      requiredCases: snapshotCases,
       cwd: appRoot,
       cmd: [process.execPath, '--test', 'server/tests/q1-backup-restore-r1.test.js',
         'server/tests/backup.test.js', 'server/tests/q2-backup-retention.test.js'],
     },
     {
       name: 'q2-deletion-replay',
+      requiredCases: replayCases,
       cwd: appRoot,
       cmd: [process.execPath, '--test', 'server/tests/q2-deletion-replay.test.js',
         'server/tests/backup-integrity.test.js', 'server/tests/q2-reconciliation-restore.test.js',
@@ -152,6 +172,7 @@ export function buildQ1Plan(opts = {}) {
       ? [
           {
             name: 'server-tests-all',
+            requiredCases: [...snapshotCases, ...replayCases],
             cwd: appRoot,
             cmd: [process.execPath, '--test', 'server/tests/*.test.js'],
           },
@@ -271,7 +292,7 @@ function gitHead(cwd) {
   return res.status === 0 ? res.stdout.trim() : 'unknown';
 }
 
-export function checkTestEvents(events, expected = []) {
+export function checkTestEvents(events, expected = [], requiredCases = []) {
   const tests = events.filter(row => !row.fileOnly);
   const names = tests.filter(row => row.depth === 0 && row.state === 'pass').map(row => row.name);
   const counts = {
@@ -281,6 +302,11 @@ export function checkTestEvents(events, expected = []) {
     topLevel: names.length,
   };
   const missing = expected.filter(pattern => names.filter(n => new RegExp(pattern).test(n)).length !== 1);
+  for (const [file, prefix] of requiredCases) {
+    const matches = tests.filter(row => row.depth === 0 && row.state === 'pass' &&
+      row.location?.startsWith(file + ':') && row.name.startsWith(prefix));
+    if (matches.length !== 1) missing.push(file + ' — ' + prefix);
+  }
   const ok = counts.pass > 0 && !counts.fail && !counts.skip && !missing.length &&
     !(expected.length === 1 && names.length !== 1);
   return { counts, ok, missing };
@@ -434,7 +460,7 @@ export function runCheckedStep(step, baseEnv, tmpDir) {
   try {
     if (nodeTests) {
       const events = readFileSync(results, 'utf8').trim().split(/\r?\n/).filter(Boolean).map(s => JSON.parse(s));
-      const check = checkTestEvents(events, step.expected);
+      const check = checkTestEvents(events, step.expected, step.requiredCases);
       row.tests = check.counts;
       if (!check.ok) return fail('нет ожидаемого пройденного теста или есть пропуск — ' + check.missing.join(', '));
     }

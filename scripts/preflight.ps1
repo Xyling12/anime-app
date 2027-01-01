@@ -238,7 +238,7 @@ if ($RunTests) {
     if (-not (Test-Path $qaPy)) { throw "Отсутствует android_qa_runner.py" }
     & python -m py_compile $qaPy
     if ($LASTEXITCODE -ne 0) { throw "Ошибка синтаксиса Python в $qaPy" }
-    & node --test "server/tests/*.test.js"
+    & node scripts/q2-restore-drill.mjs --all-server
     if ($LASTEXITCODE -ne 0) { Write-Fail "Тесты API-шлюза завершились с ошибкой" }
     else { Write-Ok "API-шлюз и QA-скрипты: синтаксис и node:test пройдены" }
   } catch {

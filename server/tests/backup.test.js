@@ -359,12 +359,21 @@ test('Q2-B2: UTC+seconds filenames avoid same-second collisions, Caddyfile block
     assert.throws(() => restoreBackup(badArchive, { keyFile, outDir: badOut }));
     assert.equal(fs.existsSync(badOut), false);
 
-    // --inspect запрещён за пределами os.tmpdir()
-    const outsideDir = path.resolve(__dirname, '..', '..', 'qa-report', `.tmp-inspect-outside-${process.pid}`);
-    assert.throws(
-      () => inspectBackup(first, { keyFile, outDir: outsideDir }),
-      /os\.tmpdir\(\)/,
-    );
+    // Сам проект тоже может быть внутри TEMP. Задаём временный каталог только дочернему процессу.
+    const tmp = fs.mkdtempSync(path.join(backupDir, 'inspect-'));
+    const insideDir = path.join(tmp, 'inside');
+    const outsideDir = tmp + '-outside';
+    const probe = spawnSync(process.execPath, ['-e', `
+      const assert = require('node:assert/strict');
+      const [script, archive, keyFile, inside, outside] = process.argv.slice(1);
+      const { inspectBackup } = require(script);
+      inspectBackup(archive, { keyFile, outDir: inside });
+      assert.throws(() => inspectBackup(archive, { keyFile, outDir: outside }), /os\\.tmpdir\\(\\)/);
+    `, backupScript, first, keyFile, insideDir, outsideDir], {
+      env: { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp }, windowsHide: true,
+    });
+    assert.equal(probe.status, 0, 'Проверка границы временного каталога не прошла');
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(insideDir, 'users.json'), 'utf8')), { seq: 1, users: [] });
     assert.equal(fs.existsSync(outsideDir), false);
 
     // Сверяем запрет /alapi/internal/flush в Moscow Caddyfile ДО handle /alapi/*

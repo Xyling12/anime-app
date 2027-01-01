@@ -159,7 +159,21 @@ function readJsonl(dir, file) {
     .map((line) => JSON.parse(line));
 }
 
-test('R1 [интеграционный]: два синтетических снимка A и B — удаление пользователя 1, обновление пользователя 2, раздельное восстановление и фиксация границ', async () => {
+async function registerExtra(gw, nick) {
+  const res = await apiJson(gw.baseUrl, '/alapi/auth/register', {
+    method: 'POST',
+    body: {
+      nick, email: nick.toLowerCase() + '@anipulse-fixture.org',
+      password: crypto.randomBytes(20).toString('hex'), acceptTerms: true, privacyConsent: true,
+    },
+  });
+  assert.equal(res.status, 200);
+  const me = await apiJson(gw.baseUrl, '/alapi/auth/me', { token: res.json.token });
+  assert.equal(me.status, 200);
+  return me.json.userId;
+}
+
+async function withSnapshotPair(verify, { extraIds = false } = {}) {
   fs.mkdirSync(QA_TMP_BASE, { recursive: true });
   const workRoot = fs.mkdtempSync(path.join(QA_TMP_BASE, '.tmp-q1-r1-'));
   const liveDir = path.join(workRoot, 'live');
@@ -175,8 +189,6 @@ test('R1 [интеграционный]: два синтетических сн�
   fs.writeFileSync(path.join(liveDir, 'auth-secret'), 'r1-auth-secret-'.padEnd(64, '0'), { mode: 0o600 });
 
   let gwLive = null;
-  let gwA = null;
-  let gwB = null;
 
   try {
     gwLive = await startIsolatedGateway(liveDir, { yoomoneySecret: SYNTH_YM_SECRET });
@@ -412,6 +424,21 @@ test('R1 [интеграционный]: два синтетических сн�
     assert.equal(verifyA.ok, true);
     assert.equal(verifyA.files.includes('playback-telemetry.json'), false);
     assert.equal(verifyA.files.includes('donate-funnel.json'), false);
+    const syncA = readJson(liveDir, 'sync.json').users;
+    const betaAtA = new Map();
+    if (extraIds) {
+      for (const profile of ['main', betaFamId]) {
+        const before = await apiJson(gwLive.baseUrl, '/alapi/sync?profileId=' + encodeURIComponent(profile), {
+          token: betaToken,
+        });
+        assert.equal(before.status, 200);
+        assert.equal(before.json.profileId, profile);
+        assert.equal(before.json.progress.length, 1);
+        assert.equal(before.json.favorites.length, 1);
+        betaAtA.set(profile, before.json);
+      }
+      assert.equal(await registerExtra(gwLive, 'BeforeDeletion'), 3);
+    }
 
     // 7. Штатное удаление первого пользователя (SynthAlpha)
     const delAlpha = await apiJson(gwLive.baseUrl, '/alapi/auth/delete-account', {
@@ -465,6 +492,7 @@ test('R1 [интеграционный]: два синтетических сн�
       },
     });
     assert.equal(syncBetaFamV2.status, 200);
+    if (extraIds) assert.equal(await registerExtra(gwLive, 'AfterDeletion'), 4);
 
     // 9. Создаём Снимок B (после удаления Alpha и обновления Beta)
     const tipB = readAndVerifyDeletionJournal(deletionJournalFile).tip;
@@ -475,6 +503,24 @@ test('R1 [интеграционный]: два синтетических сн�
     await gwLive.stop();
     gwLive = null;
 
+    await verify({
+      workRoot, liveDir, snapshotA, snapshotB, keyFile, tipA, tipB, backupsADir, backupsBDir,
+      restoreADir, restoreBDir, alphaFamId, betaFamId, syncA, betaAtA,
+    });
+  } finally {
+    if (gwLive) await gwLive.stop();
+    fs.rmSync(workRoot, { recursive: true, force: true });
+    assert.equal(fs.existsSync(workRoot), false, 'Временный каталог проверки должен быть полностью удалён');
+  }
+}
+
+test('R1 [интеграционный]: два синтетических снимка A и B — удаление пользователя 1, обновление пользователя 2, раздельное восстановление и фиксация границ', () => withSnapshotPair(async ({
+  snapshotA, snapshotB, keyFile, tipA, tipB, backupsADir, backupsBDir, restoreADir, restoreBDir,
+  alphaFamId, betaFamId,
+}) => {
+  let gwA = null;
+  let gwB = null;
+  try {
     // 10. R1 сравнивает два исторических состояния. Для каждого берём журнал на момент своего снимка.
     const restoreAtSnapshot = (archive, dir, outDir, expectedDeletionTip) => restoreBackup(archive, {
       outDir, keyFile, expectedDeletionTip, confirmSeq: 2,
@@ -616,7 +662,7 @@ test('R1 [интеграционный]: два синтетических сн�
     // ===== Проверки Снимка A и различий A vs B =====
     // Ожидаемое свойство старого снимка A без повторного применения удалений:
     // пользователь 1 и его слоты присутствуют в снимке A, а более поздние изменения пользователя 2 отсутствуют.
-    // Тест фиксирует это содержимое старого снимка и НЕ заменяет будущую проверку replay удалений в Q2.
+    // Восстановление этого снимка с более поздним журналом проверяется отдельно в Q2.
     const alphaLoginA = await apiJson(gwA.baseUrl, '/alapi/auth/login', {
       method: 'POST',
       body: { login: 'SynthAlpha', password: SYNTH_PASS_ALPHA },
@@ -650,10 +696,80 @@ test('R1 [интеграционный]: два синтетических сн�
     assert.equal(betaHealthB.status, 200);
     assert.equal(betaHealthB.json.nick, 'SynthBeta');
   } finally {
-    if (gwLive) await gwLive.stop();
     if (gwA) await gwA.stop();
     if (gwB) await gwB.stop();
-    fs.rmSync(workRoot, { recursive: true, force: true });
-    assert.equal(fs.existsSync(workRoot), false, 'Временный каталог R1 должен быть полностью удалён');
   }
-});
+}));
+
+test('Q2: снимок A с журналом B исключает удалённого, сохраняет оба профиля соседа и не повторяет ID', () => withSnapshotPair(async ({
+  workRoot, snapshotA, snapshotB, keyFile, tipB, backupsADir, backupsBDir,
+  restoreADir, restoreBDir, alphaFamId, betaFamId, syncA, betaAtA,
+}) => {
+  const alphaFamily = '1::' + alphaFamId;
+  const betaFamily = '2::' + betaFamId;
+  for (const [slot, id] of [['1', 52991], [alphaFamily, 5114], ['2', 16498], [betaFamily, 38000]]) {
+    assert.ok(Object.values(syncA[slot].progress).some(p => p.animeId === id));
+    assert.ok(Object.values(syncA[slot].favorites).some(f => f.animeId === id));
+  }
+  function recover(archive, from, outDir) {
+    const files = fs.readdirSync(from).filter(f => /^anipulse-deletions-.*\.jsonl\.gz\.enc$/.test(f));
+    assert.equal(files.length, 1);
+    return restoreBackup(archive, {
+      keyFile, outDir, requireCore: true, expectedDeletionTip: tipB,
+      deletionJournalFile: path.join(from, files[0]), outDeletionJournalFile: outDir + '.journal.jsonl',
+    });
+  }
+  const rejected = path.join(workRoot, 'rejected');
+  assert.throws(() => recover(snapshotA, backupsADir, rejected), /Deletion journal completeness mismatch/);
+  assert.equal(fs.existsSync(rejected), false);
+  assert.equal(fs.existsSync(rejected + '.journal.jsonl'), false);
+
+  // Третий номер успел попасть в журнал, четвёртый выдан уже после последнего удаления.
+  assert.equal(recover(snapshotB, backupsBDir, restoreBDir).ok, true);
+  const highWater = readJson(restoreBDir, 'users.json').seq;
+  assert.equal(highWater, 4);
+  const syncB = readJson(restoreBDir, 'sync.json').users;
+  assert.equal(Object.values(syncB['2'].progress).find(p => p.episode === 1).positionMs, 900_000);
+  assert.ok(Object.values(syncB[betaFamily].progress).some(p => p.episode === 3));
+
+  const result = recover(snapshotA, backupsBDir, restoreADir);
+  assert.deepEqual(result.replayedUserIds, [1]);
+  assert.equal(result.registrationPaused, true);
+  assert.equal(result.withdrawalReviewRequired, true);
+  const journal = restoreADir + '.journal.jsonl';
+  const recovered = readAndVerifyDeletionJournal(journal);
+  assert.equal(recovered.tip, tipB);
+  assert.equal(recovered.maxSeqFloor, 3);
+  const users = readJson(restoreADir, 'users.json');
+  assert.deepEqual(users.users.map(u => u.id), [2]);
+  assert.equal(users.seq, 3);
+  const slots = readJson(restoreADir, 'sync.json').users;
+  assert.deepEqual(Object.keys(slots).sort(), ['2', betaFamily]);
+  assert.deepEqual(slots['2'], syncA['2']);
+  assert.deepEqual(slots[betaFamily], syncA[betaFamily]);
+
+  // В этой фикстуре письменных обращений нет. Только после сверки подтверждаем верхнюю границу из B.
+  require('./_withdrawal-review.cjs')(restoreADir, highWater, journal);
+  assert.equal(readJson(restoreADir, 'users.json').seq, highWater);
+  const gw = await startIsolatedGateway(restoreADir);
+  try {
+    const login = (login, password) => apiJson(gw.baseUrl, '/alapi/auth/login', {
+      method: 'POST', body: { login, password },
+    });
+    assert.equal((await login('SynthAlpha', SYNTH_PASS_ALPHA)).status, 401);
+    const beta = await login('SynthBeta', SYNTH_PASS_BETA);
+    assert.equal(beta.status, 200);
+    for (const profile of ['main', betaFamId]) {
+      const response = await apiJson(gw.baseUrl, '/alapi/sync?profileId=' + encodeURIComponent(profile), {
+        token: beta.json.token,
+      });
+      assert.equal(response.status, 200);
+      assert.equal(response.json.profileId, profile);
+      assert.deepEqual(response.json.progress, betaAtA.get(profile).progress);
+      assert.deepEqual(response.json.favorites, betaAtA.get(profile).favorites);
+    }
+    assert.equal(await registerExtra(gw, 'AfterRecovery'), highWater + 1);
+  } finally {
+    await gw.stop();
+  }
+}, { extraIds: true }));
