@@ -93,7 +93,8 @@ export function buildQ1Plan(opts = {}) {
     {
       name: 'pipeline-tests',
       cwd: appRoot,
-      cmd: [process.execPath, '--test', 'scripts/q1-verify.test.mjs', 'scripts/security-check.test.mjs'],
+      cmd: [process.execPath, '--test', 'scripts/q1-verify.test.mjs', 'scripts/security-check.test.mjs',
+        ...(opts.skipBot ? [] : ['scripts/q2-bot-reports.test.mjs'])],
     },
     {
       name: 'inventory-tests',
@@ -346,9 +347,16 @@ export function checkPlaywrightReport(report, requiredIds = REQUIRED_R2_E2E_IDS,
 
 export function readBotCounts(file) {
   const counts = JSON.parse(readFileSync(file, 'utf8'));
-  const keys = ['passed', 'failed', 'error', 'skipped', 'deselected', 'warnings', 'xfailed', 'xpassed'];
+  const keys = ['passed', 'failed', 'error', 'skipped', 'deselected', 'warnings', 'xfailed', 'xpassed',
+    'q2Passed', 'q2Missing', 'q2Skipped', 'q2Deselected', 'q2Xfailed', 'q2Xpassed',
+    'moderationSkipped', 'networkDeselected'];
   if (keys.some(key => !Number.isSafeInteger(counts[key]) || counts[key] < 0)) {
     throw new Error('Неполная статистика pytest');
+  }
+  if (counts.q2Passed > counts.passed || counts.q2Skipped + counts.moderationSkipped > counts.skipped ||
+      counts.q2Deselected > counts.deselected || counts.networkDeselected > counts.deselected ||
+      counts.q2Xfailed > counts.xfailed || counts.q2Xpassed > counts.xpassed) {
+    throw new Error('Несогласованные счётчики pytest');
   }
   return Object.fromEntries(keys.map(key => [key, counts[key]]));
 }
@@ -401,6 +409,10 @@ export function runCheckedStep(step, baseEnv, tmpDir) {
   if (network.blocked) return fail('заблокированы внешние обращения — ' + network.blocked);
   if (bot && (!row.tests?.passed || row.tests.failed || row.tests.error)) {
     return fail('нет успешного прогона pytest в текущем шаге');
+  }
+  if (bot && (!row.tests.q2Passed || row.tests.q2Missing || row.tests.q2Skipped ||
+      row.tests.q2Deselected || row.tests.q2Xfailed || row.tests.q2Xpassed)) {
+    return fail('не все обязательные проверки данных ботов Q2 выполнены');
   }
   if (row.code !== 0) {
     if (nodeTests && existsSync(results)) {

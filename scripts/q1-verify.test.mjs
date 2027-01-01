@@ -291,11 +291,17 @@ test('проверка Playwright требует обязательные ID 5.1
 test('pytest сохраняет исключённые и пропущенные сценарии и отбрасывает неполный отчёт', t => {
   const { dir } = tempStep(t);
   const file = join(dir, 'pytest.json');
-  const counts = { passed: 7, failed: 0, error: 0, skipped: 3, deselected: 5, warnings: 2, xfailed: 0, xpassed: 0 };
+  const counts = { passed: 7, failed: 0, error: 0, skipped: 3, deselected: 5, warnings: 2, xfailed: 0, xpassed: 0,
+    q2Passed: 6, q2Missing: 0, q2Skipped: 0, q2Deselected: 0, q2Xfailed: 0, q2Xpassed: 0,
+    moderationSkipped: 2, networkDeselected: 5 };
   writeFileSync(file, JSON.stringify(counts));
   assert.deepEqual(readBotCounts(file), counts);
-  for (const invalid of [{}, { ...counts, passed: -1 }, { ...counts, skipped: '0' }]) {
+  for (const invalid of [{}, { ...counts, passed: -1 }, { ...counts, skipped: '0' }, { ...counts, q2Missing: undefined }]) {
     writeFileSync(file, JSON.stringify(invalid));
     assert.throws(() => readBotCounts(file), /Неполная статистика/);
+  }
+  for (const field of ['q2Passed', 'q2Skipped', 'q2Deselected', 'q2Xfailed', 'q2Xpassed', 'networkDeselected']) {
+    writeFileSync(file, JSON.stringify({ ...counts, [field]: 100 }));
+    assert.throws(() => readBotCounts(file), /Несогласованные/);
   }
 });

@@ -256,8 +256,16 @@ if ($RunTests) {
       if (Test-Path "vk_bot") { $tgCompile += "vk_bot" }
       & $tgPython -m compileall -q @tgCompile
       if ($LASTEXITCODE -ne 0) { throw "compileall вернул $LASTEXITCODE" }
-      & $tgPython -m pytest tests -m "not network" -q
-      if ($LASTEXITCODE -ne 0) {
+      $originalPythonPath = $env:PYTHONPATH
+      try {
+        $env:PYTHONPATH = (@((Join-Path $AppRepo 'scripts\q1-python'), $originalPythonPath) |
+          Where-Object { $_ }) -join [IO.Path]::PathSeparator
+        & $tgPython -m pytest -p q1_pytest_counts tests -m "not network" -q
+        $pytestExit = $LASTEXITCODE
+      } finally {
+        $env:PYTHONPATH = $originalPythonPath
+      }
+      if ($pytestExit -ne 0) {
         Write-Fail "AnimuPuls_TG: pytest завершился с ошибкой"
       } else {
         & $tgPython scripts\local_bot_check.py --strict-ux

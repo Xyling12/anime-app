@@ -4,8 +4,60 @@ import os
 from pathlib import Path
 
 
-def pytest_terminal_summary(terminalreporter):
-    stats = terminalreporter.stats
+# Доставка сама по себе не подтверждает восстановление или применение отписок.
+REQUIRED_Q2 = {
+    "test_bot_backup_and_ttl.py": {
+        "test_encrypted_delivery_checks_both_files_then_sends_unsub_first",
+        "test_kp4_full_de_destruction_external_recovery_and_late_unsub_fail_closed",
+        "test_replay_applies_post_snapshot_unsubs_and_preserves_resubscribed",
+        "test_restore_cli_verifies_floors_and_preserves_journal_across_two_recoveries",
+        "test_ttl_boundaries_utc_recovery_and_dedup",
+    },
+    "test_revocation_sync.py": {"test_pending_revocation_clear_manual_subs_false_vs_true"},
+    "test_q2_queued_delivery.py": {"test_delivery_transport_posts_only_pair_and_denies_during_restore"},
+    "test_tg_revocation_privacy.py": {"test_invalid_push_state_holds_ack_until_repaired"},
+    "test_vk_log_privacy.py": {"test_pushes_never_log_raw_errors_or_recipient"},
+    "test_plus_bridge.py": {"test_sync_plus_state_job_revokes_tag_and_stops_pushes_on_expiry"},
+}
+
+
+def _case(item):
+    source, _, name = item.nodeid.replace("\\", "/").partition("::")
+    return source.removeprefix("tests/"), name.partition("[")[0]
+
+
+def pytest_sessionfinish(session):
+    reporter = session.config.pluginmanager.getplugin("terminalreporter")
+    if reporter is None:
+        session.exitstatus = session.exitstatus or 1
+        return
+    stats = reporter.stats
     keys = ("passed", "failed", "error", "skipped", "deselected", "warnings", "xfailed", "xpassed")
     counts = {key: len(stats.get(key, ())) for key in keys}
-    Path(os.environ["Q1_PYTEST_REPORT"]).write_text(json.dumps(counts), encoding="utf-8")
+    passed = [_case(item) for item in stats.get("passed", ())]
+    counts["q2Passed"] = sum(source in REQUIRED_Q2 for source, _ in passed)
+    required = {(source, name) for source, names in REQUIRED_Q2.items() for name in names}
+    counts["q2Missing"] = len(required - set(passed))
+    for key in ("skipped", "deselected", "xfailed", "xpassed"):
+        counts["q2" + key.capitalize()] = sum(
+            _case(item)[0] in REQUIRED_Q2 for item in stats.get(key, ())
+        )
+    counts["moderationSkipped"] = sum(
+        _case(item) == ("test_moderation.py", "test_false_positives_avoided")
+        for item in stats.get("skipped", ())
+    )
+    counts["networkDeselected"] = sum(
+        item.get_closest_marker("network") is not None
+        for item in stats.get("deselected", ())
+    )
+    if report := os.environ.get("Q1_PYTEST_REPORT"):
+        Path(report).write_text(json.dumps(counts), encoding="utf-8")
+    # Общий preflight вызывает pytest напрямую, без обработчика результатов Node.
+    incomplete = any(counts[key] for key in ("q2Missing", "q2Skipped", "q2Deselected", "q2Xfailed", "q2Xpassed"))
+    if incomplete:
+        session.exitstatus = session.exitstatus or 1
+    reporter.write_line(
+        f"Q2 bots: passed={counts['q2Passed']} missing={counts['q2Missing']} "
+        f"skipped={counts['q2Skipped']} deselected={counts['q2Deselected']} "
+        f"xfailed={counts['q2Xfailed']} xpassed={counts['q2Xpassed']}"
+    )
