@@ -7,6 +7,10 @@ from pathlib import Path
 # Доставка сама по себе не подтверждает восстановление или применение отписок.
 REQUIRED_Q2 = {
     "test_bot_backup_and_ttl.py": {
+        "test_offline_bot_check_uses_only_selected_volume",
+        "test_offline_bot_check_cli_rehearses_late_unsubscribe",
+        "test_offline_bot_check_rejects_unsafe_workspace",
+        "test_offline_bot_check_windows_volume_types",
         "test_encrypted_delivery_checks_both_files_then_sends_unsub_first",
         "test_kp4_full_de_destruction_external_recovery_and_late_unsub_fail_closed",
         "test_replay_applies_post_snapshot_unsubs_and_preserves_resubscribed",

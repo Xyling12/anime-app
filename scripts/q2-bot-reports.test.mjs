@@ -47,6 +47,10 @@ test('Боты Q2 · успешный код pytest не скрывает про
   const step = { name: 'bot-preflight-offline', cwd: dir, cmd: [python, '-m', 'pytest', '-q', '-m', 'not network', 'tests'] };
   const delivery = 'def test_encrypted_delivery_checks_both_files_then_sends_unsub_first(): pass';
   const recovery = [
+    'test_offline_bot_check_uses_only_selected_volume',
+    'test_offline_bot_check_cli_rehearses_late_unsubscribe',
+    'test_offline_bot_check_rejects_unsafe_workspace',
+    'test_offline_bot_check_windows_volume_types',
     'test_kp4_full_de_destruction_external_recovery_and_late_unsub_fail_closed',
     'test_replay_applies_post_snapshot_unsubs_and_preserves_resubscribed',
     'test_restore_cli_verifies_floors_and_preserves_journal_across_two_recoveries',
