@@ -2178,6 +2178,21 @@ let syncCompactedOnce = false;
 const SYNC_FLUSH_DELAY_MS = Number(process.env.ANIPULSE_SYNC_WRITE_DELAY_MS ?? 45000);
 const SYNC_MAX_DEFER_MS = 120000;
 
+// Запрос на удаление может повториться после ошибки диска и уже ничего не
+// изменить в памяти. До записи его поколения такой повтор тоже нельзя подтверждать.
+const removalGenerations = new WeakMap();
+function removalPending(entry) {
+  return (removalGenerations.get(entry) || 0) > syncPersistedGeneration;
+}
+async function persistRemoval(entry) {
+  try {
+    await flushSyncStoreAsync({ throwOnError: true });
+    return !removalPending(entry);
+  } catch {
+    return false;
+  }
+}
+
 function flushSyncStoreSync() {
   if (syncFlushTimer) { clearTimeout(syncFlushTimer); syncFlushTimer = null; }
   if ((!syncDirty && syncPersistedGeneration >= syncGeneration) || !syncMemCache) return;
@@ -2192,7 +2207,9 @@ function flushSyncStoreSync() {
   }
 }
 
-function flushSyncStoreAsync({ throwOnError = false } = {}) {
+// Ждём снимок, включающий изменения на момент вызова. Более поздние запросы
+// могут присоединиться к следующей записи, не удерживая первый ответ.
+function flushSyncStoreAsync({ throwOnError = false, required = syncGeneration } = {}) {
   if (syncFlushTimer) { clearTimeout(syncFlushTimer); syncFlushTimer = null; }
   if (!syncMemCache || (!syncDirty && syncPersistedGeneration >= syncGeneration)) {
     return Promise.resolve();
@@ -2213,20 +2230,23 @@ function flushSyncStoreAsync({ throwOnError = false } = {}) {
     let run;
     run = (async () => {
       try {
-        while (syncMemCache && (syncDirty || syncPersistedGeneration < syncGeneration)) {
+        if (syncMemCache && (syncDirty || syncPersistedGeneration < syncGeneration)) {
           const targetGen = syncGeneration;
           const json = JSON.stringify(syncMemCache);
           const tmp = `${SYNC_FILE}.tmp.${process.pid}`;
           await fs.promises.writeFile(tmp, json, { mode: 0o600 });
           if (syncPersistedGeneration >= targetGen) {
             try { await fs.promises.unlink(tmp); } catch (_) {}
-            continue;
+          } else {
+            await fs.promises.rename(tmp, SYNC_FILE);
+            syncPersistedGeneration = Math.max(syncPersistedGeneration, targetGen);
           }
-          await fs.promises.rename(tmp, SYNC_FILE);
-          syncPersistedGeneration = Math.max(syncPersistedGeneration, targetGen);
           if (syncPersistedGeneration >= syncGeneration) {
             syncDirty = false;
             syncDirtySince = 0;
+          } else if (!syncFlushTimer) {
+            // Отдельный таймер нужен и при фоновом сбросе без ожидающего клиента.
+            scheduleSyncFlush({ retry: true });
           }
         }
         done = true;
@@ -2248,8 +2268,8 @@ function flushSyncStoreAsync({ throwOnError = false } = {}) {
 
   return pending.then((err) => {
     if (err && throwOnError) throw err;
-    if (throwOnError && syncMemCache && (syncDirty || syncPersistedGeneration < syncGeneration)) {
-      return flushSyncStoreAsync({ throwOnError: true });
+    if (throwOnError && syncMemCache && syncPersistedGeneration < required) {
+      return flushSyncStoreAsync({ throwOnError: true, required });
     }
   });
 }
@@ -2556,6 +2576,7 @@ async function handleSync(req, res) {
     const slot = requestedSyncSlot(liveUser, parsedUrl);
     if (!slot) return jsonRes(res, 409, { error: 'profile_not_found' });
     const { profileId, entry } = resolveEntry(loadJson(SYNC_FILE, { users: {} }), slot);
+    if (removalPending(entry)) return jsonRes(res, 503, { error: 'sync_pending' });
     return jsonRes(res, 200, { ...syncResponse(entry), profileId });
   }
   if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
@@ -2582,6 +2603,7 @@ async function handleSync(req, res) {
   // синхронизаций других аккаунтов целиком (lost update по всему файлу).
   const all = loadJson(SYNC_FILE, { users: {} });
   const { profileId, slotKey, entry } = resolveEntry(all, slot);
+  let removed = false;
   const isMainProfile = profileId === 'main';
   const nowMs = Date.now();
   if (nowMs - (entry.rankingSamplesPrunedAt || 0) >= DAY_MS) {
@@ -2623,6 +2645,7 @@ async function handleSync(req, res) {
         }
       }
       entry.progress[key] = merged;
+      if (item.deleted) removed = true;
     }
   }
   for (const raw of Array.isArray(body && body.favorites) ? body.favorites : []) {
@@ -2633,6 +2656,7 @@ async function handleSync(req, res) {
       // Сохраняем уже известный score, если клиент (напр. старый веб) прислал null.
       if (!item.score && old?.score && !item.deleted) item.score = old.score;
       entry.favorites[key] = item;
+      if (item.deleted) removed = true;
     }
   }
   const hiddenIncoming = sanitizeHiddenContinue(body && body.hiddenContinue);
@@ -2647,6 +2671,7 @@ async function handleSync(req, res) {
   if (isMainProfile) rememberAchievements(entry, computed);
   all.users[slotKey] = entry;
   saveJson(SYNC_FILE, all);
+  if (removed) removalGenerations.set(entry, syncGeneration);
   let statsChanged = false;
   let trialJustGranted = false;
   if (isMainProfile) {
@@ -2666,6 +2691,9 @@ async function handleSync(req, res) {
     if (statsChanged || trialJustGranted || SYNC_FLUSH_DELAY_MS === 0) {
       clearLeaderboardCache();
     }
+  }
+  if (removalPending(entry) && !await persistRemoval(entry)) {
+    return jsonRes(res, 503, { error: 'sync_pending' });
   }
   const resp = { ...syncResponse(entry), profileId };
   if (trialJustGranted) resp.trialJustGranted = true;
@@ -4901,6 +4929,7 @@ async function handleMoments(req, res) {
     if (!slot) return jsonRes(res, 409, { error: 'profile_not_found' });
     const { profileId, slotKey } = slot;
     const all = loadJson(SYNC_FILE, { users: {} });
+    if (removalPending(all.users?.[slotKey])) return jsonRes(res, 503, { error: 'sync_pending' });
     const list = Array.isArray(all.users?.[slotKey]?.moments) ? all.users[slotKey].moments : [];
     const filtered = Number.isSafeInteger(filterAnimeId) && filterAnimeId > 0
       ? list.filter(m => m && m.animeId === filterAnimeId)
@@ -4987,7 +5016,11 @@ async function handleMoments(req, res) {
       entry.moments = entry.moments.filter(m => m && m.id !== targetId);
       if (entry.moments.length !== before) {
         saveJson(SYNC_FILE, all);
+        removalGenerations.set(entry, syncGeneration);
       }
+    }
+    if (removalPending(entry) && !await persistRemoval(entry)) {
+      return jsonRes(res, 503, { error: 'sync_pending' });
     }
     return jsonRes(res, 200, { ok: true, profileId });
   }

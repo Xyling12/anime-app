@@ -18,7 +18,7 @@ const guard = path.join(root, 'scripts/q1-local.cjs');
 const drillUrl = pathToFileURL(path.join(root, 'scripts/ops-backup-drill.mjs')).href;
 const loopback = '127.0.0.1';
 
-async function sandbox(t, { source, users } = {}) {
+async function sandbox(t, { source, users, pauseSyncWrites = false } = {}) {
   const { buildIsolatedGatewayEnv } = await import(drillUrl);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'anipulse-resilience-'));
   let child;
@@ -34,6 +34,9 @@ async function sandbox(t, { source, users } = {}) {
     env.ANIPULSE_PORT = '0';
     if (delay === 'default') delete env.ANIPULSE_SYNC_WRITE_DELAY_MS;
     const args = ['--require', guard];
+    if (pauseSyncWrites && delay === 'default') {
+      args.push('--require', path.join(__dirname, '_pause-sync-writes.cjs'));
+    }
     if (source) {
       env.ANIPULSE_TEST_SOURCE = source;
       args.push('--require', path.join(__dirname, '_local-source.cjs'));

@@ -2,7 +2,6 @@ package com.anipulse.app.ui.profile
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -238,22 +237,7 @@ fun AccentPaletteSection(
 
 /** Подготовка обложки профиля: центр-кроп 3:1 (960×320) и сжатие JPEG до <= 235 КБ. */
 private fun prepareBannerJpegBytes(context: Context, uri: Uri): ByteArray? = runCatching {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    context.contentResolver.openInputStream(uri)?.use {
-        BitmapFactory.decodeStream(it, null, bounds)
-    }
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-    var sample = 1
-    var w = bounds.outWidth
-    var h = bounds.outHeight
-    while (w / 2 >= 1920 && h / 2 >= 1920) {
-        sample *= 2
-        w /= 2
-        h /= 2
-    }
-    val decoded = context.contentResolver.openInputStream(uri)?.use {
-        BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
-    } ?: return null
+    val decoded = decodeSampledBitmap(context, uri, maxDim = 1920) ?: return null
     val srcW = decoded.width
     val srcH = decoded.height
     if (srcW <= 0 || srcH <= 0) {
@@ -274,10 +258,8 @@ private fun prepareBannerJpegBytes(context: Context, uri: Uri): ByteArray? = run
     val left = ((srcW - cropW) / 2).coerceAtLeast(0)
     val top = ((srcH - cropH) / 2).coerceAtLeast(0)
     val cropped = Bitmap.createBitmap(decoded, left, top, cropW, cropH)
-    val scaled = try {
-        Bitmap.createScaledBitmap(cropped, 960, 320, true)
-    } finally {
-        if (cropped !== decoded) cropped.recycle()
+    val scaled = scaleProfileCrop(decoded, cropped, Bitmap::recycle) {
+        Bitmap.createScaledBitmap(it, 960, 320, true)
     }
     if (decoded !== scaled) decoded.recycle()
     val maxBytes = 235 * 1024

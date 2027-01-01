@@ -729,10 +729,8 @@ internal fun AvatarCropDialog(
                                     val left = ((bitmap.width - side) * snapH).toInt().coerceIn(0, (bitmap.width - side).coerceAtLeast(0))
                                     val top = ((bitmap.height - side) * snapV).toInt().coerceIn(0, (bitmap.height - side).coerceAtLeast(0))
                                     val cropped = Bitmap.createBitmap(bitmap, left, top, side, side)
-                                    val scaled = try {
-                                        Bitmap.createScaledBitmap(cropped, 256, 256, true)
-                                    } finally {
-                                        if (cropped !== bitmap) cropped.recycle()
+                                    val scaled = scaleProfileCrop(bitmap, cropped, Bitmap::recycle) {
+                                        Bitmap.createScaledBitmap(it, 256, 256, true)
                                     }
                                     try {
                                         val output = ByteArrayOutputStream()
@@ -766,15 +764,9 @@ internal fun decodeSampledBitmap(
         BitmapFactory.decodeStream(it, null, bounds)
     }
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-    var sample = 1
-    var w = bounds.outWidth
-    var h = bounds.outHeight
-    while (w / 2 >= maxDim && h / 2 >= maxDim) {
-        sample *= 2
-        w /= 2
-        h /= 2
+    val opts = BitmapFactory.Options().apply {
+        inSampleSize = profileImageSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
     }
-    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
     context.contentResolver.openInputStream(uri)?.use {
         BitmapFactory.decodeStream(it, null, opts)
     }

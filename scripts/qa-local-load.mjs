@@ -1,4 +1,4 @@
-// Только локальный Windows-стенд. Node 24, Python с pywin32. --long = 4 × 45 секунд.
+// Только локальный Windows-стенд. Node 24, Python с pywin32. --long = 4 × 45 с, --soak = 10 × 60 с + 15 с простоя.
 import { createHash, randomBytes, scryptSync } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -8,13 +8,16 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { buildIsolatedGatewayEnv, verifyOutboundIsolation } from './ops-backup-drill.mjs';
 import { networkSummary } from './q1-verify.mjs';
+import { TTL_MS } from '../server/upstream-http.js';
 
 const root = path.resolve(import.meta.dirname, '..');
 const host = '127.0.0.1';
 const mib = n => +(n / 2 ** 20).toFixed(2);
 const round = n => +n.toFixed(2);
-const stages = [10, 50, 100, 200];
-const seconds = process.argv[2] === '--long' ? 45 : 3;
+// Стабильная выборка для сравнения занятой памяти после прогрева и после простоя.
+const soak = process.argv[2] === '--soak';
+const stages = soak ? Array(10).fill(200) : [10, 50, 100, 200];
+const seconds = soak ? 60 : process.argv[2] === '--long' ? 45 : 3;
 const report = { seconds: seconds * stages.length, processLimitMiB: 512, stages: [] };
 let interrupted = false;
 function interrupt() { interrupted = true; }
@@ -114,10 +117,10 @@ async function runTraffic(port, gateway, accounts) {
     }
     return JSON.parse(bytes);
   }
-  async function measure() {
+  async function measure(collect = false) {
     check(gateway.connected, 'gateway-exit');
     const message = once(gateway, 'message');
-    gateway.send('measure');
+    gateway.send(collect ? 'collect' : 'measure');
     const [sample] = await timed(message, 'gateway-timeout', 3000);
     return sample;
   }
@@ -125,10 +128,13 @@ async function runTraffic(port, gateway, accounts) {
     if (i < accounts.length) {
       const account = accounts[i];
       let body;
-      if (tick % 3 === 0) {
-        const progress = { animeId: 900100 + i, episode: account.records.length + 1,
+      // 12 записей в минуту на аккаунт в длинной серии, 120 из 180 разрешённых за час.
+      const interval = soak ? 5 : 3;
+      if (tick % interval === 0) {
+        const index = soak ? (tick % seconds) / interval : account.records.length;
+        const progress = { animeId: 900100 + i, episode: index + 1,
           positionMs: 20000 + tick, durationMs: 1200000, updatedAt: Date.now() };
-        account.records.push(progress);
+        account.records[index] = progress;
         body = { progress: [progress], profileId: 'main', batchVersion: 1 };
       }
       const result = await request(body ? 'syncWrite' : 'syncRead', 'sync', { account, body });
@@ -136,7 +142,7 @@ async function runTraffic(port, gateway, accounts) {
       return verifyProgress(account, result.progress);
     }
     const search = (i + tick) % 3 === 0;
-    const prefix = search ? 'test' + Math.floor(tick / 10) : 'catalog';
+    const prefix = search ? 'test' + Math.floor((soak ? tick % seconds : tick) / 10) : 'catalog';
     const page = search ? 1 : 1 + (i + tick) % 2;
     const result = await request(search ? 'search' : 'catalog',
       'shikimori/api/animes?limit=20&page=' + page + (search ? '&search=' + prefix : ''));
@@ -169,12 +175,23 @@ async function runTraffic(port, gateway, accounts) {
       lag = Math.max(lag, prev.lagMs);
     }
     const elapsed = (performance.now() - stageStart) / 1000;
+    const memory = soak ? await retained() : {};
     report.stages.push({ viewers, ...latency(samples), seconds: round(elapsed), rps: round(samples.length / elapsed),
+      ...memory,
       rssMiB: mib(prev.rss), maxRssMiB: mib(prev.maxRss), lagMaxMs: round(lag),
       cpuPctOfCore: round((prev.cpuMicros - initial.cpuMicros) / (elapsed * 10000)),
       upstream: prev.originRequests - initial.originRequests });
   }
   report.actualSeconds = round((performance.now() - start) / 1000);
+  async function retained() {
+    const sample = await measure(true);
+    return { heapMiB: mib(sample.heapUsed), externalMiB: mib(sample.external),
+      buffersMiB: mib(sample.arrayBuffers), handles: sample.handles, rssAfterGcMiB: mib(sample.rss) };
+  }
+  if (soak) {
+    await sleep(15000);
+    report.idle15s = await retained();
+  }
   await Promise.all(accounts.map(async account => {
     check((await request('logout', 'auth/logout', { account, body: {} })).ok, 'logout');
     await request('afterLogout', 'sync', { account, expected: 401 });
@@ -185,15 +202,17 @@ async function runTraffic(port, gateway, accounts) {
   report.originRequests = end.originRequests;
   report.uniqueTargets = targets.size;
   check(cache.hits && cache.misses && targets.size, 'proxy-not-measured');
-  // Все URL живут меньше TTL. Параллельные промахи по одному URL объединяются шлюзом.
-  check(end.originRequests === targets.size, 'proxy-deduplication');
+  // При долгом прогоне разрешаем повторную загрузку только после истечения TTL.
+  const windows = soak ? 1 + Math.floor(report.actualSeconds * 1000 / TTL_MS) : 1;
+  check(end.originRequests >= targets.size && end.originRequests <= targets.size * windows,
+    'proxy-deduplication');
   report.routes = Object.fromEntries(Object.entries(routes).map(([name, values]) => [name, latency(values)]));
 }
 
 async function main() {
   check(process.platform === 'win32' && /^E:/i.test(root), 'requires-windows-project-on-E');
-  check(process.argv.length === 2 || (process.argv.length === 3 && ['--short', '--long'].includes(process.argv[2])),
-    'usage: node scripts/qa-local-load.mjs [--short|--long]');
+  check(process.argv.length === 2 || (process.argv.length === 3 && ['--short', '--long', '--soak'].includes(process.argv[2])),
+    'usage: node scripts/qa-local-load.mjs [--short|--long|--soak]');
   const parent = path.join(root, 'qa-report');
   fs.mkdirSync(parent, { recursive: true });
   check(fs.realpathSync(parent).toLowerCase() === parent.toLowerCase(), 'unsafe-qa-directory');
@@ -226,7 +245,7 @@ async function main() {
     delete env.ANIPULSE_SYNC_WRITE_DELAY_MS;
     check(verifyOutboundIsolation(data, env).ok, 'outbound-isolation');
     const script = name => path.resolve(import.meta.dirname, name);
-    const gateway = launch(process.execPath, ['--require', script('q1-local.cjs'),
+    const gateway = launch(process.execPath, [...(soak ? ['--expose-gc'] : []), '--require', script('q1-local.cjs'),
       '--require', script('qa-load-probe.cjs'), script('../server/gateway.js')], env, true);
     let announcements = '';
     gateway.stdout.setEncoding('utf8');

@@ -47,10 +47,13 @@ upstream.createUpstreamHttp = function (...args) {
 
 process.on('message', msg => {
   if (msg === 'stop') return process.emit('SIGTERM');
-  if (msg !== 'measure') return;
+  if (msg === 'collect') {
+    global.gc();
+    global.gc();
+  } else if (msg !== 'measure') return;
   const usage = process.resourceUsage();
   process.send({
-    rss: process.memoryUsage.rss(), maxRss: usage.maxRSS * 1024,
+    ...process.memoryUsage(), handles: process.getActiveResourcesInfo().length, maxRss: usage.maxRSS * 1024,
     cpuMicros: usage.userCPUTime + usage.systemCPUTime,
     lagMs: lag.max / 1e6, originRequests,
   });
