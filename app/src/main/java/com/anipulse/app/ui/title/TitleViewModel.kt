@@ -65,6 +65,10 @@ data class TitleState(
     val watchOrder: WatchOrder = WatchOrder(),
 ) {
     fun isDownloadActive(episode: Int): Boolean = episode in preparingDownloads || episode in activeDownloads
+
+    val canReportMissingVideo: Boolean get() =
+        details != null && details.status != "anons" && !isLoading && !loadingDubs &&
+            error == null && dubsError == null && dubs.isEmpty()
 }
 
 @HiltViewModel
@@ -434,7 +438,7 @@ class TitleViewModel @Inject constructor(
 
     fun reportMissingVideo() {
         val st = _state.value
-        if (st.missingVideoReportBusy || st.missingVideoReportSent) return
+        if (!st.canReportMissingVideo || st.missingVideoReportBusy || st.missingVideoReportSent) return
         val details = st.details ?: return
         _state.update { it.copy(missingVideoReportBusy = true, missingVideoReportError = null) }
         viewModelScope.launch {

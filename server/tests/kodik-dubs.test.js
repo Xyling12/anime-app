@@ -217,3 +217,53 @@ test('applyKodikEpisodeOffsetToDubs maps merged multi-season donghua accurately 
   const normalS1 = [{ title: 'AniLibria', type: 'voice', link: '//kodikplayer.com/serial/1/a/720p', episodesCount: 12 }];
   assert.deepEqual(applyKodikEpisodeOffsetToDubs(normalS1, 12, 12), []);
 });
+
+function directLookup(player, search, fallback, pageStatus = 200) {
+  const vm = require('node:vm');
+  const src = require('node:fs').readFileSync(require.resolve('../gateway'), 'utf8');
+  const start = src.indexOf('async function fetchKodikDirectDubs(');
+  const end = src.indexOf('\n}', start);
+  assert.ok(start > 0 && end > start);
+  const lookup = vm.runInNewContext(src.slice(start, end + 2) + '\nfetchKodikDirectDubs', {
+    KODIK_API: '', KODIK_TOKEN: '', parseKodikSearchDubs, parseKodikPlayerDubs, mergeKodikDubs,
+    assertSafeHttpsUrl: url => new URL(url),
+    isAllowedKodikHost: host => host === 'kodikplayer.com',
+    fetchFollow: async () => ({ status: pageStatus, body: Buffer.from('') }),
+    fetchKodikApi: async url => {
+      const result = url.startsWith('/get-player?') ? player : search;
+      if (result === null) throw new Error('offline');
+      return { status: result.status || 200, body: Buffer.from(JSON.stringify(result)) };
+    },
+  });
+  return lookup(42, fallback);
+}
+
+test('Сбой одного из двух запросов Kodik не подтверждает пустую карточку', async () => {
+  for (const bad of [null, { error: 'failed' }, { status: 503, results: [] }]) {
+    await assert.rejects(directLookup({ found: false }, bad));
+    await assert.rejects(directLookup(bad, { results: [] }));
+  }
+  assert.equal((await directLookup({ found: false }, { results: [] })).length, 0);
+  const mapped = [{ title: 'Другой сезон' }];
+  assert.equal(await directLookup({ found: false }, null, async () => mapped), mapped);
+  assert.equal(await directLookup(null, { results: [] }, async () => mapped), mapped);
+  await assert.rejects(directLookup({ found: false }, null, async () => []));
+});
+
+test('Исправная выдача поиска Kodik сохраняется при сбое плеера', async () => {
+  const search = { results: [{ link: '//kodikplayer.com/serial/123/ab12/720p', translation: { title: 'Студия' } }] };
+  for (const bad of [null, { found: true }, { status: 503 }]) {
+    const dubs = await directLookup(bad, search);
+    assert.equal(dubs.length, 1);
+    assert.equal(dubs[0].title, 'Студия');
+  }
+});
+
+test('Ответ 403/503 страницы плеера не превращается в рабочую ссылку', async () => {
+  const player = { found: true, link: '//kodikplayer.com/serial/123/ab12/720p' };
+  const search = { results: [] };
+  for (const status of [403, 503]) {
+    await assert.rejects(directLookup(player, search, undefined, status));
+  }
+  assert.equal((await directLookup(player, search))[0].link, player.link);
+});

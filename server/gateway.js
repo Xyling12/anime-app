@@ -234,37 +234,60 @@ function runKodikCached(key, ttlMs, loader, shouldCache = null) {
   return pending;
 }
 
-async function fetchKodikDirectDubs(id) {
+async function fetchKodikDirectDubs(id, onIncompleteSearch) {
   const [playerApiRes, searchApiRes] = await Promise.allSettled([
     fetchKodikApi(`${KODIK_API}/get-player?shikimoriID=${id}&token=${KODIK_TOKEN}&title=x`),
     fetchKodikApi(`${KODIK_API}/search?shikimori_id=${id}&token=${KODIK_TOKEN}&with_episodes=false`),
   ]);
 
+  function responseJson(result) {
+    if (result.status !== 'fulfilled' || result.value.status < 200 || result.value.status >= 300) {
+      throw new Error('kodik upstream failed');
+    }
+    return JSON.parse(result.value.body.toString());
+  }
   let searchDubs = [];
-  if (searchApiRes.status === 'fulfilled') {
-    try {
-      searchDubs = parseKodikSearchDubs(JSON.parse(searchApiRes.value.body.toString()));
-    } catch {}
+  let checkedSearch = false;
+  try {
+    const search = responseJson(searchApiRes);
+    if (Array.isArray(search?.results) && !search.error) {
+      searchDubs = parseKodikSearchDubs(search);
+      checkedSearch = !search.results.length || searchDubs.length > 0;
+    }
+  } catch {
+    // Даже при недоступном поиске плеер может вернуть рабочие дорожки.
   }
 
   let playerDubs = [];
-  if (playerApiRes.status === 'fulfilled') {
-    const j = JSON.parse(playerApiRes.value.body.toString());
+  let checkedPlayer = false;
+  try {
+    const j = responseJson(playerApiRes);
+    if (j?.error || (j?.found !== false && !(j?.found && j.link))) throw new Error('invalid kodik response');
     if (j.found && j.link) {
       const pageUrl = j.link.startsWith('//') ? 'https:' + j.link : j.link;
       const pageHost = assertSafeHttpsUrl(pageUrl).hostname;
       if (!isAllowedKodikHost(pageHost)) throw new Error('unexpected Kodik player host');
-      const page = (await fetchFollow(pageUrl, {
+      const page = await fetchFollow(pageUrl, {
         maxBytes: 2 * 1024 * 1024,
         redirectAllowed: (_from, to) => isAllowedKodikHost(to.hostname),
-      })).body.toString();
-      playerDubs = parseKodikPlayerDubs(page, j);
+      });
+      if (page.status < 200 || page.status >= 300) throw new Error('kodik player failed');
+      playerDubs = parseKodikPlayerDubs(page.body.toString(), j);
     }
-  } else if (searchDubs.length === 0) {
-    throw playerApiRes.reason;
+    checkedPlayer = true;
+  } catch (error) {
+    // Если обе службы недоступны, не нагружаем их обходом приквелов.
+    if (!checkedSearch) throw error;
   }
 
-  return mergeKodikDubs(playerDubs, searchDubs);
+  const merged = mergeKodikDubs(playerDubs, searchDubs);
+  if (!merged.length && (!checkedSearch || !checkedPlayer)) {
+    // Если сезон объединён с приквелом, сохраняем резервный путь даже при сбое поиска.
+    const fallback = await onIncompleteSearch?.(id);
+    if (fallback?.length) return fallback;
+    throw new Error('incomplete kodik search');
+  }
+  return merged;
 }
 
 /**
@@ -356,7 +379,7 @@ async function handleKodikDubs(id, res) {
       `dubs:${id}`,
       (buf) => prequelKodikCacheTtlMs(buf, 5 * 60 * 1000, PREQUEL_KODIK_EMPTY_TTL_MS),
       async () => {
-        let merged = await fetchKodikDirectDubs(id);
+        let merged = await fetchKodikDirectDubs(id, resolveMergedPrequelKodikDubs);
         if (merged.length === 0) {
           merged = await resolveMergedPrequelKodikDubs(id);
         }
@@ -683,9 +706,11 @@ async function fetchAnilibriaReleaseSummary(releaseId) {
     `${UPSTREAMS.anilibria}/api/v1/anime/releases/${releaseId}`,
     { maxBytes: 2 * 1024 * 1024 },
   );
-  if (fullResp.status < 200 || fullResp.status >= 300) return null;
+  if (fullResp.status === 404) return null;
+  if (fullResp.status < 200 || fullResp.status >= 300) throw new Error('anilibria release unavailable');
   const summary = summarizeAnilibriaRelease(JSON.parse(fullResp.body.toString()));
-  return summary && summary.found ? summary : null;
+  if (!summary) throw new Error('invalid anilibria release');
+  return summary.found ? summary : null;
 }
 
 async function resolveAnilibriaReleaseById(shikimoriId, rawNames) {
@@ -743,6 +768,10 @@ async function resolveAnilibriaReleaseById(shikimoriId, rawNames) {
         continue;
       }
       const list = JSON.parse(r.body.toString());
+      if (!Array.isArray(list)) {
+        hadUpstreamError = true;
+        continue;
+      }
       const match = pickAnilibriaRelease(list, idNum, uniqueNames);
       if (match && match.id) {
         const summary = await fetchAnilibriaReleaseSummary(match.id);
@@ -779,7 +808,8 @@ async function handleAnilibriaFind(req, res) {
     let pending = anilibriaFindInflight.get(cacheKey);
     if (!pending) {
       pending = resolveAnilibriaReleaseById(idNum, rawNames).then(({ result, hadUpstreamError }) => {
-        const buf = Buffer.from(JSON.stringify(result));
+        const buf = Buffer.from(JSON.stringify(!result.found && hadUpstreamError
+          ? { ...result, upstreamError: true } : result));
         // Пустой ответ не должен скрывать появившуюся озвучку на десять минут.
         const ttl = result.found ? 15 * 60 * 1000 : hadUpstreamError ? 15_000 : 60_000;
         anilibriaFindCache.set(cacheKey, { body: buf, exp: Date.now() + ttl });

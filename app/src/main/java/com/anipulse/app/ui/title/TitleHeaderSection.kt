@@ -523,7 +523,7 @@ internal fun TitleDubsSection(
                                     fontWeight = FontWeight.Bold,
                                 )
                             }
-                            if (!isError && !isAnons) {
+                            if (state.canReportMissingVideo) {
                                 OutlinedButton(
                                     onClick = onReportMissingVideo,
                                     enabled = !state.missingVideoReportBusy && !state.missingVideoReportSent,

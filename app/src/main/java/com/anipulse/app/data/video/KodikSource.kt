@@ -5,11 +5,15 @@ import com.anipulse.app.data.download.HlsPlaylist
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.IOException
 import java.net.URLEncoder
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -31,13 +35,14 @@ class KodikSource @Inject constructor(
 
     override suspend fun findDubs(malId: Long, names: List<String>): List<Dub> = withContext(Dispatchers.IO) {
         // Все озвучки и субтитры Kodik по shikimori_id (шлюз парсит список переводов).
-        val body = httpGet(Api.GATEWAY + "kodik-dubs?shikimoriId=$malId") ?: return@withContext emptyList()
+        val body = httpGet(Api.GATEWAY + "kodik-dubs?shikimoriId=$malId")
+            ?: throw IOException("Не удалось получить список озвучек")
         parseKodikDubs(malId, body, json)
     }
 
     override suspend fun episodeStream(dub: Dub, episode: Int): EpisodeStream? = withContext(Dispatchers.IO) {
         val url = Api.GATEWAY + "kodik?link=" + URLEncoder.encode(dub.ref, "UTF-8") + "&episode=$episode"
-        val body = httpGetStream(url) ?: return@withContext null
+        val body = httpGet(url, stream = true) ?: return@withContext null
         val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return@withContext null
         val quality = obj.entries.mapNotNull { (q, v) ->
             val n = q.toIntOrNull() ?: return@mapNotNull null
@@ -48,52 +53,31 @@ class KodikSource @Inject constructor(
         if (quality.isEmpty()) null else EpisodeStream(byQuality = quality)
     }
 
-    private suspend fun httpGetStream(url: String): String? = withContext(Dispatchers.IO) {
-        var lastResult: String? = null
+    // Оба вызова работают на Dispatchers.IO. Повторяем только временный сбой шлюза.
+    private suspend fun httpGet(url: String, stream: Boolean = false): String? {
+        val request = Request.Builder().url(url).build()
         for (attempt in 0..1) {
-            var notFoundLastEp: Int? = null
-            var is404 = false
-            val res = runCatching {
-                client.newCall(Request.Builder().url(url).build()).execute().use { resp ->
-                    when {
-                        resp.isSuccessful -> resp.body?.string()
-                        resp.code == 404 -> {
-                            is404 = true
-                            val raw = resp.body?.string().orEmpty()
-                            notFoundLastEp = runCatching {
-                                json.parseToJsonElement(raw).jsonObject["lastEpisode"]?.jsonPrimitive?.content?.toIntOrNull()
-                            }.getOrNull()
-                            null
+            try {
+                client.newCall(request).execute().use { resp ->
+                    if (resp.isSuccessful) return resp.body?.string()
+                    if (stream && resp.code == 404) {
+                        val raw = resp.body?.string().orEmpty()
+                        val error = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+                        // 404 от прокси сам по себе ничего не говорит о наличии серии.
+                        if ((error?.get("error") as? JsonPrimitive)?.contentOrNull == "episode not found") {
+                            val last = (error?.get("lastEpisode") as? JsonPrimitive)?.intOrNull
+                            throw EpisodeNotFoundException(last)
                         }
-                        else -> null
+                        return null
                     }
+                    if (resp.header("Retry-After") != null || (resp.code != 408 && resp.code !in 500..599)) return null
                 }
-            }.getOrNull()
-            if (is404) throw EpisodeNotFoundException(notFoundLastEp)
-            if (res != null) {
-                lastResult = res
-                break
+            } catch (_: IOException) {
+                // Ошибка соединения или чтения тела.
             }
             if (attempt < 1) kotlinx.coroutines.delay(400L)
         }
-        lastResult
-    }
-
-    private suspend fun httpGet(url: String): String? = withContext(Dispatchers.IO) {
-        var lastResult: String? = null
-        for (attempt in 0..1) {
-            val res = runCatching {
-                client.newCall(Request.Builder().url(url).build()).execute().use { resp ->
-                    if (resp.isSuccessful) resp.body?.string() else null
-                }
-            }.getOrNull()
-            if (res != null) {
-                lastResult = res
-                break
-            }
-            if (attempt < 1) kotlinx.coroutines.delay(400L)
-        }
-        lastResult
+        return null
     }
 }
 
@@ -105,11 +89,12 @@ internal fun parseKodikDubs(
     body: String,
     json: Json = Json { ignoreUnknownKeys = true },
 ): List<Dub> {
-    val arr = runCatching { json.parseToJsonElement(body).jsonArray }.getOrNull() ?: return emptyList()
+    val arr = json.parseToJsonElement(body).jsonArray
     val seenIds = mutableMapOf<String, Int>()
     return arr.mapNotNull { el ->
         val o = el.jsonObject
-        val link = o["link"]?.jsonPrimitive?.content ?: return@mapNotNull null
+        val link = o["link"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: return@mapNotNull null
         val rawTitle = o["title"]?.jsonPrimitive?.content
             ?.replace("&amp;", "&")
             ?.replace("&quot;", "\"")
@@ -144,5 +129,5 @@ internal fun parseKodikDubs(
             episodesCount = episodesCount,
             ref = link,
         )
-    }
+    }.also { require(arr.isEmpty() || it.isNotEmpty()) { "В ответе нет ссылок на озвучки" } }
 }

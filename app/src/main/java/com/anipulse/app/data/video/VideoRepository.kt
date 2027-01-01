@@ -90,8 +90,8 @@ class VideoRepository @Inject constructor(
             if (kodikFallbacks.size > 200) kodikFallbacks.clear()
             kodikFallbacks.putAll(merged.fallbacks)
         }
-        val err = if (merged.dubs.isEmpty() && alRes.isFailure && kodikRes.isFailure) {
-            "Не удалось связаться с видео-источниками. Проверьте интернет и повторите."
+        val err = if (merged.dubs.isEmpty() && (alRes.isFailure || kodikRes.isFailure)) {
+            "Не удалось проверить все источники видео. Повторите поиск позже."
         } else {
             null
         }

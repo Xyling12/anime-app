@@ -39,6 +39,7 @@ data class AnilibriaFindResponse(
     val episodesCount: Int = 0,
     val has1080: Boolean = false,
     val episodes: List<AnilibriaFindEpisode> = emptyList(),
+    val upstreamError: Boolean = false,
 )
 
 interface MediaGatewayApi {

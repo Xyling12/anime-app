@@ -86,10 +86,15 @@ class AnilibriaSource @Inject constructor(
             }
         }
 
-        val release = resolveRelease(names) ?: return emptyList()
-        val integerEpCount = release.episodes.count { it.ordinal == it.ordinal.toInt().toFloat() }
-        val count = maxOf(release.episodesTotal, integerEpCount)
-        if (count == 0) return emptyList()
+        val release = resolveRelease(names)
+        val integerEpCount = release?.episodes?.count { it.ordinal == it.ordinal.toInt().toFloat() } ?: 0
+        val count = maxOf(release?.episodesTotal ?: 0, integerEpCount)
+        if (release == null || count == 0) {
+            if (fromGateway == null || fromGateway.upstreamError) {
+                throw java.io.IOException("Недоступен поиск AniLibria по номеру тайтла")
+            }
+            return emptyList()
+        }
         val has1080 = release.episodes.isEmpty() || release.episodes.any { !it.hls1080.isNullOrBlank() }
         return listOf(
             Dub(
@@ -144,14 +149,23 @@ class AnilibriaSource @Inject constructor(
 
     private suspend fun resolveRelease(names: List<String>): AlRelease? {
         val queries = names.filter { it.isNotBlank() }.map { it.normalize() }
+        var failed: Exception? = null
         for (name in names.filter { it.isNotBlank() }) {
-            val results = try { api.search(name) } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyList() }
+            val results = try {
+                api.search(name)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failed = e
+                continue
+            }
             val match = results.firstOrNull { r ->
                 val cand = listOfNotNull(r.name?.main, r.name?.english).map { it.normalize() }
                 cand.any { c -> queries.any { q -> namesMatch(c, q) } }
             }
             if (match != null) return match
         }
+        failed?.let { throw it }
         return null
     }
 

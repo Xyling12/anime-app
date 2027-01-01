@@ -418,34 +418,35 @@ class PlayerViewModel @Inject constructor(
             }
 
             // Восстанавливаем метаданные тайтла после process death или при прямом переходе к сохранённому моменту.
-            if (s.title.isBlank() || s.totalEpisodes <= 0) {
-                val details = runSuspendCatching { repo.details(animeId) }.getOrNull()
-                if (details != null) {
-                    val restoredTitle = details.russian?.ifBlank { null } ?: details.name.ifBlank { s.title }
-                    val restoredTotal = details.episodes.takeIf { it > 0 } ?: details.episodesAired
-                    session.animeId = animeId
-                    session.title = restoredTitle
-                    session.totalEpisodes = restoredTotal
-                    session.rating = details.rating
-                    savedStateHandle["title"] = restoredTitle
-                    savedStateHandle["totalEpisodes"] = restoredTotal
-                    savedStateHandle["rating"] = details.rating
-                    _state.update {
-                        it.copy(
-                            title = restoredTitle,
-                            totalEpisodes = restoredTotal,
-                            rating = details.rating,
-                        )
-                    }
+            val restored = if (s.title.isBlank() || s.totalEpisodes <= 0) {
+                runSuspendCatching { repo.details(animeId) }.getOrNull()
+            } else null
+            restored?.let { details ->
+                val restoredTitle = details.russian?.ifBlank { null } ?: details.name.ifBlank { s.title }
+                val restoredTotal = details.episodes.takeIf { it > 0 } ?: details.episodesAired
+                session.animeId = animeId
+                session.title = restoredTitle
+                session.totalEpisodes = restoredTotal
+                session.rating = details.rating
+                savedStateHandle["title"] = restoredTitle
+                savedStateHandle["totalEpisodes"] = restoredTotal
+                savedStateHandle["rating"] = details.rating
+                _state.update {
+                    it.copy(
+                        title = restoredTitle,
+                        totalEpisodes = restoredTotal,
+                        rating = details.rating,
+                    )
                 }
             }
 
             val dub = s.selectedDub ?: run {
-                val loadedDubs = runSuspendCatching { repo.dubs(animeId) }.getOrNull() ?: emptyList()
+                val lookup = resolvePlayerDubs(restored, { repo.details(animeId) }, repo::dubsWithStatus)
+                val loadedDubs = lookup.dubs
                 ensureActive()
                 if (generation != loadGeneration) return@launch
                 if (loadedDubs.isEmpty()) {
-                    _state.update { it.copy(loading = false, error = "Нет доступных озвучек") }
+                    _state.update { it.copy(loading = false, error = lookup.error ?: "Нет доступных озвучек") }
                     return@launch
                 }
                 session.dubs = loadedDubs

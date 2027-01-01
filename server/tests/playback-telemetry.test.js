@@ -477,6 +477,177 @@ test('запоздалый first_frame отделяет задержку ста�
   }
 });
 
+// Между пачками имитируем рестарт загрузкой сохранённой копии по новому пути.
+function playBatches(...batches) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'anipulse-playback-batches-'));
+  const now = BASE_TS + 90_000;
+  let file = path.join(dir, '0.json');
+  try {
+    for (const [i, batch] of batches.entries()) {
+      if (i > 0) {
+        telemetry.flush(file, now);
+        const copy = path.join(dir, i + '.json');
+        fs.copyFileSync(file, copy);
+        file = copy;
+      }
+      for (const event of batch) assert.ok(telemetry.record(file, makeEvent(event), now));
+    }
+    const result = telemetry.summary(file, now).today;
+    assertBreakdownsMatchTotal(result);
+    return result;
+  } finally {
+    telemetry.flush(file, now);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('после retry унаследованная ошибка в stall_12s не становится конечным исходом', () => {
+  const retry = { action: 'retry', outcome: 'error', ts: BASE_TS + 1_000 };
+  const stall = { action: 'stall_12s', outcome: 'error', stallCount: 1, stallSeq: 1, ts: BASE_TS + 13_000 };
+  const frame = { action: 'first_frame', outcome: 'playing', stallCount: 1, ttffMs: 14_000, ts: BASE_TS + 14_000 };
+  const failure = { ...frame, action: 'exit', outcome: 'error', ts: BASE_TS + 15_000 };
+  assert.equal(playBatches([{}, retry, stall]).outcomes.in_progress, 1);
+  for (const events of [[retry, stall, frame], [frame, stall, retry], [stall, retry, frame, stall]]) {
+    const res = playBatches([{}], events);
+    assert.equal(res.firstFrames, 1);
+    assert.equal(res.outcomes.error, 0);
+    assert.equal(res.outcomes.playing, 1);
+    assert.equal(playBatches(events, [failure]).outcomes.error, 1);
+    assert.equal(playBatches([failure], events).outcomes.error, 1);
+  }
+});
+
+test('запоздавший кадр и переданный TTFF исключают ошибочный выход до первого кадра', () => {
+  const frame = { action: 'first_frame', ttffMs: 430, ts: BASE_TS + 430 };
+  const exit = { action: 'exit', ts: BASE_TS + 500 };
+  for (const events of [[frame, exit], [exit, frame, exit]]) {
+    const res = playBatches([events[0]], events.slice(1));
+    assert.equal(res.outcomes.exited_before_first_frame, 0);
+    assert.equal(res.outcomes.playing, 1);
+    assert.equal(res.ttffSamples, 1);
+  }
+  // Старый клиент мог явно прислать ранний выход без полей VID-02.
+  const legacy = { ...exit, outcome: 'exited_before_first_frame' };
+  for (const events of [[legacy, frame], [frame, legacy]]) {
+    const result = playBatches(events);
+    assert.equal(result.outcomes.exited_before_first_frame, 0);
+    assert.equal(result.outcomes.playing, 1);
+    assert.deepEqual(result.exitDetails, {});
+  }
+  const lost = playBatches([{ ...exit, ttffMs: 0 }]);
+  assert.equal(lost.outcomes.exited_before_first_frame, 0);
+  assert.equal(lost.ttffSamples, 0);
+  assert.equal(lost.firstFrames, 0);
+  assert.equal(playBatches([exit]).outcomes.exited_before_first_frame, 1);
+});
+
+test('дубли retry и quality_downgrade после рестарта не удваивают счётчики и сохраняют разные действия', () => {
+  const retry = { action: 'retry', ts: BASE_TS + 900 };
+  const down = { ...retry, action: 'quality_downgrade', quality: '720' };
+  const next = { ...retry, quality: '720' };
+  const other = { ...next, ts: BASE_TS + 901 };
+  const result = playBatches([{}, retry, down, next], [next, down, other, retry, other]);
+  assert.equal(result.retries, 3);
+  assert.equal(result.qualityDowngrades, 1);
+  const old = { ...retry, ts: undefined };
+  assert.equal(playBatches([old, old]).retries, 2);
+  assert.equal(playBatches([{ ...retry, reason: 'user' }, { ...retry, reason: 'auto' }]).retries, 2);
+});
+
+test('после снижения качества и exit раньше кадра исход относится к качеству первого кадра', () => {
+  const start = { quality: 'unknown' };
+  const frame = { action: 'first_frame', ttffMs: 300, ts: BASE_TS + 300 };
+  const down = { action: 'quality_downgrade', quality: '720', ttffMs: 300, ts: BASE_TS + 4_000 };
+  const exit = { ...down, action: 'exit', outcome: 'error', ts: BASE_TS + 5_000 };
+  const ordered = playBatches([start, frame, down, exit]);
+  assert.equal(ordered.byQuality['1080'].outcomes.error, 1);
+  assert.deepEqual(playBatches([exit, down], [frame, start]), ordered);
+});
+
+test('VID-02 принимает только согласованные с исходом коды причин и интервалы', () => {
+  const error = { action: 'exit', outcome: 'error' };
+  const early = { action: 'exit', outcome: 'exited_before_first_frame' };
+  const clean = fields => telemetry.sanitizeEvent(makeEvent(fields), BASE_TS);
+  for (const exitReason of ['dubs_unavailable', 'episode_missing', 'rate_limited', 'stream_timeout',
+    'stream_unavailable', 'source_unreachable', 'media_failed', 'player_failed', 'unknown']) {
+    assert.equal(clean({ ...error, exitReason })?.exitReason, exitReason);
+  }
+  for (const exitReason of ['pagehide', 'player_unmount', 'dub_change', 'episode_change', 'autoplay_blocked', 'unknown']) {
+    for (const waitBand of ['lt1', '1to3', '3to12', 'ge12']) {
+      const event = clean({ ...early, exitReason, waitBand });
+      assert.equal(event?.exitReason, exitReason);
+      assert.equal(event.waitBand, waitBand);
+    }
+  }
+  for (const invalid of [
+    { ...error, exitReason: 'pagehide' }, { ...error, waitBand: 'ge12' },
+    { ...early, exitReason: 'stream_timeout' }, { ...early, waitBand: 1 },
+    { ...early, waitBand: '0to3' }, { ...early, waitBand: 'lt1', ttffMs: 0 },
+    { ...error, exitReason: ['unknown'] }, { ...early, exitReason: '__proto__' },
+    { ...early, exitReason: 'https://example.test/' }, { ...early, waitBand: 'person@example.test' },
+    { action: 'exit', outcome: 'playing', exitReason: 'unknown' },
+    { ...error, action: 'retry', exitReason: 'media_failed' },
+    { ...early, action: 'attempt_start', waitBand: 'lt1' },
+  ]) assert.equal(clean(invalid), null);
+});
+
+test('VID-02 учитывает только размеченные выходы и уточняет фазу после перезапуска', () => {
+  const error = { action: 'exit', outcome: 'error', exitReason: 'media_failed', ts: BASE_TS + 1_000 };
+  const early = { ...error, outcome: 'exited_before_first_frame', exitReason: 'pagehide', waitBand: '1to3' };
+  const frame = { action: 'first_frame', ttffMs: 0, ts: BASE_TS + 500 };
+  const done = { action: 'completed', ts: BASE_TS + 2_000 };
+  assert.deepEqual(playBatches([error], [error]).exitDetails, { 'error:media_failed:before_frame': 1 });
+  assert.deepEqual(playBatches([early], [early]).exitDetails, { 'early:pagehide:1to3': 1 });
+  assert.deepEqual(playBatches([{ ...error, exitReason: undefined }], [error]).exitDetails, {});
+  assert.deepEqual(playBatches([{ ...early, waitBand: undefined }]).exitDetails, {});
+  assert.deepEqual(playBatches([{ ...early, exitReason: undefined }]).exitDetails, {});
+  for (const batch of [[error, frame], [frame, error], [{ ...error, ttffMs: 0 }, error],
+    [error, { ...frame, action: 'retry' }], [{ ...frame, action: 'retry' }, error]]) {
+    const result = playBatches([batch[0]], [batch[1], error]);
+    assert.deepEqual(result.exitDetails, { 'error:media_failed:after_frame': 1 });
+    assert.equal(result.outcomes.error, 1);
+    assert.equal(result.firstFrames, batch.includes(frame) ? 1 : 0);
+  }
+  for (const [first, second] of [[early, frame], [frame, early]]) {
+    const result = playBatches([first], [second, early]);
+    assert.deepEqual(result.exitDetails, {});
+    assert.equal(result.outcomes.exited_before_first_frame, 0);
+    assert.equal(result.outcomes.playing, 1);
+  }
+  for (const event of [error, early]) {
+    for (const [first, second] of [[event, done], [done, event]]) {
+      const result = playBatches([first], [second, second]);
+      assert.deepEqual(result.exitDetails, {});
+      assert.equal(result.outcomes.completed, 1);
+    }
+  }
+});
+
+test('VID-02 сводка суммирует только разрешённые счётчики за выбранный период без пересчёта старых дней', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'anipulse-playback-period-'));
+  try {
+    const file = path.join(dir, 'days.json');
+    const date = age => telemetry.dayKey(BASE_TS - age * 86_400_000);
+    const key = 'early:player_unmount:lt1';
+    const days = {
+      [date(0)]: { attempts: 1, exitDetails: { [key]: 1, 'error:any:after_frame': 999, 'early:dub_change:lt1': -1 } },
+      [date(1)]: { attempts: 9, outcomes: { exited_before_first_frame: 9 } },
+      [date(6)]: { attempts: 2, exitDetails: { [key]: 2 } },
+      [date(7)]: { attempts: 3, exitDetails: { [key]: 3 } },
+      [date(30)]: { attempts: 4, exitDetails: { [key]: 4 } },
+    };
+    fs.writeFileSync(file, JSON.stringify({ days }));
+    const report = telemetry.summary(file, BASE_TS);
+    assert.deepEqual(report.today.exitDetails, { [key]: 1 });
+    assert.deepEqual(report.last7Days.exitDetails, { [key]: 3 });
+    assert.deepEqual(report.last30Days.exitDetails, { [key]: 6 });
+    assert.equal(report.last30Days.attempts, 15);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { days });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('уточнение playerType (hls -> native) до и включая first_frame переносит попытку без двойного учёта', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'anipulse-playback-ptype-'));
   try {
@@ -772,6 +943,24 @@ test('HTTP POST /alapi/analytics/playback: валидация, размер те
   assert.equal(adminData.playback.today.bySource.kodik.attempts, 1);
   assert.equal(adminData.playback.today.byDevice.web_mobile.attempts, 1);
 
+  // Отправляем новые поля через тот же маршрут, который использует веб.
+  const failure = makeEvent({ attemptId: 'at_vid_media_0123456789', action: 'exit', ts: now,
+    outcome: 'error', exitReason: 'stream_timeout', message: 'detail_not_allowed' });
+  const early = { ...failure, attemptId: 'at_vid_early_0123456789',
+    outcome: 'exited_before_first_frame', exitReason: 'autoplay_blocked', waitBand: '3to12' };
+  for (const event of [failure, early, early]) assert.equal((await postTelemetry(event)).status, 200);
+  assert.equal((await postTelemetry({ ...failure, exitReason: 'detail_not_allowed' })).status, 400);
+  assert.equal((await postTelemetry({ ...early, waitBand: 'detail_not_allowed' })).status, 400);
+  const detailed = await fetch(baseUrl + '/alapi/admin/analytics', {
+    headers: { authorization: `Bearer ${adminToken}` },
+  });
+  assert.equal(detailed.status, 200);
+  const expected = { 'error:stream_timeout:before_frame': 1, 'early:autoplay_blocked:3to12': 1 };
+  const body = await detailed.json();
+  for (const period of ['today', 'last7Days', 'last30Days']) {
+    assert.deepEqual(body.playback[period].exitDetails, expected);
+  }
+
   // Проверяем файл на диске в ANIPULSE_DATA_DIR: никаких URL/PII.
   const diskFile = path.join(sandboxDir, 'playback-telemetry.json');
   assert.equal(fs.existsSync(diskFile), true);
@@ -779,6 +968,8 @@ test('HTTP POST /alapi/analytics/playback: валидация, размер те
   assert.equal(diskContent.includes('secret.cdn'), false);
   assert.equal(diskContent.includes('m3u8'), false);
   assert.equal(diskContent.includes('leak@example.test'), false);
+  assert.equal(diskContent.includes('detail_not_allowed'), false);
+  assert.deepEqual(JSON.parse(diskContent).days[telemetry.dayKey(now)].exitDetails, expected);
 
   // 7. Rate-limit по IP: 120 запросов за окно проходят, 121-й получает 429.
   const rlIp = '198.51.100.77';

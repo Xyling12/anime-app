@@ -48,6 +48,22 @@ const ALLOWED_SOURCES = new Set(['anilibria', 'kodik', 'unknown']);
 const ALLOWED_QUALITIES = new Set(['360', '480', '720', '1080', 'auto', 'unknown']);
 const ALLOWED_PLAYER_TYPES = new Set(['hls', 'native', 'iframe']);
 const ALLOWED_DEVICE_TYPES = new Set(['web_mobile', 'web_desktop', 'phone', 'tablet', 'tv']);
+const ERROR_REASONS = new Set([
+  'dubs_unavailable', 'episode_missing', 'rate_limited', 'stream_timeout', 'stream_unavailable',
+  'source_unreachable', 'media_failed', 'player_failed', 'unknown',
+]);
+const EARLY_REASONS = new Set([
+  'pagehide', 'player_unmount', 'dub_change', 'episode_change', 'autoplay_blocked', 'unknown',
+]);
+const WAIT_BANDS = new Set(['lt1', '1to3', '3to12', 'ge12']);
+const EXIT_DETAIL_KEYS = new Set();
+for (const reason of ERROR_REASONS) {
+  EXIT_DETAIL_KEYS.add('error:' + reason + ':before_frame');
+  EXIT_DETAIL_KEYS.add('error:' + reason + ':after_frame');
+}
+for (const reason of EARLY_REASONS) {
+  for (const band of WAIT_BANDS) EXIT_DETAIL_KEYS.add('early:' + reason + ':' + band);
+}
 
 const ATTEMPT_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
 const FORBIDDEN_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -68,6 +84,7 @@ const MAX_TTFF_MS = 300_000;
 const MAX_ANIME_ID = 10_000_000;
 const MAX_EPISODE = 10_000;
 const MAX_STALL_COUNT = 1_000;
+const MAX_RECENT_ACTIONS = 16;
 
 const storeCache = new Map();
 
@@ -123,6 +140,7 @@ function emptyDay() {
     ttff: [],
     ttffSeen: 0,
     outcomes: emptyOutcomes(),
+    exitDetails: {},
     bySource: {},
     byQuality: {},
     byDevice: {},
@@ -238,6 +256,18 @@ function sanitizeEvent(raw, now = Date.now()) {
     outcome = raw.outcome;
   }
 
+  const { exitReason, waitBand } = raw;
+  if (exitReason !== undefined || waitBand !== undefined) {
+    if (action !== 'exit') return null;
+    if (outcome === 'error') {
+      if (!ERROR_REASONS.has(exitReason) || waitBand !== undefined) return null;
+    } else if (outcome === 'exited_before_first_frame') {
+      if (ttffMs !== null) return null;
+      if (exitReason !== undefined && !EARLY_REASONS.has(exitReason)) return null;
+      if (waitBand !== undefined && !WAIT_BANDS.has(waitBand)) return null;
+    } else return null;
+  }
+
   let ts = now;
   if (raw.ts !== undefined && raw.ts !== null) {
     if (typeof raw.ts !== 'number' || !Number.isFinite(raw.ts)) return null;
@@ -261,6 +291,8 @@ function sanitizeEvent(raw, now = Date.now()) {
     stallCount,
     recoveredCount: safeRecoveredCount,
     outcome,
+    ...(exitReason !== undefined && { exitReason }),
+    ...(waitBand !== undefined && { waitBand }),
     ts,
   };
 }
@@ -757,6 +789,56 @@ function syncAttemptStalls(day, attempt, event) {
   }
 }
 
+// У retry и quality_downgrade нет номера события. Дедуплицируем только
+// одинаковые сообщения с точным клиентским временем и известной схемой.
+// Не сохраняем произвольные поля и не склеиваем разные причины старых клиентов.
+function repeatedAction(attempt, event, raw) {
+  if (raw.ts !== event.ts || Object.keys(raw).some(key => !Object.hasOwn(event, key))) return false;
+  const key = [
+    event.ts, event.action, event.source, event.quality, event.playerType, event.deviceType,
+    event.ttffMs, event.stallSeq, event.stallCount, event.recoveredCount, event.outcome,
+  ].join(':');
+  if (!Array.isArray(attempt.recentActions)) attempt.recentActions = [];
+  if (attempt.recentActions.includes(key)) return true;
+  if (attempt.recentActions.length >= MAX_RECENT_ACTIONS) attempt.recentActions.shift();
+  attempt.recentActions.push(key);
+  return false;
+}
+
+// Один ключ на попытку. Новые поля необязательны, поэтому старым и
+// неполным событиям не подставляем выдуманную причину или время.
+function syncExitDetail(day, attempt, acceptedExit) {
+  const previous = attempt.exitDetail;
+  let next = previous;
+  if (acceptedExit?.exitReason) {
+    if (acceptedExit.outcome === 'error') {
+      next = 'error:' + acceptedExit.exitReason + ':before_frame';
+    } else if (acceptedExit.waitBand) {
+      next = 'early:' + acceptedExit.exitReason + ':' + acceptedExit.waitBand;
+    }
+  }
+  // TTFF мог сохраниться на другом событии, даже если first_frame потерян.
+  if (attempt.firstFrame || attempt.reportedTtff) {
+    if (attempt.outcome === 'exited_before_first_frame') {
+      setAttemptOutcome(day, attempt, 'playing');
+    }
+    if (attempt.outcome === 'error' && EXIT_DETAIL_KEYS.has(next)) {
+      next = next.replace(/:before_frame$/, ':after_frame');
+    }
+  }
+  if (attempt.outcome !== 'error' && attempt.outcome !== 'exited_before_first_frame') next = undefined;
+  if (previous === next) return;
+  const counts = day.exitDetails ??= {};
+  if (EXIT_DETAIL_KEYS.has(previous)) {
+    if (counts[previous] > 1) counts[previous]--;
+    else delete counts[previous];
+  }
+  if (EXIT_DETAIL_KEYS.has(next)) {
+    counts[next] = (counts[next] || 0) + 1;
+    attempt.exitDetail = next;
+  } else delete attempt.exitDetail;
+}
+
 function record(file, rawEvent, now = Date.now()) {
   const event = sanitizeEvent(rawEvent, now);
   if (!event) return null;
@@ -803,7 +885,8 @@ function record(file, rawEvent, now = Date.now()) {
     normalizeAttemptState(attempt);
     day = ensureDay(store, attempt.day);
     attempt.lastSeen = Math.max(attempt.lastSeen, event.ts);
-    // До первого кадра (включая само событие first_frame) уточняем источник/качество из unknown и тип плеера.
+    // У первого кадра приоритет перед качеством из опередившего его exit
+    // или quality_downgrade. Переносим срез до записи единственного TTFF.
     const canRefineDimensions = !attempt.firstFrame && (!attempt.finalized || event.action === 'first_frame');
     if (canRefineDimensions) {
       if (attempt.source === 'unknown' && event.source !== 'unknown') {
@@ -811,7 +894,7 @@ function record(file, rawEvent, now = Date.now()) {
           attempt.source = event.source;
         }
       }
-      if (attempt.quality === 'unknown' && event.quality !== 'unknown') {
+      if ((attempt.quality === 'unknown' || event.action === 'first_frame') && event.quality !== 'unknown') {
         if (migrateAttemptBucket(day.byQuality, attempt.quality, event.quality, attempt)) {
           attempt.quality = event.quality;
           attempt.currentQuality = event.quality;
@@ -831,6 +914,10 @@ function record(file, rawEvent, now = Date.now()) {
   }
 
   const buckets = attemptBuckets(day, attempt);
+  const acceptedExit = event.action === 'exit' && !attempt.finalized ? event : null;
+  if (!attempt.firstFrame && event.ttffMs !== null && event.action !== 'first_frame') {
+    attempt.reportedTtff = true;
+  }
 
   switch (event.action) {
     case 'attempt_start':
@@ -861,12 +948,15 @@ function record(file, rawEvent, now = Date.now()) {
 
     case 'stall_12s':
       syncAttemptStalls(day, attempt, event);
-      if (!attempt.finalized && event.outcome) {
+      // После retry старый клиент всё ещё передаёт прошлую ошибку вместе
+      // с ожиданием буфера. Окончательный отказ приходит в exit.
+      if (!attempt.finalized && event.outcome && event.outcome !== 'error') {
         setAttemptOutcome(day, attempt, event.outcome);
       }
       break;
 
     case 'retry':
+      if (repeatedAction(attempt, event, rawEvent)) break;
       syncAttemptStalls(day, attempt, event);
       attempt.retries += 1;
       day.retries += 1;
@@ -874,6 +964,7 @@ function record(file, rawEvent, now = Date.now()) {
       break;
 
     case 'quality_downgrade':
+      if (repeatedAction(attempt, event, rawEvent)) break;
       syncAttemptStalls(day, attempt, event);
       attempt.qualityDowngrades += 1;
       attempt.currentQuality = event.quality;
@@ -898,13 +989,17 @@ function record(file, rawEvent, now = Date.now()) {
       syncAttemptStalls(day, attempt, event);
       if (attempt.finalized) break;
       attempt.finalized = true;
+      // При потере first_frame TTFF исключает ранний выход, но сам по
+      // себе не заменяет событие кадра в счётчике и выборке задержки.
       setAttemptOutcome(
         day,
         attempt,
-        event.outcome || (attempt.firstFrame ? 'playing' : 'exited_before_first_frame'),
+        event.outcome || (!attempt.firstFrame && !attempt.reportedTtff ? 'exited_before_first_frame' : 'playing'),
       );
       break;
   }
+
+  if (attempt.finalized) syncExitDetail(day, attempt, acceptedExit);
 
   if (
     !entry.lastPruneAt ||
@@ -1000,6 +1095,7 @@ function serializeBreakdown(map) {
 
 function aggregatePeriod(store, days, now) {
   const total = emptyBucket();
+  const exitDetails = {};
   let preFirstFrameStalls = 0;
   let midPlaybackStalls = 0;
   let stalledAttempts = 0;
@@ -1031,6 +1127,12 @@ function aggregatePeriod(store, days, now) {
         total.outcomes[okKey] += Number(day.outcomes[okKey]) || 0;
       }
     }
+    if (day.exitDetails) {
+      for (const key of EXIT_DETAIL_KEYS) {
+        const n = day.exitDetails[key];
+        if (Number.isSafeInteger(n) && n > 0) exitDetails[key] = (exitDetails[key] || 0) + n;
+      }
+    }
     mergeBreakdown(bySource, day.bySource);
     mergeBreakdown(byQuality, day.byQuality);
     mergeBreakdown(byDevice, day.byDevice);
@@ -1039,6 +1141,7 @@ function aggregatePeriod(store, days, now) {
 
   return {
     ...buildMetrics(total),
+    exitDetails,
     preFirstFrameStalls,
     midPlaybackStalls,
     stalledAttempts,
