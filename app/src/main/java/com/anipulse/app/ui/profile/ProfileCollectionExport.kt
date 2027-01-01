@@ -12,6 +12,14 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
+import retrofit2.HttpException
+
+internal fun collectionExportFailure(error: Throwable?): String =
+    if (error is HttpException && error.code() == 429) {
+        "Слишком много выгрузок. Повторите через 10 минут"
+    } else {
+        "Не удалось экспортировать коллекцию"
+    }
 
 /** У запроса, ответа и записи файла должен оставаться один владелец и один профиль. */
 internal class ProfileCollectionExport(private val scope: ProfileReadScope, owner: ProfileState) {

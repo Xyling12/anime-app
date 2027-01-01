@@ -8,8 +8,20 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import okhttp3.ResponseBody.Companion.toResponseBody
+import retrofit2.HttpException
+import retrofit2.Response
 
 class ProfileCollectionExportTest {
+    @Test
+    fun onlyRateLimitSuggestsWaitingAndDoesNotExposeServerText() {
+        fun failure(code: Int) = HttpException(Response.error<Unit>(code, "Synthetic".toResponseBody()))
+        assertEquals("Слишком много выгрузок. Повторите через 10 минут", collectionExportFailure(failure(429)))
+        for (error in listOf(failure(409), failure(503), java.io.IOException("Synthetic"), null)) {
+            assertEquals("Не удалось экспортировать коллекцию", collectionExportFailure(error))
+        }
+    }
+
     private val owner = ProfileState(userId = 1, nick = "First", activeProfileId = "p_one")
     private val scope = ProfileReadScope("a", "p_one", 1)
     private val payload = """{"nick":"First","profileId":"p_one","favorites":[{"animeId":42,"title":"Test"}]}"""

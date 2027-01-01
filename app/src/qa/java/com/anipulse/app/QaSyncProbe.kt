@@ -22,6 +22,7 @@ import org.json.JSONObject
 @EntryPoint
 @InstallIn(SingletonComponent::class)
 internal interface QaSyncComponents {
+    fun gateway(): com.anipulse.app.data.GatewayApi
     fun settingsStore(): SettingsStore
     fun syncRepository(): SyncRepository
     fun database(): AppDatabase
@@ -111,6 +112,13 @@ internal suspend fun verifySyncProbe(context: Context, step: String) {
         "seed" -> { login("plus"); mainAt(615000L) }
         "resume" -> { login("plus"); mainAt(675000L) }
         "checkPhone" -> { sync.syncAll(); mainAt(675000L) }
+        "collection", "collectionLimit" -> {
+            val family = health().getJSONObject("accounts").getJSONObject("plus").getString("secondProfileId")
+            check(queue.scope() == SyncScope(2, family))
+            verifyCollectionFiles(context, components, family, expectLimit = step == "collectionLimit")
+            check(queue.scope() == SyncScope(2, family))
+            check(favorites.allOnce().single().animeId == 32281L)
+        }
         "phone" -> writePosition(615000L, 675000L)
         "tv" -> {
             sync.switchFamilyProfile("main")
@@ -154,12 +162,24 @@ internal suspend fun verifySyncProbe(context: Context, step: String) {
             sync.switchFamilyProfile("main")
             mainAt(810000L, removed = true)
         }
-        "regular" -> {
-            login("regular")
+        "ownerFetch", "ownerSync", "regular", "regularCold" -> {
+            when (step) {
+                "ownerFetch", "ownerSync" -> {
+                    mainAt(810000L, removed = true)
+                    verifyOwnerDuringImport(context, components, step == "ownerSync") { login("regular") }
+                }
+                "regular" -> login("regular")
+            }
             check(queue.scope() == SyncScope(1, "main"))
             check(progress.get(52991, 1)?.positionMs == 420000L)
             check(progress.get(52991, 2) == null && progress.get(32281, 1) == null)
             check(favorites.addedAt(5114) != null)
+            check(favorites.allOnce().map { it.animeId }.toSet() == setOf(52991L, 5114L))
+            check(progress.get(5114, 2)?.positionMs == 1380000L)
+        }
+        "plusRestored" -> {
+            login("plus")
+            mainAt(810000L, removed = true)
         }
         else -> error("Неизвестный шаг")
     }

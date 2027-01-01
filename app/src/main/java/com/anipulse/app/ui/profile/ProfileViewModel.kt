@@ -1558,7 +1558,8 @@ class ProfileViewModel @Inject constructor(
                 _state.update { if (request.sameOwner(it)) it.copy(customListBusy = false) else it }
                 return@launch
             }
-            val msg = result.getOrNull()?.let { "Сохранено: $it" } ?: "Не удалось экспортировать коллекцию"
+            val msg = result.getOrNull()?.let { "Сохранено: $it" }
+                ?: collectionExportFailure(result.exceptionOrNull())
             _state.update { it.copy(customListBusy = false, customListMessage = msg) }
             android.widget.Toast.makeText(appCtx, msg, android.widget.Toast.LENGTH_SHORT).show()
         }
