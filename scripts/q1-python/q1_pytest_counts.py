@@ -15,7 +15,15 @@ REQUIRED_Q2 = {
     },
     "test_revocation_sync.py": {"test_pending_revocation_clear_manual_subs_false_vs_true"},
     "test_q2_queued_delivery.py": {"test_delivery_transport_posts_only_pair_and_denies_during_restore"},
-    "test_tg_revocation_privacy.py": {"test_invalid_push_state_holds_ack_until_repaired"},
+    "test_cleanup.py": {"test_forum_scope_with_real_update"},
+    "test_tg_revocation_privacy.py": {
+        "test_invalid_push_state_holds_ack_until_repaired",
+        "test_moderation_and_private_search_do_not_log_message_or_query",
+        "test_moderation_checks_role_only_for_violations",
+        "test_moderation_respects_member_status",
+        "test_moderation_requires_confirmed_sender",
+        "test_forum_handlers_ignore_unconfigured_or_other_chat",
+    },
     "test_vk_log_privacy.py": {"test_pushes_never_log_raw_errors_or_recipient"},
     "test_plus_bridge.py": {"test_sync_plus_state_job_revokes_tag_and_stops_pushes_on_expiry"},
 }

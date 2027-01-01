@@ -24,7 +24,21 @@ test('Боты Q2 · успешный код pytest не скрывает про
   const create = (file, body) => writeFileSync(join(tests, file), 'import pytest\n' + body + '\n');
   create('test_revocation_sync.py', 'def test_pending_revocation_clear_manual_subs_false_vs_true(): pass');
   create('test_q2_queued_delivery.py', 'def test_delivery_transport_posts_only_pair_and_denies_during_restore(): pass');
-  create('test_tg_revocation_privacy.py', '@pytest.mark.parametrize("case", ["private-detail"])\ndef test_invalid_push_state_holds_ack_until_repaired(case): pass');
+  const forum = [
+    'test_moderation_and_private_search_do_not_log_message_or_query',
+    'test_moderation_checks_role_only_for_violations',
+    'test_moderation_respects_member_status',
+    'test_moderation_requires_confirmed_sender',
+    'test_forum_handlers_ignore_unconfigured_or_other_chat',
+  ];
+  const handler = 'test_forum_scope_with_real_update';
+  const createForum = omitted => {
+    create('test_cleanup.py', omitted === handler ? '' : 'def ' + handler + '(): pass');
+    create('test_tg_revocation_privacy.py',
+      '@pytest.mark.parametrize("case", ["private-detail"])\ndef test_invalid_push_state_holds_ack_until_repaired(case): pass\n' +
+      forum.filter(name => name !== omitted).map(name => 'def ' + name + '(): pass\n').join(''));
+  };
+  createForum();
   create('test_vk_log_privacy.py', 'def test_pushes_never_log_raw_errors_or_recipient(): pass');
   create('test_plus_bridge.py', 'def test_sync_plus_state_job_revokes_tag_and_stops_pushes_on_expiry(): pass');
   create('test_moderation.py', 'def test_false_positives_avoided(): pytest.skip("private-detail")');
@@ -58,7 +72,8 @@ test('Боты Q2 · успешный код pytest не скрывает про
     for (const [key, count] of Object.entries(expected)) assert.equal(row.tests[key], count, label);
   }
   // Общий preflight вызывает pytest напрямую, без проверки отчёта в Node.
-  for (const omitted of [null, ...recovery]) {
+  for (const omitted of [null, ...recovery, ...forum, handler]) {
+    createForum(omitted);
     const body = recovery.filter(name => name !== omitted).map(name => 'def ' + name + '(): pass\n').join('');
     create('test_bot_backup_and_ttl.py', body + delivery);
     const child = spawnSync(python, ['-m', 'pytest', '-p', 'q1_pytest_counts', '-q', '-m', 'not network', 'tests'],
