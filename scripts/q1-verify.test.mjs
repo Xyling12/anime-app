@@ -36,7 +36,11 @@ test('Ежемесячное восстановление требует усп�
   assert.ok(pairs.some(([file, title]) => file === 'q1-backup-restore-r1.test.js' && title.startsWith('Q2: снимок A с журналом B')));
   assert.ok(replays.some(([file, title]) => file === 'q2-restore-startup.test.js' && title.startsWith('Q2: письменная отвязка')));
   const cases = [...pairs, ...replays];
-  assert.equal(cases.length, 13);
+  assert.ok(replays.some(([file, title]) => file === 'backup-integrity.test.js' &&
+    title.startsWith('Q2: строгий откат сверяет все слоты и владельцев')));
+  assert.ok(replays.some(([file, title]) => file === 'backup-integrity.test.js' &&
+    title.startsWith('Q2: личная копия ключа проверяет три потока')));
+  assert.equal(cases.length, 15);
   for (const prefix of ['pauses new registrations', 'epoch u.tv invalidates']) {
     assert.ok(replays.some(([file, title]) => file === 'q2-deletion-replay.test.js' && title.includes(prefix)));
   }

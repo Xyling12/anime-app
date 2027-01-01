@@ -285,7 +285,7 @@ function validateUsers(content) {
   return db;
 }
 
-function validateAndCollectBundleEntries(bundle, resolvedOut, modeLabel) {
+function validateAndCollectBundleEntries(bundle, resolvedOut, modeLabel, quietLegacy = false) {
   const entriesToRestore = [];
   const skipped = [];
   for (const [name, content] of Object.entries(bundle)) {
@@ -298,7 +298,7 @@ function validateAndCollectBundleEntries(bundle, resolvedOut, modeLabel) {
     }
     if (kind === "legacy_skip") {
       skipped.push(name);
-      console.warn(`[Backup] Skipping legacy non-data metadata entry during ${modeLabel}: ${name}`);
+      if (!quietLegacy) console.warn(`[Backup] Skipping legacy non-data metadata entry during ${modeLabel}: ${name}`);
       continue;
     }
     const targetPath = path.resolve(resolvedOut, name);
@@ -615,7 +615,8 @@ function restoreBackup(backupFile, options = {}) {
   // 1. Валидируем ВЕСЬ архив в памяти ДО записи первого файла на диск.
   const { bundle, encrypted } = readBackupBundle(backupFile, options);
   if (options.requireCore) requireCoreStores(bundle, encrypted);
-  const { entriesToRestore, skipped, users: archivedUsers } = validateAndCollectBundleEntries(bundle, resolvedOut, "restore");
+  const { entriesToRestore, skipped, users: archivedUsers } =
+    validateAndCollectBundleEntries(bundle, resolvedOut, "restore", options.quietLegacy);
   const hashes = archivedUsers.backupImageHashes;
   if (hashes) {
     // Служебная опись принадлежит зашифрованному архиву, а не рабочей базе.
@@ -739,6 +740,11 @@ function restoreBackup(backupFile, options = {}) {
   // 6. Применяем монотонный пол users.seq и epoch-инвалидацию сессий u.tv (КП-2).
   const invalidateSessions = options.invalidateSessions !== false;
   const usersDb = validateUsers(fs.readFileSync(usersFile, "utf8"));
+  // До смены версии сессий записи всех остальных владельцев должны совпасть со снимком.
+  const removed = options.requireCore && new Set(journal.entries.map(entry => String(entry.userId)));
+  if (removed && !isDeepStrictEqual(
+    usersDb.users, archivedUsers.users.filter(user => !removed.has(String(user.id)))
+  )) throw new Error("restore_replay_mismatch");
   // Повторное восстановление может уже не найти удалённого пользователя.
   // Вернём блокировку до снятия паузы, не заменяя существующее требование сверки.
   if (usersDb.botReconciliationRequired && !needsBotReconciliation(resolvedOut)) {
@@ -757,7 +763,9 @@ function restoreBackup(backupFile, options = {}) {
   const registrationPaused = confirmSeqNum === null;
   if (registrationPaused && options.requireCore) {
     flagPayload.restoreReceipt = restoreReceipt(bundle, resolvedOut);
-    flagPayload.withdrawalState = withdrawalChecksum(resolvedOut, usersDb)();
+    flagPayload.withdrawalState = withdrawalChecksum(resolvedOut, usersDb, {
+      snapshot: bundle["sync.json"], removed,
+    })();
     flagPayload.botCheck = needsBotReconciliation(resolvedOut);
     flagPayload.withdrawalReviewId = crypto.randomBytes(16).toString("hex");
     // Повтор мог добавить удаления. Учитываем только оставшиеся профили.
@@ -809,13 +817,34 @@ function readWithdrawalFile(dir, file) {
 
 // Снимок после повторения удалений. Сохраняем только сводную контрольную
 // сумму, без второй копии профилей. Для правок меняется только users.json.
-function withdrawalChecksum(dir, db) {
+// Не повторяем вызов удаления для построения эталона. Сверяем владельца ключа
+// целиком, включая старые семейные слоты, которых уже нет в списке профилей.
+function checkReplayedSync({ snapshot, removed }, data) {
+  const actual = data.toString("utf8");
+  if (!removed.size && actual === snapshot) return;
+  const expected = JSON.parse(snapshot);
+  let changed = false;
+  for (const key of Object.keys(expected.users)) {
+    const owner = key.split("::", 1)[0];
+    if (removed.has(owner)) {
+      delete expected.users[key];
+      changed = true;
+    }
+  }
+  // В обычном случае не держим в памяти две разобранные базы синхронизации.
+  if (actual === (changed ? JSON.stringify(expected) : snapshot)) return;
+  if (!isDeepStrictEqual(JSON.parse(actual), expected)) throw new Error("restore_replay_mismatch");
+}
+
+function withdrawalChecksum(dir, db, replay) {
   const sums = INCLUDED_DATA_FILES.map(name => {
     const file = path.join(dir, name);
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (replay && name === "sync.json" && !stat) throw new Error("restore_replay_mismatch");
     if (!stat && name !== "users.json") return null;
     if (!stat?.isFile() || stat.nlink !== 1) throw new Error("withdrawal_review_required");
     const data = fs.readFileSync(file);
+    if (replay && name === "sync.json") checkReplayedSync(replay, data);
     if (name === "users.json" && !isDeepStrictEqual(validateUsers(data.toString("utf8")), db)) {
       throw new Error("withdrawal_review_required");
     }
@@ -1836,6 +1865,7 @@ function backupErrorCategory(err) {
   if (err instanceof SyntaxError) return "invalid_json";
   if (["ENOENT", "EACCES", "EPERM", "ENOSPC", "EROFS", "EIO"].includes(err?.code)) return err.code;
   const message = String(err?.message || "");
+  if (message === "restore_replay_mismatch") return "restore_replay_mismatch";
   if (message.includes("avatar_review_required")) return "avatar_review_required";
   if (message.includes("withdrawal_review_required")) return "withdrawal_review_required";
   if (message.startsWith("restore_target_conflict:")) return "restore_target_conflict";

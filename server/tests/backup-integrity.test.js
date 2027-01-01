@@ -40,6 +40,69 @@ function coreFixture(t) {
   return { src: { ...src, requireCore: true }, dest: { ...dest, requireCore: true }, root };
 }
 
+test('Q2: строгий откат сверяет все слоты и владельцев до завершения повтора удалений', async t => {
+  const { src, dest } = coreFixture(t);
+  const accounts = { seq: 10, users: [
+    { id: 1, familyProfiles: [{ id: 'kid' }, { id: 'second' }] },
+    { id: 2, familyProfiles: [{ id: 'kid' }] },
+    { id: 10, familyProfiles: [{ id: 'kid' }, { id: 'second' }] },
+  ] };
+  const slot = n => ({
+    progress: { 51: { episode: 3, pos: n } },
+    favorites: { 51: { status: 'watching' }, 52: { deleted: true } },
+    hiddenContinue: { 53: n }, moments: [{ id: n }], watchSamples: [{ time: n }],
+  });
+  const sync = { users: {
+    1: slot(1), '1::kid': slot(2), '1::old': slot(3), 2: slot(4), '2::kid': slot(5),
+    10: slot(6), '10::kid': slot(7), '10::old': slot(8), '1::second': slot(9), '10::second': slot(10),
+  }, archivedStats: { count: 8 } };
+  const put = (dir, name, data) => fs.writeFileSync(path.join(dir, name), JSON.stringify(data, null, 2));
+  put(src.dataDir, 'users.json', accounts);
+  put(src.dataDir, 'sync.json', sync);
+  const archive = await createBackup(src);
+  const read = (dir, name) => JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+  const { assertRestoreComplete } = require('../backup');
+  const rename = fs.renameSync;
+  // Имитируем ошибку после удаления, до выпуска подтверждения. Подмена позиции не меняет счётчики.
+  const cases = [
+    ['sync.json', data => { data.users['10::kid'].progress[51].pos++; }],
+    ['sync.json', data => { delete data.users['10::old']; }],
+    ['sync.json', data => { data.users['1::old'] = slot(9); }],
+    ['sync.json', data => { data.users[2].favorites[52].deleted = false; }],
+    ['users.json', data => { data.users.find(u => u.id === 10).familyProfiles = []; }],
+    ['users.json', data => { data.users = data.users.filter(u => u.id !== 2); }],
+  ];
+  for (const [i, [name, change]] of cases.entries()) {
+    const outDir = dest.outDir + '-' + i;
+    let injected = false;
+    const hook = t.mock.method(fs, 'renameSync', function(from, to) {
+      rename(from, to);
+      if (injected || to !== path.join(outDir, 'sync.json') || Object.hasOwn(read(outDir, 'sync.json').users, '1')) return;
+      injected = true;
+      const actual = read(outDir, name);
+      change(actual);
+      put(outDir, name, actual);
+    });
+    let failure;
+    try { restoreBackup(archive, { ...dest, outDir }); }
+    catch (err) { failure = err; }
+    finally { hook.mock.restore(); }
+    assert.equal(injected, true);
+    assert.equal(failure?.message, 'restore_replay_mismatch');
+    const flag = read(outDir, 'registration-paused.flag');
+    assert.equal(flag.restoring, true);
+    assert.equal(Object.hasOwn(flag, 'restoreReceipt'), false);
+    assert.throws(() => assertRestoreComplete(outDir), /interrupted restore/);
+  }
+  restoreBackup(archive, dest);
+  const expected = structuredClone(sync);
+  for (const key of ['1', '1::kid', '1::old', '1::second']) delete expected.users[key];
+  assert.deepEqual(read(dest.outDir, 'sync.json'), expected);
+  assert.deepEqual(read(dest.outDir, 'users.json').users.map(({ id, familyProfiles }) => ({ id, familyProfiles })),
+    accounts.users.slice(1));
+  assert.deepEqual(read(src.dataDir, 'sync.json'), sync);
+});
+
 test('Q2: защита свежих данных второго аккаунта до первой записи и при повторном восстановлении', async t => {
   const { src, dest } = coreFixture(t);
   const archive = await createBackup(src);
@@ -444,6 +507,83 @@ function pairedArchives(main) {
     journal: path.join(path.dirname(main), 'anipulse-deletions-' + stamp + '.jsonl.gz.enc'),
   };
 }
+
+test('Q2: личная копия ключа проверяет три потока без запуска шлюза и без системного ключа', async t => {
+  const { root, src, dest } = imageFixture(t);
+  const main = await createBackup({ ...src, snapshotSet: true });
+  const { images, journal } = pairedArchives(main);
+  const work = path.join(root, 'private work');
+  fs.mkdirSync(work, { mode: 0o700 });
+  const copy = path.join(root, 'offline.key');
+  const other = path.join(root, 'other.key');
+  const tip = path.join(root, 'tip');
+  fs.writeFileSync(tip, dest.expectedDeletionTip);
+  fs.copyFileSync(src.keyFile, copy);
+  fs.unlinkSync(src.keyFile);
+  fs.writeFileSync(other, crypto.randomBytes(32));
+  const otherMain = await createBackup({ ...src, backupDir: path.join(root, 'other'), keyFile: other, snapshotSet: true });
+  const otherPair = pairedArchives(otherMain);
+  const legacy = path.join(root, 'legacy.json.gz.enc');
+  const rawKey = fs.readFileSync(copy);
+  const oldBundle = JSON.parse(zlib.gunzipSync(require('../backup').decryptBackup(fs.readFileSync(main), rawKey)));
+  const owners = JSON.parse(oldBundle['users.json']);
+  delete owners.backupImageHashes;
+  oldBundle['users.json'] = JSON.stringify(owners);
+  fs.writeFileSync(legacy, encryptBackup(zlib.gzipSync(JSON.stringify(oldBundle)), rawKey));
+  const legacyProof = path.join(root, 'legacy-pair');
+  const checksum = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  fs.writeFileSync(legacyProof, [legacy, images].map(checksum).join('\n'));
+  fs.writeFileSync(path.join(src.dataDir, 'avatars', '2.img'), 'updated-image');
+  const updatedImages = await backupAvatars({ ...src, backupDir: path.join(root, 'later'), keyFile: copy });
+  const args = ['--source', main, '--deletion-journal', journal, '--avatars-archive', images,
+    '--tip-file', tip, '--work-dir', work, '--key-file', copy];
+  const snapshot = () => [main, journal, images, copy].map(file => fs.readFileSync(file));
+  const original = snapshot();
+  const script = path.resolve(__dirname, '../../scripts/offline-gateway-check.mjs');
+  const guard = path.join(root, 'no-listener.cjs');
+  fs.writeFileSync(guard, [
+    "const stop = () => { throw new Error('network or child process'); };",
+    "require('node:net').Server.prototype.listen = stop;",
+    "require('node:net').Socket.prototype.connect = stop;",
+    "require('node:child_process').spawn = stop;",
+    "require('node:module').syncBuiltinESMExports();",
+  ].join('\n'));
+  const check = (params, ok = false) => {
+    const child = spawnSync(process.execPath, ['--require', guard, script, ...params], {
+      encoding: 'utf8', windowsHide: true, cwd: root, timeout: 20000,
+      env: { ...process.env, ANIPULSE_BACKUP_KEY_FILE: ok ? other : copy },
+    });
+    assert.equal(child.status, ok ? 0 : 1);
+    assert.equal(child.stderr, '');
+    assert.equal(child.stdout.trim(), JSON.stringify({ ok, operation: 'rehearse' }));
+    assert.deepEqual(fs.readdirSync(work), []);
+  };
+  check(args, true);
+  const oldArgs = args.map(x => x === main ? legacy : x);
+  const withProof = [...oldArgs, '--legacy-pair-file', legacyProof];
+  check(args.map(x => x === images ? updatedImages : x));
+  check(oldArgs.map(x => x === images ? updatedImages : x));
+  check(oldArgs);
+  check(withProof, true);
+  check(withProof.map(x => x === images ? updatedImages : x));
+  check(withProof.map(x => x === legacy ? main : x));
+  oldBundle['package.json'] = '{}';
+  fs.writeFileSync(legacy, encryptBackup(zlib.gzipSync(JSON.stringify(oldBundle)), rawKey));
+  check(withProof);
+  fs.writeFileSync(legacyProof, [legacy, images].map(checksum).join('\n'));
+  check(withProof, true);
+  check(args.slice(0, -2));
+  check([...args, '--key-file', copy]);
+  check([...args.slice(0, -1), other]);
+  for (const [file, replacement] of [[main, otherMain], [journal, otherPair.journal], [images, otherPair.images],
+    [journal, src.deletionJournalFile], [work, 'private work'], [work, src.dataDir]]) {
+    check(args.map(x => x === file ? replacement : x));
+  }
+  fs.writeFileSync(tip, '1:' + '0'.repeat(64));
+  check(args);
+  assert.deepEqual(snapshot(), original);
+  assert.equal(fs.existsSync(path.join(src.dataDir, 'registration-paused.flag')), false);
+});
 
 test('Q2: комплект фиксирует один баннер для базы и tar, даже если его сменили при публикации', async t => {
   const { src, dest, pictures, media } = imageFixture(t);

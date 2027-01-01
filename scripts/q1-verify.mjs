@@ -43,6 +43,8 @@ export const snapshotCases = [
   ['q1-backup-restore-r1.test.js', 'Q2: снимок A с журналом B исключает удалённого'],
 ];
 export const replayCases = [
+  ['backup-integrity.test.js', 'Q2: строгий откат сверяет все слоты и владельцев'],
+  ['backup-integrity.test.js', 'Q2: личная копия ключа проверяет три потока'],
   ['q2-deletion-replay.test.js', 'КП-1 (Q2-B3): fail-closed --restore'],
   ['q2-deletion-replay.test.js', 'КП-2 (Q2-B4a): DR restore pauses new registrations'],
   ['q2-deletion-replay.test.js', 'КП-2 (Q2-B4a): DR restore epoch u.tv invalidates'],
