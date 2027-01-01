@@ -2,7 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import { basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildQ1Plan, checkTestEvents, replayCases, snapshotCases } from './q1-verify.mjs';
+import { buildQ1Plan, checkTestEvents, replayCases, serverTestLimits, snapshotCases } from './q1-verify.mjs';
 
 export function drillFiles(plan = buildQ1Plan()) {
   const files = [];
@@ -40,7 +40,7 @@ function run() {
   if (process.argv.length !== (all ? 3 : 2)) throw new Error('Неизвестный режим проверки');
   const files = drillFiles();
   const child = spawnSync(process.execPath, [
-    '--require', './scripts/q1-local.cjs', '--test', ...(all ? [] : ['--test-concurrency=1']),
+    '--require', './scripts/q1-local.cjs', '--test', ...(all ? serverTestLimits() : ['--test-concurrency=1']),
     '--test-reporter=' + new URL('./q1-events.mjs', import.meta.url).href,
     ...(all ? ['server/tests/*.test.js'] : files),
   ], {

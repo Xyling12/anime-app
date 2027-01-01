@@ -105,11 +105,59 @@ internal suspend fun verifySyncProbe(context: Context, step: String) {
         }
     }
     check(!StorageHealth.temporary.value)
-    if (step != "seed" && step != "regular" && step != "resume") {
+    if (step !in setOf("seed", "regular", "resume", "searchStart", "searchReturn")) {
         check(!settings.authToken.isNullOrBlank())
     }
     when (step) {
         "seed" -> { login("plus"); mainAt(615000L) }
+        // Одноразовая QA на физическом устройстве. Стенд изолирован, проверка начинается
+        // без сеанса и не удаляет данные на сервере до возвращения прежнего владельца.
+        "searchStart" -> {
+            check(settings.authToken == null && queue.scope() == null)
+            check(progress.allOnce().isEmpty() && favorites.allOnce().isEmpty())
+            login("plus")
+            mainAt(615000L)
+        }
+        "searchWrite" -> {
+            mainAt(615000L)
+            check(settings.recentSearches.isEmpty())
+            settings.addRecentSearch("Фрирен", settings.searchRevision.value)
+            // Instrumentation завершает процесс сразу. Дожидаемся записи apply()
+            // через commit того же сеанса перед чтением из другого процесса.
+            check(settings.persistSession(checkNotNull(settings.authToken)))
+            check(settings.recentSearches == listOf("Фрирен"))
+        }
+        "searchExpire" -> {
+            mainAt(615000L)
+            check(settings.recentSearches == listOf("Фрирен"))
+            val before = settings.searchRevision.value
+            settings.expireSession(checkNotNull(settings.authToken)) {}
+            check(settings.authToken == null && settings.recentSearches.isEmpty())
+            settings.clearRecentSearches(before)
+            sync.deleteProgress(56524, 1)
+            check(queue.pending(2, "main").single().animeId == 56524L)
+            check(progress.get(56524, 1) == null)
+        }
+        "searchReturn" -> {
+            check(settings.authToken == null && settings.recentSearches.isEmpty())
+            check(queue.pending(2, "main").single().animeId == 56524L)
+            login("plus")
+            check(queue.pending(2, "main").isEmpty())
+            check(progress.get(56524, 1) == null && favorites.addedAt(56524) != null)
+            check(settings.recentSearches == listOf("Фрирен"))
+        }
+        "searchOther" -> {
+            check(settings.recentSearches == listOf("Фрирен"))
+            login("regular")
+            check(settings.recentSearches.isEmpty() && queue.scope() == SyncScope(1, "main"))
+            check(progress.get(52991, 1)?.positionMs == 420000L)
+            check(progress.get(5114, 2)?.positionMs == 1380000L)
+            check(favorites.allOnce().map { it.animeId }.toSet() == setOf(52991L, 5114L))
+            login("plus")
+            check(queue.scope() == SyncScope(2, "main") && queue.pending(2, "main").isEmpty())
+            check(progress.get(56524, 1) == null && favorites.addedAt(56524) != null)
+            check(progress.get(52991, 2)?.positionMs == 615000L)
+        }
         "resume" -> { login("plus"); mainAt(675000L) }
         "checkPhone" -> { sync.syncAll(); mainAt(675000L) }
         "collection", "collectionLimit" -> {

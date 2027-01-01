@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, mkdirSync, writeFileSync, utimesSync } from 'node:
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkDrill, drillFiles } from './q2-restore-drill.mjs';
-import { buildQ1Plan, executeQ1Plan, parseQ1Args, runCheckedStep, checkTestEvents, checkPlaywrightReport, webBuildState, readBotCounts, r2Cases } from './q1-verify.mjs';
+import { buildQ1Plan, executeQ1Plan, parseQ1Args, runCheckedStep, checkTestEvents, checkPlaywrightReport, webBuildState, readBotCounts, r2Cases, serverTestLimits } from './q1-verify.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 
@@ -45,6 +45,10 @@ test('Ежемесячное восстановление требует усп�
     assert.ok(replays.some(([file, title]) => file === 'q2-deletion-replay.test.js' && title.includes(prefix)));
   }
   const all = buildQ1Plan({ includeServerAll: true }).find(s => s.name === 'server-tests-all');
+  assert.deepEqual(serverTestLimits('win32', 1), ['--test-concurrency=1']);
+  assert.deepEqual(serverTestLimits('win32', 12), ['--test-concurrency=4']);
+  assert.deepEqual(serverTestLimits('linux', 12), []);
+  assert.deepEqual(all.cmd, [process.execPath, '--test', ...serverTestLimits(), 'server/tests/*.test.js']);
   assert.deepEqual(all.requiredCases, cases);
   const events = files.filter(file => !cases.some(([name]) => file.endsWith('/' + name))).map(file => ({
     name: 'Проверка', state: 'pass', depth: 0, location: file.split('/').pop() + ':10',
@@ -109,6 +113,7 @@ test('q1-verify не включает Gradle, APK, выкладку и внеш�
   assert.equal(browserStep?.envOverlay?.QA_OFFLINE, '1');
   assert.deepEqual(browserStep.requiredProjects, ['laptop', 'mobile-ios']);
   assert.ok(browserStep.requiredIds.includes('5.7'));
+  assert.ok(browserStep.requiredIds.includes('5.8'));
   const player = steps.find(s => s.name === 'player-browser-e2e');
   assert.deepEqual(player.requiredProjects, ['laptop', 'mobile-small']);
   assert.deepEqual(player.requiredIds, ['12.1', '12.2', '12.3', '12.4', '12.5', '12.6']);
@@ -278,16 +283,17 @@ test('раздельные шаблоны W-R2-1 и W-R2-2 требуют рег
   assert.equal(checkTestEvents(staleChar, [wr21, wr22]).ok, false);
 });
 
-test('проверка Playwright требует обязательные ID 5.1..5.7 и не допускает подмену произвольным сценарием', () => {
+test('проверка Playwright требует обязательные ID 5.1..5.8 и не допускает подмену произвольным сценарием', () => {
   const makeReport = (titles, statsOverrides = {}) => ({
     stats: { expected: titles.length, unexpected: 0, skipped: 0, flaky: 0, ...statsOverrides },
     suites: [{ specs: titles.map(title => ({ title, ok: true, tests: [{
       projectName: 'laptop', expectedStatus: 'passed', status: 'expected', results: [{ status: 'passed' }],
     }] })) }],
   });
-  const base = ['5.1 tabs', '5.2 restart', '5.3a fresh', '5.3b stale', '5.4 profiles', '5.5 auth', '5.6 delete', '5.7 history'];
+  const base = ['5.1 tabs', '5.2 restart', '5.3a fresh', '5.3b stale', '5.4 profiles', '5.5 auth', '5.6 delete', '5.7 history', '5.8 search'];
   assert.equal(checkPlaywrightReport(makeReport(base)).ok, true);
-  assert.equal(checkPlaywrightReport(makeReport([...base, '5.8 extra'])).ok, false);
+  assert.deepEqual(checkPlaywrightReport(makeReport(base.slice(0, -1))).missingIds, ['5.8']);
+  assert.equal(checkPlaywrightReport(makeReport([...base, '5.9 extra'])).ok, false);
   const expectedFailure = makeReport(base);
   const failed = expectedFailure.suites[0].specs[0].tests[0];
   failed.expectedStatus = 'failed';
@@ -306,7 +312,7 @@ test('проверка Playwright требует обязательные ID 5.1
   assert.equal(checkPlaywrightReport(group, ['9.1'], projects).ok, false);
   runs[1].projectName = 'mobile-ios';
   assert.equal(checkPlaywrightReport(group, ['9.1'], projects).ok, true);
-  const substituted = ['5.1 tabs', '5.2 restart', '5.3a fresh', '5.3b stale', '5.4 profiles', '5.9 arbitrary', '5.6 delete', '5.7 history'];
+  const substituted = ['5.1 tabs', '5.2 restart', '5.3a fresh', '5.3b stale', '5.4 profiles', '5.9 arbitrary', '5.6 delete', '5.7 history', '5.8 search'];
   const badSub = checkPlaywrightReport(makeReport(substituted));
   assert.equal(badSub.ok, false);
   assert.deepEqual(badSub.missingIds, ['5.5']);

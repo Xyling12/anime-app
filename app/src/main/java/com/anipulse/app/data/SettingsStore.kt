@@ -37,9 +37,10 @@ internal fun writeConfirmedSession(
 
 /** Просроченный ответ не должен сбрасывать новую сессию между проверкой и очисткой. */
 internal fun clearIfCurrentSession(
-    monitor: Any, expected: String, current: () -> String?, clear: () -> Unit,
+    monitor: Any, expected: String, current: () -> String?,
+    prepare: () -> Boolean = { true }, clear: () -> Unit,
 ): Boolean = synchronized(monitor) {
-    if (current() != expected) return@synchronized false
+    if (current() != expected || !prepare()) return@synchronized false
     clear()
     true
 }
@@ -63,6 +64,7 @@ class SettingsStore @Inject constructor(
     internal fun useTemporaryStorage() {
         if (prefs !is SessionPreferences) prefs = SessionPreferences()
         StorageHealth.markTemporary()
+        searchChanges.value++
     }
 
     private fun openPreferences(context: Context): SharedPreferences {
@@ -187,24 +189,49 @@ class SettingsStore @Inject constructor(
         get() = prefs.getString("auth_token", null)
         set(v) { persistSession(v) }
 
+    private val searchChanges = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    internal val searchRevision: kotlinx.coroutines.flow.StateFlow<Long> get() = searchChanges
+    private var expiryUnconfirmed = false
+
+    private fun preserveHistory() = preserveSessionHistory(
+        prefs, StorageHealth.temporary.value || prefs is SessionPreferences,
+    ) { PlayerUiPrefs.preserveLegacyOwner(context, it) }
+
     // До возврата из входа запись должна пережить остановку процесса, в том числе на ТВ.
     internal fun persistSession(value: String?): Boolean {
         val saved = synchronized(this) {
+            if (!preserveHistory()) return false
             writeConfirmedSession(prefs, value) { edit ->
+                searches().sessionChanging(edit, value)
                 if (!StorageHealth.temporary.value) episodes().sessionChanging(edit, value)
-            }.also { episodeRevision.value++ }
+            }.also {
+                expiryUnconfirmed = !it
+                episodeRevision.value++
+                searchChanges.value++
+            }
         }
         refreshEpisodeNotifications()
         return saved
     }
 
     internal fun expireSession(expected: String, onExpired: () -> Unit) {
-        val cleared = clearIfCurrentSession(this, expected, { authToken }) {
-            writeConfirmedSession(prefs, null) { edit ->
+        // Если запись владельца не подтверждена, оставляем исходную привязку
+        // для повтора. Не попадаем в аварийное удаление токена в writeConfirmedSession.
+        val cleared = clearIfCurrentSession(this, expected, { authToken }, prepare = {
+            preserveHistory().also { saved ->
+                if (!saved) {
+                    expiryUnconfirmed = true
+                    searchChanges.value++
+                }
+            }
+        }) {
+            expiryUnconfirmed = !writeConfirmedSession(prefs, null) { edit ->
+                searches().sessionChanging(edit, null)
                 if (!StorageHealth.temporary.value) episodes().sessionChanging(edit, null)
                 edit.remove("auth_nick").remove("auth_email").remove("auth_admin")
             }
             episodeRevision.value++
+            searchChanges.value++
             onExpired()
         }
         if (cleared) refreshEpisodeNotifications()
@@ -275,9 +302,14 @@ class SettingsStore @Inject constructor(
 
     @SuppressLint("ApplySharedPref")
     @Synchronized
-    internal fun clearAccountEpisodes() {
-        if (!StorageHealth.temporary.value) prefs.edit().also(episodes()::clearOwner).commit()
+    internal fun clearAccountEpisodes(): Boolean {
+        // При входе по почте или QR смена владельца начинается до persistSession.
+        if (!preserveHistory()) return false
+        val saved = StorageHealth.temporary.value || runCatching {
+            prefs.edit().also(episodes()::clearOwner).commit()
+        }.getOrDefault(false)
         episodeRevision.value++
+        return saved
     }
 
     /** Удалять прежнее состояние уведомлений можно лишь после подтверждённой записи. */
@@ -304,9 +336,13 @@ class SettingsStore @Inject constructor(
             .remove("pending_oauth_at_ms")
             .remove("avatar_id")
             .also { if (!StorageHealth.temporary.value) episodes().clearOwner(it) }
-            .remove("recent_searches")
+            .also { RecentSearchHistory.clear(it) }
             .remove("chat_notify_mode")
-            .commit().also { episodeRevision.value++ }
+            .commit().also {
+                expiryUnconfirmed = !it
+                episodeRevision.value++
+                searchChanges.value++
+            }
     } catch (_: Exception) {
         // База уже могла быть открыта. Не меняем тип хранилища посреди сеанса.
         false
@@ -369,25 +405,29 @@ class SettingsStore @Inject constructor(
         get() = prefs.getInt("review_prompt_count", 0)
         set(v) = prefs.edit().putInt("review_prompt_count", v).apply()
 
-    /** История недавних поисковых запросов (до 8 штук, свежие сверху). */
-    var recentSearches: List<String>
-        get() = prefs.getString("recent_searches", null)
-            ?.split("\n")
-            ?.map { it.trim() }
-            ?.filter { it.isNotEmpty() }
-            ?.take(8)
-            ?: emptyList()
-        set(v) = prefs.edit().putString("recent_searches", v.take(8).joinToString("\n")).apply()
+    private fun searches() = RecentSearchHistory(
+        prefs, PlayerUiPrefs.getActiveProfileId(context), PlayerUiPrefs.getLastSyncOwnerUserId(context),
+    )
 
-    fun addRecentSearch(query: String) {
-        val clean = query.trim()
-        if (clean.length < 2) return
-        val updated = (listOf(clean) + recentSearches.filterNot { it.equals(clean, ignoreCase = true) }).take(8)
-        recentSearches = updated
+    @get:Synchronized
+    val recentSearches: List<String>
+        get() = if (expiryUnconfirmed) emptyList() else searches().read()
+
+    @Synchronized
+    internal fun addRecentSearch(query: String, revision: Long) {
+        if (!expiryUnconfirmed) searches().change(query, revision, searchRevision.value)
     }
 
-    fun clearRecentSearches() {
-        recentSearches = emptyList()
+    @Synchronized
+    internal fun clearRecentSearches(revision: Long) {
+        if (!expiryUnconfirmed) searches().change(null, revision, searchRevision.value)
+    }
+
+    /** Сброс при смене аккаунта или профиля, включая устаревшие действия открытого каталога. */
+    @Synchronized
+    internal fun clearRecentSearches() {
+        RecentSearchHistory.clear(prefs.edit()).apply()
+        searchChanges.value++
     }
 }
 

@@ -377,14 +377,14 @@ class ProfileViewModel @Inject constructor(
      * чтобы данные аккаунта A не перетекли в аккаунт B.
      */
     @OptIn(coil.annotation.ExperimentalCoilApi::class)
-    private suspend fun clearAccountPrefsIfSwitchingUser(newToken: String) {
+    private suspend fun clearAccountPrefsIfSwitchingUser(newToken: String): Boolean {
         val newUserId = newToken.substringBefore('.').toLongOrNull()?.takeIf { it > 0L } ?: 0L
         val prevOwner = com.anipulse.app.data.PlayerUiPrefs.getLastSyncOwnerUserId(context)
             .takeIf { it > 0L }
             ?: settings.authToken?.substringBefore('.')?.toLongOrNull()?.takeIf { it > 0L }
             ?: 0L
         if (newUserId > 0L && prevOwner != 0L && prevOwner != newUserId) {
-            settings.clearAccountEpisodes()
+            if (!settings.clearAccountEpisodes()) return false
             settings.clearRecentSearches()
             settings.avatarId = 0
             settings.authAdmin = false
@@ -405,6 +405,7 @@ class ProfileViewModel @Inject constructor(
                 runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(context) }
             }
         }
+        return true
     }
 
     init {
@@ -508,8 +509,7 @@ class ProfileViewModel @Inject constructor(
                 com.anipulse.app.data.AuthResponse(error = extractHttpError(e) ?: "Ошибка сети")
             }
             if (resp.token != null) {
-                clearAccountPrefsIfSwitchingUser(resp.token)
-                if (!saveSession(resp.token)) {
+                if (!clearAccountPrefsIfSwitchingUser(resp.token) || !saveSession(resp.token)) {
                     _state.update { it.copy(authBusy = false, authError = "Не удалось сохранить вход на устройстве") }
                     return@launch
                 }
@@ -781,8 +781,7 @@ class ProfileViewModel @Inject constructor(
                     "approved" -> {
                         val token = poll.token
                         if (!token.isNullOrBlank()) {
-                            clearAccountPrefsIfSwitchingUser(token)
-                            if (!saveSession(token)) {
+                            if (!clearAccountPrefsIfSwitchingUser(token) || !saveSession(token)) {
                                 _state.update { it.copy(tvQrBusy = false, tvQrCode = null, tvQrUrl = null,
                                     tvQrError = "Не удалось сохранить вход на телевизоре") }
                                 return@launch

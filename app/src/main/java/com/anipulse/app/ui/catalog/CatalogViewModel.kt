@@ -3,6 +3,7 @@ package com.anipulse.app.ui.catalog
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.anipulse.app.data.AnimeRepository
+import com.anipulse.app.data.LocalDataRevision
 import com.anipulse.app.data.NetworkMonitor
 import com.anipulse.app.data.localDataChanges
 import com.anipulse.app.data.shikimori.ShikiAnime
@@ -13,6 +14,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -30,6 +32,8 @@ private val SHIKIMORI_V2_FALLBACK_IDS: Set<Long> = setOf(
     68L, 69L, 70L, 71L, 72L, 73L, 74L, 75L, 76L, 77L,
     78L, 79L, 80L, 81L, 82L, 83L,
 )
+
+data class CatalogRevision(val session: Long = 0, val account: Long = 0)
 
 data class CatalogState(
     val items: List<ShikiAnime> = emptyList(),
@@ -51,6 +55,7 @@ data class CatalogState(
     val genresSheetOpen: Boolean = false,
     /** Рейтинги AniPulse по shikimori_id — бейджи «♥» на постерах. */
     val pulseRatings: Map<Long, Double> = emptyMap(),
+    val revision: CatalogRevision = CatalogRevision(),
 )
 
 internal fun CatalogState.withoutPrivateData() = CatalogState(
@@ -58,6 +63,45 @@ internal fun CatalogState.withoutPrivateData() = CatalogState(
     genresLoading = genresLoading,
     genresError = genresError,
 )
+
+/** Учитываем и истечение входа без очистки Room, и смену локального профиля.
+ * Ревизия экрана проверяется также до доставки события в главный поток. */
+internal class CatalogSearch(
+    private val sessions: StateFlow<Long>,
+    private val local: StateFlow<LocalDataRevision>,
+    private val history: () -> List<String>,
+) {
+    private fun current() = CatalogRevision(sessions.value, local.value.account)
+    val state = MutableStateFlow(reset(CatalogState()))
+
+    fun isCurrent(revision: CatalogRevision) =
+        revision == state.value.revision && revision == current()
+
+    private fun reset(previous: CatalogState): CatalogState {
+        val revision = current()
+        val recent = history()
+        return previous.withoutPrivateData().copy(
+            revision = revision,
+            recentSearches = if (revision == current()) recent else emptyList(),
+        )
+    }
+
+    suspend fun observe(onReset: () -> Unit) {
+        combine(sessions, local) { _, _ -> current() }.collect {
+            if (!isCurrent(state.value.revision)) {
+                state.value = reset(state.value)
+                onReset()
+            }
+        }
+    }
+
+    fun editHistory(revision: CatalogRevision, edit: (Long) -> Unit) {
+        if (!isCurrent(revision)) return
+        edit(revision.session)
+        val recent = history()
+        if (isCurrent(revision)) state.update { it.copy(recentSearches = recent) }
+    }
+}
 
 @HiltViewModel
 class CatalogViewModel @Inject constructor(
@@ -67,7 +111,10 @@ class CatalogViewModel @Inject constructor(
     private val networkMonitor: NetworkMonitor,
 ) : ViewModel() {
 
-    private val _state = MutableStateFlow(CatalogState(recentSearches = cleanRecentSearches(settings.recentSearches)))
+    private val search = CatalogSearch(settings.searchRevision, localDataChanges.revisions) {
+        cleanRecentSearches(settings.recentSearches)
+    }
+    private val _state = search.state
     val state: StateFlow<CatalogState> = _state.asStateFlow()
 
     private var searchJob: Job? = null
@@ -77,14 +124,10 @@ class CatalogViewModel @Inject constructor(
     private var generation = 0
 
     init {
-        var account = localDataChanges.revisions.value.account
         viewModelScope.launch {
-            localDataChanges.revisions.collect { revision ->
-                if (account == revision.account) return@collect
-                account = revision.account
+            search.observe {
                 searchJob?.cancel()
                 generation++
-                _state.update { it.withoutPrivateData() }
                 loadNextPage()
             }
         }
@@ -133,7 +176,7 @@ class CatalogViewModel @Inject constructor(
 
     fun loadNextPage() {
         val s = _state.value
-        if (s.isLoading || s.endReached) return
+        if (s.isLoading || s.endReached || !search.isCurrent(s.revision)) return
         val gen = generation
         val requestedQuery = s.searchQuery
         _state.update { it.copy(isLoading = true, error = null) }
@@ -167,7 +210,7 @@ class CatalogViewModel @Inject constructor(
                     )
                 }
             }.onSuccess { list ->
-                if (gen != generation) return@onSuccess // фильтр сменился, пока летел запрос
+                if (gen != generation || !search.isCurrent(s.revision)) return@onSuccess
                 _state.update {
                     it.copy(
                         items = (it.items + list).distinctBy { a -> a.id },
@@ -177,21 +220,21 @@ class CatalogViewModel @Inject constructor(
                         endReached = list.isEmpty() || (requestedQuery.isNotBlank() && list.size < 30),
                     )
                 }
-                loadPulseRatings(list.map { it.id })
+                loadPulseRatings(list.map { it.id }, s.revision)
             }.onFailure { e ->
-                if (gen != generation) return@onFailure
+                if (gen != generation || !search.isCurrent(s.revision)) return@onFailure
                 _state.update { it.copy(isLoading = false, error = e.message ?: "Ошибка сети") }
             }
         }
     }
 
-    private fun loadPulseRatings(ids: List<Long>) {
+    private fun loadPulseRatings(ids: List<Long>, revision: CatalogRevision) {
         val gen = generation
         val missing = ids.filter { it !in _state.value.pulseRatings }
         if (missing.isEmpty()) return
         viewModelScope.launch {
             runCatching { gateway.ratings(missing.joinToString(",")) }.onSuccess { map ->
-                if (gen != generation) return@onSuccess
+                if (gen != generation || !search.isCurrent(revision)) return@onSuccess
                 val parsed = map.mapNotNull { (k, v) ->
                     val id = k.toLongOrNull() ?: return@mapNotNull null
                     val avg = v.avg ?: return@mapNotNull null
@@ -220,27 +263,30 @@ class CatalogViewModel @Inject constructor(
         }.take(8)
     }
 
-    fun setSearch(query: String) {
+    fun isCurrentSearch(revision: CatalogRevision) = search.isCurrent(revision)
+
+    fun setSearch(query: String, revision: CatalogRevision) {
+        if (!search.isCurrent(revision)) return
         _state.update { it.copy(searchQuery = query) }
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
             delay(400) // debounce
+            if (!search.isCurrent(revision)) return@launch
             generation++
             _state.update { it.copy(items = emptyList(), page = 1, endReached = false, isLoading = false, error = null) }
             loadNextPage()
         }
     }
 
-    fun commitRecentSearch(query: String = _state.value.searchQuery) {
+    fun commitRecentSearch(revision: CatalogRevision) {
+        val query = _state.value.searchQuery
         val clean = query.trim()
         if (clean.length < 2) return
-        settings.addRecentSearch(clean)
-        _state.update { it.copy(recentSearches = cleanRecentSearches(settings.recentSearches)) }
+        search.editHistory(revision) { settings.addRecentSearch(clean, it) }
     }
 
-    fun clearRecentSearches() {
-        settings.clearRecentSearches()
-        _state.update { it.copy(recentSearches = emptyList()) }
+    fun clearRecentSearches(revision: CatalogRevision) {
+        search.editHistory(revision) { settings.clearRecentSearches(it) }
     }
 
     fun setFilter(

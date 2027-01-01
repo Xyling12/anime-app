@@ -200,8 +200,26 @@ object PlayerUiPrefs {
     fun getLastSyncOwnerUserId(context: Context): Long =
         prefs(context).getLong(KEY_LAST_SYNC_OWNER_USER_ID, 0L)
 
+    @Synchronized
     fun setLastSyncOwnerUserId(context: Context, userId: Long) {
         prefs(context).edit().putLong(KEY_LAST_SYNC_OWNER_USER_ID, userId.coerceAtLeast(0L)).apply()
+    }
+
+    @Synchronized
+    internal fun preserveLegacyOwner(context: Context, owner: Long): Boolean =
+        confirmLegacyOwner(prefs(context), owner)
+
+    @Suppress("ApplySharedPref")
+    internal fun confirmLegacyOwner(store: android.content.SharedPreferences, owner: Long): Boolean {
+        require(owner > 0L)
+        // Явный гость (0) и другой владелец имеют приоритет. Совпадение может
+        // остаться только в памяти после commit=false. При повторе меняем метку,
+        // чтобы редактор снова записал файл, даже если сам номер уже совпадает.
+        if (store.contains(KEY_LAST_SYNC_OWNER_USER_ID) &&
+            store.getLong(KEY_LAST_SYNC_OWNER_USER_ID, 0L) != owner) return true
+        val marker = "legacy_owner_write"
+        return store.edit().putLong(KEY_LAST_SYNC_OWNER_USER_ID, owner)
+            .putBoolean(marker, !store.getBoolean(marker, false)).commit()
     }
 
     fun isEndDonateDismissed(context: Context, nowMs: Long = System.currentTimeMillis()): Boolean =

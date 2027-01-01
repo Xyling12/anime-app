@@ -31,6 +31,8 @@
 
 ### D01 · Android / Android TV клиент (`anime-app`)
 
+- [Настройки сеанса](../app/src/main/java/com/anipulse/app/data/SettingsStore.kt) → [проверка прежнего владельца и область недавнего поиска](../app/src/main/java/com/anipulse/app/data/SessionHistory.kt) → [подтверждение записи](../app/src/main/java/com/anipulse/app/data/PlayerUiPrefs.kt). При смене аккаунта по почте или QR [проверка в профиле](../app/src/main/java/com/anipulse/app/ui/profile/ProfileViewModel.kt) предшествует очистке настроек. [Каталог телефона и ТВ](../app/src/main/java/com/anipulse/app/ui/catalog/CatalogViewModel.kt) сбрасывает выдачу при смене сеанса и не принимает старые действия [экрана](../app/src/main/java/com/anipulse/app/ui/catalog/CatalogScreen.kt). [Проверка хранилища](../app/src/test/java/com/anipulse/app/data/SessionHistoryTest.kt) и [проверка событий каталога](../app/src/test/java/com/anipulse/app/ui/catalog/CatalogSearchTest.kt).
+
 - Проверка обновления до первой синхронизации. [Изолированная сборка](../scripts/qa-legacy-build.ps1) → [запись в старой схеме](../app/src/qaLegacy/java/com/anipulse/app/QaLegacySeed.kt) → [миграция, истечение сеанса и очередь удалений](../app/src/qa/java/com/anipulse/app/QaLegacyUpgrade.kt). [Порядок проверки](Q2_DEVICE_CHECK.md#q2-old-install).
 
 - [Запуск фоновой задачи](Q2_DEVICE_CHECK.md#qa-notice-worker) соединяет [одноразовый эмулятор](../app/src/qa/java/com/anipulse/app/QaEpisodeWorker.kt) и [локальный HTTPS-стенд](../scripts/qa-android-local.mjs). Перед ответом об отзыве сеанса проверяются уведомления и состояние подписки. История второго тестового аккаунта сравнивается до и после удаления первого.
@@ -52,6 +54,8 @@
 - **Основание:** `app:app/src/main/java/com/anipulse/app/data/SettingsStore.kt`, `app:app/src/main/java/com/anipulse/app/data/db/AppDatabase.kt`, `app:app/src/main/java/com/anipulse/app/data/SyncRepository.kt`, `app:app/src/main/java/com/anipulse/app/data/PlayerUiPrefs.kt`, `app:app/src/main/java/com/anipulse/app/data/Api.kt`, `app:app/src/main/java/com/anipulse/app/data/GatewayFailoverInterceptor.kt`, `app:app/src/main/java/com/anipulse/app/data/download/DownloadManager.kt`, `app:app/src/main/java/com/anipulse/app/data/download/EpisodeDownloadWorker.kt`, `app:app/src/main/java/com/anipulse/app/ui/profile/ProfileViewModel.kt`, `app:app/src/main/java/com/anipulse/app/ui/home/HomeViewModel.kt`, `app:app/src/main/java/com/anipulse/app/ui/catalog/CatalogViewModel.kt`.
 
 ### D02 · Web / PWA (`anipulse-web`)
+
+- Поиск в шапке. [Панель навигации](../../anipulse-web/src/components/NavBar.tsx) сверяет пользователя и активный профиль. [Поле поиска](../../anipulse-web/src/components/SearchAutocomplete.tsx) проверяет их повторно перед действием, ограничивает доступ к недавним запросам и отменяет подсказки при смене сеанса. [Проверки 5.1, 5.4 и 5.8](../../anipulse-web/e2e/08-q1-r2-lifecycle.spec.ts).
 
 - [Раздел «Моё»](../../anipulse-web/src/app/my/MyClient.tsx) связывает действие с владельцем списка, профилем и текущей сессией через [sync.ts](../../anipulse-web/src/lib/sync.ts). [Providers](../../anipulse-web/src/components/Providers.tsx) заново проверяет данные сессии после возврата сохранённой страницы. [Смена владельца и очистка истории](../../anipulse-web/e2e/08-q1-r2-lifecycle.spec.ts) проверяются с задержанными событиями и [реальным возвратом в браузере](../../anipulse-web/playwright.q2.config.ts).
 

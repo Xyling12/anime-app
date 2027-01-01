@@ -14,6 +14,7 @@ import com.anipulse.app.data.db.DATABASE_NAME
 import com.anipulse.app.data.db.EpisodeProgress
 import com.anipulse.app.data.db.Favorite
 import com.anipulse.app.data.db.SyncScope
+import com.anipulse.app.data.flushDeletions
 import com.anipulse.app.data.historyWrites
 import com.anipulse.app.data.localDataChanges
 import dagger.hilt.android.EntryPointAccessors
@@ -30,7 +31,7 @@ internal suspend fun verifyLegacyUpgrade(ctx: Context, phase: String, fromCode: 
         check(BuildConfig.DEBUG && ctx.packageName == "com.anipulse.app.qa")
         check(Build.HARDWARE in setOf("ranchu", "goldfish") && offline())
         check(fromCode in setOf(37, 43, 44, 49))
-        check(phase in setOf("legacy_first", "legacy_second", "legacy_final", "legacy_expire", "legacy_expired"))
+        check(phase in setOf("legacy_first", "legacy_second", "legacy_final", "legacy_expire", "legacy_expired", "legacy_switch"))
         stage = "SOURCE"
         val ready = File(ctx.noBackupFilesDir, "qa-legacy-ready")
         val first = File(ctx.noBackupFilesDir, "qa-upgrade-first")
@@ -110,6 +111,8 @@ internal suspend fun verifyLegacyUpgrade(ctx: Context, phase: String, fromCode: 
             // Ещё нет sync_scope. При перезапуске привязка должна пережить истечение входа сама.
             stage = "EXPIRED_OWNER"
             check(previousOwner == family.ownerId)
+            stage = "EXPIRED_SEARCH"
+            check(settings.recentSearches.isEmpty())
             check(!StorageHealth.temporary.value && offline())
             return "PASS"
         }
@@ -132,9 +135,55 @@ internal suspend fun verifyLegacyUpgrade(ctx: Context, phase: String, fromCode: 
             if (edited) check(!secure.contains("episode_notify_ids") && !secure.contains("notify_state_json"))
         }
         checkNotices(afterEdits)
-        if (phase == "legacy_expire") {
-            stage = "EXPIRE"
+        if (afterEdits) {
+            stage = "SEARCH_COLD"
+            check(settings.recentSearches == listOf("qa-search-in-profile"))
+            stage = "DELETE_PAYLOAD"
+            val pending = queue.pending(family.ownerId, family.profileId)
+            var confirmed = false
+            // Имитируем подтверждение шлюза, не меняя очередь для повторной проверки.
+            flushDeletions(family, pending, send = { packet ->
+                check(packet.profileId == family.profileId && packet.favorites.isEmpty())
+                val row = packet.progress.single()
+                check(row.deleted && row.animeId == 101L && row.episode == 1)
+                packet
+            }, acknowledge = {
+                check(it == pending)
+                confirmed = true
+            })
+            check(confirmed && queue.pending(family.ownerId, family.profileId) == pending)
+        }
+        if (phase == "legacy_switch") {
+            stage = "SWITCH"
             check(offline() && !StorageHealth.temporary.value)
+            val revision = settings.searchRevision.value
+            settings.addRecentSearch("qa-search-owner", revision)
+            check(settings.recentSearches.isNotEmpty())
+            // Как при входе по почте или QR. Защита нужна до стирания отметки подписок.
+            check(settings.clearAccountEpisodes())
+            check(PlayerUiPrefs.getLastSyncOwnerUserId(ctx) == family.ownerId)
+            settings.clearRecentSearches()
+            PlayerUiPrefs.clearAccountScopedData(ctx)
+            val nextSession = "32." + java.util.UUID.randomUUID()
+            check(settings.persistSession(nextSession))
+            settings.expireSession(session) { error("STALE") }
+            check(settings.authToken == nextSession)
+            settings.addRecentSearch("qa-stale", revision)
+            check(settings.recentSearches.isEmpty() && settings.episodeNotifyIds.isEmpty())
+            stage = "FOREIGN_DELETE"
+            val rejected = runCatching { components.syncRepository().deleteProgress(101L, 1) }.exceptionOrNull()
+            check(rejected is IllegalStateException && rejected.message == "Сменился аккаунт")
+            checkDatabase(false)
+            check(offline() && !StorageHealth.temporary.value)
+            return "PASS"
+        }
+        if (phase == "legacy_expire") {
+            stage = "SEARCH"
+            check(offline() && !StorageHealth.temporary.value)
+            check(settings.recentSearches.isEmpty())
+            settings.addRecentSearch("qa-search-before-expiry", settings.searchRevision.value)
+            check(settings.recentSearches == listOf("qa-search-before-expiry"))
+            stage = "EXPIRE"
             settings.expireSession(session) {}
             check(settings.authToken == null && settings.episodeNotifyIds.isEmpty())
             check(expired.createNewFile())
@@ -147,14 +196,26 @@ internal suspend fun verifyLegacyUpgrade(ctx: Context, phase: String, fromCode: 
             checkNotices(true)
             stage = "OFFLINE"
             val repository = components.syncRepository()
+            val oldSearch = settings.searchRevision.value
+            val query = "qa-search-in-profile"
+            settings.addRecentSearch(query, oldSearch)
+            check(settings.recentSearches == listOf(query))
             settings.expireSession(session) {}
             check(settings.authToken == null && settings.episodeNotifyIds.isEmpty())
             check(EpisodeSubscriptions(secure, family.ownerId, "main").ids.isEmpty())
+            stage = "SEARCH_HIDDEN"
+            check(settings.recentSearches.isEmpty() && settings.searchRevision.value != oldSearch)
+            settings.clearRecentSearches(oldSearch)
+            settings.addRecentSearch("qa-search-after-expiry", settings.searchRevision.value)
+            check(settings.recentSearches.isEmpty())
+            stage = "OFFLINE"
             repository.deleteProgress(101L, 1)
             check(historyWrites.exclusive {
                 repository.savePlayback(localDataChanges.revisions.value, added, finish = false)
             } == added)
             check(settings.persistSession(session))
+            stage = "SEARCH_RETURN"
+            check(settings.recentSearches == listOf(query))
             checkNotices(true)
             checkDatabase(true)
         }

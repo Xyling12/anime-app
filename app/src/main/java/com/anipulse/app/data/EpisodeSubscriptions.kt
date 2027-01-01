@@ -139,11 +139,11 @@ internal class EpisodeSubscriptions(
         return anime.toLongOrNull()?.takeIf { it > 0L }
     }
 
-    private companion object {
-        const val IDS = "episode_ids:"
-        const val STATE = "episode_state:"
+    companion object {
+        private const val IDS = "episode_ids:"
+        private const val STATE = "episode_state:"
         const val OWNER = "episode_owner"
-        const val LEGACY = "episode_legacy"
-        const val RECEIPT = "episode_receipt:"
+        private const val LEGACY = "episode_legacy"
+        private const val RECEIPT = "episode_receipt:"
     }
 }

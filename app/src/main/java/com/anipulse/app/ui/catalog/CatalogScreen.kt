@@ -58,6 +58,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -89,7 +90,6 @@ import com.anipulse.app.ui.common.rememberPosterPreferFull
 import com.anipulse.app.ui.common.rememberPosterRequest
 import kotlinx.coroutines.flow.collectLatest
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun CatalogScreen(
     onTitleClick: (Long) -> Unit,
@@ -97,7 +97,23 @@ fun CatalogScreen(
     onConsumeInitialGenreId: () -> Unit = {},
     viewModel: CatalogViewModel = hiltViewModel(),
 ) {
-    val state by viewModel.state.collectAsState()
+    // В старых обработчиках ввода и пульта остаётся ревизия именно показанного экрана.
+    val state = viewModel.state.collectAsState().value
+    key(state.revision) {
+        CatalogContent(state, viewModel, onTitleClick, initialGenreId, onConsumeInitialGenreId)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun CatalogContent(
+    state: CatalogState,
+    viewModel: CatalogViewModel,
+    onTitleClick: (Long) -> Unit,
+    initialGenreId: Long?,
+    onConsumeInitialGenreId: () -> Unit,
+) {
+    val revision = state.revision
     val adaptive = rememberAdaptiveLayout()
     val preferFull = rememberPosterPreferFull(adaptive.widthClass != WidthClass.COMPACT)
     var showSearchSuggestions by remember { mutableStateOf(false) }
@@ -152,7 +168,7 @@ fun CatalogScreen(
                 val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
                 BasicTextField(
                     value = state.searchQuery,
-                    onValueChange = viewModel::setSearch,
+                    onValueChange = { viewModel.setSearch(it, revision) },
                     modifier = Modifier
                         .weight(1f)
                         .padding(end = if (state.searchQuery.isNotEmpty()) 4.dp else 12.dp)
@@ -164,7 +180,8 @@ fun CatalogScreen(
                                         true
                                     }
                                     Key.Enter, Key.NumPadEnter -> {
-                                        viewModel.commitRecentSearch()
+                                        if (!viewModel.isCurrentSearch(revision)) return@onPreviewKeyEvent true
+                                        viewModel.commitRecentSearch(revision)
                                         showSearchSuggestions = false
                                         focusManager.moveFocus(FocusDirection.Down)
                                         true
@@ -177,9 +194,11 @@ fun CatalogScreen(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(
                         onSearch = {
-                            viewModel.commitRecentSearch()
-                            showSearchSuggestions = false
-                            focusManager.moveFocus(FocusDirection.Down)
+                            if (viewModel.isCurrentSearch(revision)) {
+                                viewModel.commitRecentSearch(revision)
+                                showSearchSuggestions = false
+                                focusManager.moveFocus(FocusDirection.Down)
+                            }
                         },
                     ),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
@@ -195,7 +214,7 @@ fun CatalogScreen(
                     IconButton(
                         onClick = {
                             showSearchSuggestions = false
-                            viewModel.setSearch("")
+                            viewModel.setSearch("", revision)
                         },
                         modifier = Modifier.padding(end = 4.dp).tvFocusHighlight(CircleShape),
                     ) {
@@ -231,7 +250,8 @@ fun CatalogScreen(
                             .fillMaxWidth()
                             .tvFocusHighlight(RoundedCornerShape(8.dp), scaleFocused = 1.0f)
                             .clickable {
-                                if (state.searchQuery.isNotBlank()) viewModel.commitRecentSearch()
+                                if (!viewModel.isCurrentSearch(revision)) return@clickable
+                                if (state.searchQuery.isNotBlank()) viewModel.commitRecentSearch(revision)
                                 showSearchSuggestions = false
                                 onTitleClick(anime.id)
                             }
@@ -290,7 +310,7 @@ fun CatalogScreen(
                         modifier = Modifier
                             .tvFocusHighlight(RoundedCornerShape(10.dp))
                             .clip(RoundedCornerShape(10.dp))
-                            .clickable { viewModel.setSearch(q) },
+                            .clickable { viewModel.setSearch(q, revision) },
                     ) {
                         Text(q, Modifier.padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall)
                     }
@@ -303,7 +323,7 @@ fun CatalogScreen(
                         .padding(start = 4.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .tvFocusHighlight(RoundedCornerShape(6.dp))
-                        .clickable { viewModel.clearRecentSearches() }
+                        .clickable { viewModel.clearRecentSearches(revision) }
                         .padding(horizontal = 4.dp, vertical = 2.dp),
                 )
             }
@@ -549,7 +569,8 @@ fun CatalogScreen(
                             preferFull = preferFull,
                             modifier = if (anime.id == restoreId) Modifier.focusRequester(posterFocus) else Modifier,
                             onClick = {
-                                if (state.searchQuery.isNotBlank()) viewModel.commitRecentSearch()
+                                if (!viewModel.isCurrentSearch(revision)) return@PosterCard
+                                if (state.searchQuery.isNotBlank()) viewModel.commitRecentSearch(revision)
                                 if (isTv) openedId = anime.id
                                 onTitleClick(anime.id)
                             },

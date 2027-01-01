@@ -15,6 +15,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
+import { availableParallelism } from 'node:os';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -96,6 +97,12 @@ export const metrikaUnitCases = [
   '^Q2-T4: deleteAccount forwards deleteBotSubscriptions',
 ];
 
+// На Windows несколько одновременных песочниц и Git Bash конкурируют за запуск
+// процессов. Не меняем предел времени отдельного теста и состав проверок.
+export function serverTestLimits(platform = process.platform, cores = availableParallelism()) {
+  return platform === 'win32' ? ['--test-concurrency=' + Math.max(1, Math.min(4, cores - 1))] : [];
+}
+
 export function buildQ1Plan(opts = {}) {
   const ps = ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass'];
   const matrix = ['mobile-small', 'mobile-ios', 'tablet', 'laptop', 'desktop-fhd'];
@@ -176,7 +183,7 @@ export function buildQ1Plan(opts = {}) {
             name: 'server-tests-all',
             requiredCases: [...snapshotCases, ...replayCases],
             cwd: appRoot,
-            cmd: [process.execPath, '--test', 'server/tests/*.test.js'],
+            cmd: [process.execPath, '--test', ...serverTestLimits(), 'server/tests/*.test.js'],
           },
         ]
       : []),
@@ -336,7 +343,7 @@ export function webBuildState(cwd) {
   return files.some(file => statSync(join(file.parentPath, file.name)).mtimeMs > builtAt) ? 'stale' : 'current';
 }
 
-export const REQUIRED_R2_E2E_IDS = Object.freeze(['5.1', '5.2', '5.3a', '5.3b', '5.4', '5.5', '5.6', '5.7']);
+export const REQUIRED_R2_E2E_IDS = Object.freeze(['5.1', '5.2', '5.3a', '5.3b', '5.4', '5.5', '5.6', '5.7', '5.8']);
 
 export function checkPlaywrightReport(report, requiredIds = REQUIRED_R2_E2E_IDS, projects = ['laptop']) {
   const stats = report?.stats || {};
