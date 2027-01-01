@@ -11,18 +11,28 @@ import androidx.room.withTransaction
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.anipulse.app.data.PlayerUiPrefs
+import com.anipulse.app.data.SettingsStore
 import com.anipulse.app.data.db.AppDatabase
 import com.anipulse.app.data.db.ContinueHidden
 import com.anipulse.app.data.db.DATABASE_NAME
 import com.anipulse.app.data.db.EpisodeProgress
 import com.anipulse.app.data.db.Favorite
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
+import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.runBlocking
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
+
+@EntryPoint
+@InstallIn(SingletonComponent::class)
+interface QaLegacySettings {
+    fun settingsStore(): SettingsStore
+}
 
 /** Только для одноразовых эмуляторов со старыми отладочными сборками. */
 class QaLegacySeed : Instrumentation() {
@@ -36,7 +46,7 @@ class QaLegacySeed : Instrumentation() {
             val ctx = targetContext
             stage = "PACKAGE"
             check(BuildConfig.DEBUG && ctx.packageName == "com.anipulse.app.qa")
-            check(BuildConfig.VERSION_CODE == 44 || BuildConfig.VERSION_CODE == 49)
+            check(BuildConfig.VERSION_CODE in setOf(37, 43, 44, 49))
             stage = "EMULATOR"
             check(Build.HARDWARE in setOf("ranchu", "goldfish") &&
                 (Build.PRODUCT.contains("sdk", ignoreCase = true) ||
@@ -86,15 +96,37 @@ class QaLegacySeed : Instrumentation() {
         check((ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).activeNetwork == null)
     }
 
+    // В 37 не было выбора профиля, а в 37 и 43 ещё не запоминали владельца.
+    // Не дописываем в старое хранилище поля будущей версии.
+    private fun profilePrefs(ctx: Context, write: Boolean, seeded: Boolean) {
+        val saved = ctx.getSharedPreferences("anipulse_player_ui", Context.MODE_PRIVATE)
+        if (BuildConfig.VERSION_CODE < 44) check(!saved.contains("last_sync_owner_user_id"))
+        if (BuildConfig.VERSION_CODE == 37) check(!saved.contains("active_family_profile"))
+        fun field(suffix: String, supported: Boolean, expected: Any) {
+            val methods = PlayerUiPrefs::class.java.methods
+            val getter = methods.singleOrNull { it.name == "get$suffix" }
+            val setter = methods.singleOrNull { it.name == "set$suffix" }
+            if (!supported) {
+                check(getter == null && setter == null)
+                return
+            }
+            check(getter != null && setter != null)
+            if (write) setter.invoke(PlayerUiPrefs, ctx, expected)
+            check(getter.invoke(PlayerUiPrefs, ctx) == expected)
+        }
+        field("LastSyncOwnerUserId", BuildConfig.VERSION_CODE >= 44, if (seeded) 31L else 0L)
+        field("ActiveProfileId", BuildConfig.VERSION_CODE >= 43, if (seeded) "p_second" else "main")
+    }
+
     @SuppressLint("ApplySharedPref")
     @Suppress("DEPRECATION")
     private suspend fun seedOrVerify(ctx: Context) {
         requireOffline(ctx)
         stage = "CLEAN"
-        val settings = EntryPointAccessors.fromApplication(ctx, AnimeLibApp.AppHttpEntryPoint::class.java).settingsStore()
+        val settings = EntryPointAccessors.fromApplication(ctx, QaLegacySettings::class.java).settingsStore()
         if (!verifyOnly) {
             check(settings.authToken == null && settings.episodeNotifyIds.isEmpty() && settings.notifyStateJson == null)
-            check(PlayerUiPrefs.getLastSyncOwnerUserId(ctx) == 0L && PlayerUiPrefs.getActiveProfileId(ctx) == "main")
+            profilePrefs(ctx, write = false, seeded = false)
         }
         val raw = ctx.getSharedPreferences(SECURE, Context.MODE_PRIVATE)
         check(raw.contains("__androidx_security_crypto_encrypted_prefs_key_keyset__"))
@@ -135,15 +167,14 @@ class QaLegacySeed : Instrumentation() {
             settings.authToken = session
             settings.episodeNotifyIds = subscriptions
             settings.notifyStateJson = state
-            PlayerUiPrefs.setLastSyncOwnerUserId(ctx, 31L)
-            PlayerUiPrefs.setActiveProfileId(ctx, "p_second")
-            // Обе старые версии используют apply(). Дожидаемся очереди записи до остановки процесса.
+            profilePrefs(ctx, write = true, seeded = true)
+            // Дожидаемся очереди записи до остановки процесса.
             check(raw.edit().commit())
             check(ctx.getSharedPreferences("anipulse_player_ui", Context.MODE_PRIVATE).edit().commit())
         }
         check(session.startsWith("31.") && settings.authToken == session)
         check(settings.episodeNotifyIds == subscriptions && settings.notifyStateJson == state)
-        check(PlayerUiPrefs.getLastSyncOwnerUserId(ctx) == 31L && PlayerUiPrefs.getActiveProfileId(ctx) == "p_second")
+        profilePrefs(ctx, write = false, seeded = true)
         stage = "ENCRYPTED"
         val encrypted = EncryptedSharedPreferences.create(
             ctx, SECURE,

@@ -31,6 +31,8 @@
 
 ### D01 · Android / Android TV клиент (`anime-app`)
 
+- Проверка обновления до первой синхронизации. [Изолированная сборка](../scripts/qa-legacy-build.ps1) → [запись в старой схеме](../app/src/qaLegacy/java/com/anipulse/app/QaLegacySeed.kt) → [миграция, истечение сеанса и очередь удалений](../app/src/qa/java/com/anipulse/app/QaLegacyUpgrade.kt). [Порядок проверки](Q2_DEVICE_CHECK.md#q2-old-install).
+
 - [Запуск фоновой задачи](Q2_DEVICE_CHECK.md#qa-notice-worker) соединяет [одноразовый эмулятор](../app/src/qa/java/com/anipulse/app/QaEpisodeWorker.kt) и [локальный HTTPS-стенд](../scripts/qa-android-local.mjs). Перед ответом об отзыве сеанса проверяются уведомления и состояние подписки. История второго тестового аккаунта сравнивается до и после удаления первого.
 - [Фоновая проверка серий](../app/src/main/java/com/anipulse/app/notify/NotifyWorker.kt) сверяет [активный сеанс](../app/src/main/java/com/anipulse/app/notify/EpisodeSessionCheck.kt) через `auth/me` до загрузки и перед первой карточкой группы. Гостю достаточно локальной проверки профиля. Запоздалый ответ не завершает новый сеанс. [Сценарии смены владельца и отзыва](../app/src/test/java/com/anipulse/app/notify/EpisodeSessionCheckTest.kt).
 - [Проверка обновления на эмуляторе](Q2_DEVICE_CHECK.md#qa-upgrade) собирает [два отладочных пакета](../scripts/qa-legacy-build.ps1) с одной временной подписью. [Предыдущая версия](../app/src/qaLegacy/java/com/anipulse/app/QaLegacySeed.kt) записывает и перечитывает фикстуру в Room 4. [Нынешний клиент](../app/src/qa/java/com/anipulse/app/QaLegacyUpgrade.kt) проверяет Room 5, сессию, активный слот, изоляцию прежних подписок и сохранность отложенного удаления после перезапуска.

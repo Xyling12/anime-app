@@ -2,12 +2,14 @@
 # Не меняет рабочие деревья, не запускает ADB, не собирает релиз.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet("1.2.8", "1.2.13", "current")][string]$Version,
+    [Parameter(Mandatory)][ValidateSet("1.2.1", "1.2.7", "1.2.8", "1.2.13", "current")][string]$Version,
     [Parameter(Mandatory)][ValidateSet("direct", "rustore")][string]$Flavor,
-    [Parameter(Mandatory)][string]$Workspace
+    [Parameter(Mandatory)][string]$Workspace,
+    [switch]$CompatUi37
 )
 
 $ErrorActionPreference = 'Stop'
+if ($CompatUi37 -and $Version -ne '1.2.1') { throw 'CompatUi37 is only for the 1.2.1 fixture.' }
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $reports = Join-Path $root 'qa-report'
 $work = Get-Item -LiteralPath $Workspace
@@ -17,11 +19,14 @@ if (!$work.PSIsContainer -or $work.Parent.FullName -ne $reports -or
     throw 'Expected a separate task directory under qa-report.'
 }
 $commits = @{
+    '1.2.1' = 'c18ee995a43ddf387005596142155ac2bc19acd7'
+    '1.2.7' = '7dd68910f6aa9031c0749a121aa59decaa70eef8'
     '1.2.8' = '4f4d68e53485a741272f310ff0cb63350ca163ad'
     '1.2.13' = '67a80f5ea6a42edd987c4988e6e5da0e035e7035'
 }
 $workDir = $work.FullName
 $outDir = Join-Path $workDir "upgrade-$Version-$Flavor"
+if ($CompatUi37) { $outDir += '-compat-ui' }
 if ((Test-Path -LiteralPath $outDir) -or (Test-Path -LiteralPath "$outDir.zip")) {
     throw 'Use an empty destination for each build.'
 }
@@ -53,10 +58,18 @@ if ($current) {
     }
     $src = $outDir
     $build = Join-Path $src 'app/build'
-    $code = if ($Version -eq '1.2.8') { 44 } else { 49 }
+    $code = @{ '1.2.1'=37; '1.2.7'=43; '1.2.8'=44; '1.2.13'=49 }[$Version]
     & git -C $root archive --format=zip "--output=$src.zip" $commits[$Version] -- app/src/main app/src/direct app/src/rustore app/build.gradle.kts app/proguard-rules.pro build.gradle.kts settings.gradle.kts gradle/libs.versions.toml
     if ($LASTEXITCODE) { throw 'git archive failed.' }
     Expand-Archive -LiteralPath "$src.zip" -DestinationPath $src
+    if ($CompatUi37) {
+        # Только в копии 37. Версии Room, SQLCipher, Hilt и код приложения остаются прежними.
+        $catalog = Join-Path $src 'gradle/libs.versions.toml'
+        $bom = 'composeBom = "2024.12.01"'
+        $text = [IO.File]::ReadAllText($catalog)
+        if (!$text.Contains($bom)) { throw 'Unexpected Compose version.' }
+        [IO.File]::WriteAllText($catalog, $text.Replace($bom, 'composeBom = "2025.05.00"'))
+    }
     Copy-Item -LiteralPath $fixture -Destination "$src/app/src/debug" -Recurse
     Set-Content -LiteralPath "$src/gradle.properties" -Encoding ascii -Value @(
         'android.useAndroidX=true', 'android.nonTransitiveRClass=true',
@@ -69,6 +82,14 @@ gradle.beforeProject { p ->
     if (p.path == ":app") {
         assert new File(System.getProperty("user.home")).canonicalFile == new File(System.getenv("QA_JAVA_HOME_DIR")).canonicalFile
         p.layout.buildDirectory.set(new File(System.getenv("QA_APK_TEMP_BUILD")))
+        if (p.hasProperty("qaCompatUi37")) {
+            // Старая сборка объявляла media3-session без обращений к нему в исходниках.
+            p.configurations.matching { it.name.endsWith('DebugCompileClasspath') ||
+                it.name.endsWith('DebugRuntimeClasspath') }.configureEach {
+                exclude group: "androidx.media3", module: "media3-session"
+                resolutionStrategy.force("com.google.guava:guava:33.7.2-android")
+            }
+        }
         if (!p.hasProperty("aniPulseQa")) {
             p.pluginManager.withPlugin("com.android.application") {
                 p.androidComponents.finalizeDsl { config ->
@@ -84,6 +105,7 @@ gradle.beforeProject { p ->
 $java = @('--offline', '--max-workers=1', '-Dkotlin.daemon.jvm.options=-Xmx2048m',
           '-g', $cache, "-Duser.home=$profile", '-I', $init)
 if ($current) { $java += '-PaniPulseQa=true' }
+if ($CompatUi37) { $java += '-PqaCompatUi37=true' }
 $overrides = @{
     TEMP=$workDir; TMP=$workDir; TMPDIR=$workDir; QA_OFFLINE='1'
     QA_JAVA_HOME_DIR=$profile; QA_APK_TEMP_BUILD=$build
@@ -125,4 +147,4 @@ if ($LASTEXITCODE -or !($xml -match 'targetPackage.+="com\.anipulse\.app\.qa"') 
     !($xml -match ('="com\.anipulse\.app\.' + $instrument + '"'))) { throw 'Unexpected instrumentation.' }
 $sign = & "$tools/apksigner.bat" verify --print-certs $apk
 if ($LASTEXITCODE -or !($sign -match 'CN=Android Debug')) { throw 'Unexpected signing certificate.' }
-Write-Output "Legacy QA $Version $Flavor ready"
+Write-Output "Legacy QA $Version $Flavor ready (CompatUi37=$($CompatUi37.IsPresent))"
