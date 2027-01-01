@@ -291,6 +291,21 @@ class SyncRepository @Inject constructor(
         listOf(scope.deletion(animeId, 0, maxOf(now, added)))
     }
 
+    /** Отправляем только текущий слот. В отличие от syncAll, никогда не меняем владельца. */
+    internal suspend fun syncBeforeLogout(current: () -> Boolean, finish: () -> Unit) = mutex.withLock {
+        check(current())
+        val token = checkNotNull(settings.authToken)
+        val scope = checkOwner(token)
+        syncLogoutSnapshot(
+            writes = historyWrites,
+            current = { current() && settings.authToken == token && currentProfileId() == scope.profileId },
+            snapshot = { snapshot(scope.profileId) },
+            flushDeletes = { flush(token, scope) },
+            merge = { merge(token, it) },
+            finish = finish,
+        )
+    }
+
     /** Очистка после явного выхода. При 401 сюда не попадаем. */
     suspend fun clearLocalData() = mutex.withLock {
         if (settings.authToken != null) return@withLock

@@ -88,6 +88,10 @@ test('createBackup uses strict INCLUDED_DATA_FILES allowlist (includes jsonl, ex
     const keyFile = path.join(backupDir, 'backup.key');
     fs.writeFileSync(keyFile, key);
 
+    const pendingFile = path.join(dataDir, 'sync.pending.json');
+    fs.writeFileSync(pendingFile, '[]');
+    await assert.rejects(createBackup({ dataDir, backupDir, keyFile }), /Uncheckpointed sync changes/);
+    fs.unlinkSync(pendingFile);
     const encPath = await createBackup({ dataDir, backupDir, keyFile });
     assert.ok(encPath && encPath.endsWith('.json.gz.enc'));
 
@@ -113,6 +117,15 @@ test('createBackup uses strict INCLUDED_DATA_FILES allowlist (includes jsonl, ex
     );
     assert.equal(fs.existsSync(failClosedDir), false);
 
+    // Снимок не может наследовать незаписанные данные другой базы с теми же ID.
+    for (const name of ['sync.pending.json', 'sync.pending.json.writing', 'sync.json.writing']) {
+      const outDir = path.join(restoreDir, 'foreign-' + name);
+      fs.mkdirSync(outDir);
+      fs.writeFileSync(path.join(outDir, name), '[]');
+      assert.throws(() => restoreBackup(encPath, { keyFile, outDir, ...emptyJournal(dataDir) }),
+        /restore_target_conflict/);
+      assert.deepEqual(fs.readdirSync(outDir), [name]);
+    }
     const restored = restoreBackup(encPath, { keyFile, outDir: restoreDir, ...emptyJournal(dataDir), confirmSeq: 1 });
     assert.equal(restored.ok, true);
     assert.equal(restored.registrationPaused, false);

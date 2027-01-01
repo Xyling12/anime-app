@@ -157,6 +157,11 @@ internal class ProfileReadScope(
     // может обнулить сессию до ответа, при этом локальный слот всё ещё надо очистить.
     fun canFinishLogout(current: ProfileReadScope): Boolean =
         session != null && (session == current.session || current.session == null && revision == current.revision)
+
+    // После 401 исходный слот остаётся локально. Подтверждение очистки нельзя переносить
+    // ни на другой вход, ни на семейный профиль, ни на новое поколение прежнего аккаунта.
+    fun canDiscardOnLogout(current: ProfileReadScope): Boolean =
+        revision == current.revision && profileId == current.profileId && canFinishLogout(current)
 }
 
 /** До первого успешного ответа нового профиля не показываем содержимое прежнего. */
@@ -562,9 +567,34 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
+    private val logoutGuard = LogoutGuard()
+    internal val logoutStep = logoutGuard.step
+
+    fun decideLogout(leave: Boolean) = logoutGuard.decide(leave)
+
+    fun logout(allDevices: Boolean = false) {
+        val token = settings.authToken ?: return
+        val request = readScope(token)
+        val current = { request.canDiscardOnLogout(readScope()) }
+        viewModelScope.launch {
+            logoutGuard.request(
+                current = current,
+                sync = { finish -> syncRepository.syncBeforeLogout({ request.accepts(readScope()) }, finish) },
+                finish = {
+                    synchronized(settings) {
+                        if (current()) finishLogout(oldToken = token, allDevices = allDevices)
+                    }
+                },
+            )
+        }
+    }
+
     @OptIn(coil.annotation.ExperimentalCoilApi::class)
-    fun logout(deleteDownloads: Boolean = false) {
-        val oldToken = settings.authToken
+    private fun finishLogout(
+        oldToken: String? = settings.authToken,
+        deleteDownloads: Boolean = false,
+        allDevices: Boolean = false,
+    ) {
         lastSyncedToken = null
         tvQrPollJob?.cancel()
         tvQrPollJob = null
@@ -600,9 +630,17 @@ class ProfileViewModel @Inject constructor(
             }
             runCatching { com.anipulse.app.widget.AniPulseWidgetProvider.updateAllWidgets(context) }
         }
-        // Отзыв токена на сервере — отдельная best-effort IO-корутина.
+        // Локальный выход не зависит от доступности сервера отзыва.
         if (!oldToken.isNullOrBlank()) {
             viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                if (allDevices) {
+                    if (runCatching { gateway.logoutAll("Bearer $oldToken").ok }.getOrDefault(false)) return@launch
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        android.widget.Toast.makeText(
+                            context, "Выход на других устройствах не подтверждён", android.widget.Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
                 runCatching { gateway.logout("Bearer $oldToken") }
             }
         }
@@ -649,7 +687,7 @@ class ProfileViewModel @Inject constructor(
             }
                 .onSuccess {
                     if (!request.canFinishLogout(readScope())) return@onSuccess
-                    logout(deleteDownloads = true)
+                    finishLogout(deleteDownloads = true)
                     onSuccess()
                 }
                 .onFailure { e ->
@@ -696,20 +734,6 @@ class ProfileViewModel @Inject constructor(
     }
 
     /** Отзыв токенов на всех устройствах (сервер повышает версию токена), затем локальный выход. */
-    fun logoutAllDevices() {
-        val token = settings.authToken ?: return
-        val request = readScope(token)
-        viewModelScope.launch {
-            try {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
-                    runCatching { gateway.logoutAll("Bearer $token") }
-                }
-            } finally {
-                if (request.canFinishLogout(readScope())) logout()
-            }
-        }
-    }
-
     fun forgotPassword(email: String) {
         if (email.isBlank()) {
             _state.update { it.copy(authError = "Укажите почту") }; return

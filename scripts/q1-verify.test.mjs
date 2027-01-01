@@ -121,7 +121,8 @@ test('q1-verify не включает Gradle, APK, выкладку и внеш�
   assert.deepEqual(consent.requiredIds, ['13.1']);
   assert.equal(consent.requiredProjects.length, 5);
   const profile = steps.find(s => s.name === 'profile-browser-e2e');
-  assert.deepEqual(profile.requiredIds, ['14.1']);
+  assert.deepEqual(profile.requiredIds, ['14.1', '17.1', '17.2']);
+  assert.ok(profile.cmd.includes('e2e/17-logout-sync.spec.ts'));
   assert.deepEqual(profile.requiredProjects, ['laptop', 'mobile-small']);
   const collection = steps.find(s => s.name === 'collection-browser-e2e');
   assert.deepEqual(collection.requiredIds, ['14.2', '14.3']);
@@ -247,6 +248,27 @@ test('дочерние Node с отдельным окружением полу�
     assert.equal(row.network.nodes, 2);
     assert.equal(row.network.blocked, 0);
   }
+});
+
+test('ошибка браузера оставляет только ID, платформу и номер строки из отчёта', t => {
+  const { dir, env } = tempStep(t);
+  mkdirSync(join(dir, '.next'));
+  mkdirSync(join(dir, 'src'));
+  writeFileSync(join(dir, 'src', 'page.tsx'), 'test');
+  writeFileSync(join(dir, '.next', 'BUILD_ID'), 'test');
+  const spec = { title: '16.2 private-detail', tests: [{
+    status: 'unexpected', projectName: 'laptop', results: [{
+      status: 'failed', error: { message: 'private-detail', location: { file: 'private-detail', line: 103 } },
+    }],
+  }] };
+  const report = { suites: [{ suites: [{ specs: [spec, { ...spec, title: 'private-detail' }] }] }] };
+  const script = 'require("node:fs").writeFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE, JSON.stringify(' +
+    JSON.stringify(report) + ')); process.exitCode = 1;';
+  const row = runCheckedStep({ name: 'browser-failure', isBrowser: true, cwd: dir,
+    requiredIds: ['16.2'], requiredProjects: ['laptop'], cmd: [process.execPath, '-e', script] }, env, dir);
+  assert.equal(row.code, 1);
+  assert.match(row.reason, /16\.2@laptop:103/);
+  assert.doesNotMatch(JSON.stringify(row), /private-detail/);
 });
 
 test('перед Chromium проверяем непустой BUILD_ID и файлы во вложенных каталогах src', t => {

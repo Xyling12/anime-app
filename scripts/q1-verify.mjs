@@ -230,7 +230,7 @@ export function buildQ1Plan(opts = {}) {
     browserCheck('vk-browser-e2e', '11-vk-local', ['11.1', '11.2'], ['laptop']),
     browserCheck('player-browser-e2e', '12-player-hold', ['12.1', '12.2', '12.3', '12.4', '12.5', '12.6'], ['laptop', 'mobile-small']),
     browserCheck('auth-consent-browser-e2e', '13-auth-consent', ['13.1']),
-    browserCheck('profile-browser-e2e', '14-profile-operations', ['14.1'], ['laptop', 'mobile-small']),
+    browserCheck('profile-browser-e2e', ['14-profile-operations', '17-logout-sync'], ['14.1', '17.1', '17.2'], ['laptop', 'mobile-small']),
     browserCheck('collection-browser-e2e', ['05-plus-support-wave3', '15-q2-cross-client-sync'],
       ['14.2', '14.3'], ['laptop', 'mobile-small'], '14[.][23] '),
     browserCheck('kodik-browser-e2e', ['15-kodik-retry', '16-player-start'], ['15.1', '15.2', '16.1', '16.2'], ['laptop', 'mobile-small']),
@@ -452,6 +452,29 @@ export function runCheckedStep(step, baseEnv, tmpDir) {
     return fail('не все обязательные проверки данных ботов Q2 выполнены');
   }
   if (row.code !== 0) {
+    if (browser && existsSync(results)) {
+      try {
+        // Отчёт Playwright удаляется после прогона. Сохраняем только метки из плана,
+        // без текстов ошибок, параметров страниц, названий и путей на машине.
+        const failed = [];
+        const visit = suite => {
+          for (const spec of suite.specs || []) {
+            const id = String(spec.title || '').trim().split(/\s+/, 1)[0];
+            if (!step.requiredIds?.includes(id)) continue;
+            for (const t of spec.tests || []) {
+              if (t.status === 'expected' || !step.requiredProjects?.includes(t.projectName)) continue;
+              const line = t.results?.find(r => r.status !== 'passed')?.error?.location?.line;
+              failed.push(id + '@' + t.projectName + (Number.isSafeInteger(line) && line > 0 ? ':' + line : ''));
+            }
+          }
+          for (const child of suite.suites || []) visit(child);
+        };
+        visit(JSON.parse(readFileSync(results, 'utf8')));
+        if (failed.length) return fail('ошибка браузера — ' + failed.slice(0, 8).join(', '));
+      } catch {
+        return fail('команда завершилась с ошибкой, отчёт браузера неполный');
+      }
+    }
     if (nodeTests && existsSync(results)) {
       try {
         const events = readFileSync(results, 'utf8').trim().split(/\r?\n/).map(s => JSON.parse(s));

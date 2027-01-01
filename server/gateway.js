@@ -52,6 +52,7 @@ const {
 const { createWatchPartyHub } = require('./watch-party');
 const {
   listUserProfiles,
+  MAX_FAMILY_PROFILES,
   resolveSyncSlotKey,
   applyProfileMutation,
   buildUserAnalytics,
@@ -2107,6 +2108,7 @@ const RATINGS_FILE = dataPath('ratings.json');
 const BLOCKS_FILE = dataPath('blocks.json');
 const REPORTS_FILE = dataPath('reports.json');
 const SYNC_FILE = dataPath('sync.json');
+const syncJournal = require('./sync-durability').createSyncJournal(DATA_DIR);
 const DONATIONS_FILE = dataPath('donations.json');
 const DONATE_FUNNEL_FILE = dataPath('donate-funnel.json');
 const ANNOUNCEMENTS_FILE = dataPath('announcements.json');
@@ -2198,8 +2200,10 @@ function flushSyncStoreSync() {
   if ((!syncDirty && syncPersistedGeneration >= syncGeneration) || !syncMemCache) return;
   const targetGen = syncGeneration;
   const tmp = `${SYNC_FILE}.sync.tmp.${process.pid}`;
+  syncMemCache.syncCheckpoint = targetGen;
   fs.writeFileSync(tmp, JSON.stringify(syncMemCache), { mode: 0o600 });
   fs.renameSync(tmp, SYNC_FILE);
+  syncJournal.checkpoint(targetGen);
   syncPersistedGeneration = Math.max(syncPersistedGeneration, targetGen);
   if (syncPersistedGeneration >= syncGeneration) {
     syncDirty = false;
@@ -2232,6 +2236,7 @@ function flushSyncStoreAsync({ throwOnError = false, required = syncGeneration }
       try {
         if (syncMemCache && (syncDirty || syncPersistedGeneration < syncGeneration)) {
           const targetGen = syncGeneration;
+          syncMemCache.syncCheckpoint = targetGen;
           const json = JSON.stringify(syncMemCache);
           const tmp = `${SYNC_FILE}.tmp.${process.pid}`;
           await fs.promises.writeFile(tmp, json, { mode: 0o600 });
@@ -2239,6 +2244,7 @@ function flushSyncStoreAsync({ throwOnError = false, required = syncGeneration }
             try { await fs.promises.unlink(tmp); } catch (_) {}
           } else {
             await fs.promises.rename(tmp, SYNC_FILE);
+            syncJournal.checkpoint(targetGen);
             syncPersistedGeneration = Math.max(syncPersistedGeneration, targetGen);
           }
           if (syncPersistedGeneration >= syncGeneration) {
@@ -2427,7 +2433,11 @@ function loadJson(f, def) {
       throw e;
     }
     try {
-      syncMemCache = JSON.parse(raw);
+      const parsed = JSON.parse(raw);
+      const generation = parsed.syncCheckpoint ?? 0;
+      if (!Number.isSafeInteger(generation) || generation < 0) throw new Error('sync checkpoint');
+      syncGeneration = syncPersistedGeneration = generation;
+      syncMemCache = parsed;
     } catch { throw new SyntaxError('corrupt json store'); }
     if (!syncCompactedOnce) {
       syncCompactedOnce = true;
@@ -2558,6 +2568,16 @@ function matchesCollectionOwner(req, userId) {
   return owner === undefined ? !extractAuthToken(req).viaCookie : owner === String(userId);
 }
 
+function syncLimited(res, key, limit) {
+  const hour = 3600000;
+  if (!tooMany(userActionHits, key, limit, hour)) return false;
+  const hits = userActionHits.get(key);
+  const retry = hits[hits.length - limit] + hour;
+  res.setHeader('Retry-After', String(Math.max(1, Math.ceil((retry - Date.now()) / 1000))));
+  jsonRes(res, 429, { error: 'rate limit' });
+  return true;
+}
+
 async function handleSync(req, res) {
   const user = authUser(req);
   if (!user) return jsonRes(res, 401, { error: 'auth' });
@@ -2581,7 +2601,10 @@ async function handleSync(req, res) {
   }
   if (req.method !== 'POST') return jsonRes(res, 405, { error: 'method' });
   if (deletingUserIds.has(user.id)) return jsonRes(res, 409, { error: 'account_deleting' });
-  if (tooMany(userActionHits, 'sync:' + user.id, 180, 60 * 60 * 1000)) return jsonRes(res, 429, { error: 'rate limit' });
+  // Лимит чтения тела до разбора. Смена/удаление профиля не сбрасывает счётчик аккаунта.
+  const profileCount = Math.min(MAX_FAMILY_PROFILES, 1 + (Array.isArray(user.familyProfiles) ? user.familyProfiles.length : 0));
+  // Отклонённые повторы перегруженного профиля расходуют только лимит чтения.
+  if (syncLimited(res, 'sync-body:' + user.id, 180 * (profileCount === 1 ? 1 : profileCount + 1))) return;
   const body = await readBody(req, SYNC_MAX_BODY);
   if (verifyToken(extractAuthToken(req).token) !== user.id) return jsonRes(res, 401, { error: 'auth' });
   if (req._bodyTooLarge) return jsonRes(res, 413, { error: 'payload too large' });
@@ -2592,6 +2615,9 @@ async function handleSync(req, res) {
   // При записи нельзя подменять удалённый профиль основным, даже для старой вкладки.
   const slot = requestedSyncSlot(liveUser, parsedUrl, body);
   if (!slot) return jsonRes(res, 409, { error: 'profile_not_found' });
+  // Только существующий слот. Прежние клиенты без profileId используют квоту основного.
+  if (syncLimited(res, 'sync-slot:' + slot.slotKey, 180)) return;
+  if (syncLimited(res, 'sync-account:' + user.id, 180 * MAX_FAMILY_PROFILES)) return;
   // Старые клиенты не умеют делить запросы. До общего предела в 2 МиБ
   // обрабатываем весь их пакет, затем оставляем свежие записи штатной обрезкой.
   if (body?.batchVersion === 1 && ((Array.isArray(body.progress) && body.progress.length > 5000) ||
@@ -2604,6 +2630,7 @@ async function handleSync(req, res) {
   const all = loadJson(SYNC_FILE, { users: {} });
   const { profileId, slotKey, entry } = resolveEntry(all, slot);
   let removed = false;
+  const changes = { progress: [], favorites: [], hiddenContinue: [] };
   const isMainProfile = profileId === 'main';
   const nowMs = Date.now();
   if (nowMs - (entry.rankingSamplesPrunedAt || 0) >= DAY_MS) {
@@ -2645,6 +2672,7 @@ async function handleSync(req, res) {
         }
       }
       entry.progress[key] = merged;
+      changes.progress.push(key);
       if (item.deleted) removed = true;
     }
   }
@@ -2655,6 +2683,8 @@ async function handleSync(req, res) {
         (Number(item.updatedAt) === Number(old.updatedAt || 0) && !old.deleted)) {
       // Сохраняем уже известный score, если клиент (напр. старый веб) прислал null.
       if (!item.score && old?.score && !item.deleted) item.score = old.score;
+      if (!old || old.updatedAt !== item.updatedAt || old.deleted !== item.deleted ||
+          old.score !== item.score || old.title !== item.title || old.status !== item.status) changes.favorites.push(key);
       entry.favorites[key] = item;
       if (item.deleted) removed = true;
     }
@@ -2662,7 +2692,10 @@ async function handleSync(req, res) {
   const hiddenIncoming = sanitizeHiddenContinue(body && body.hiddenContinue);
   for (const [k, ts] of Object.entries(hiddenIncoming)) {
     const prev = Number(entry.hiddenContinue[k] || 0);
-    if (ts >= prev) entry.hiddenContinue[k] = ts;
+    if (ts > prev) {
+      entry.hiddenContinue[k] = ts;
+      changes.hiddenContinue.push(k);
+    }
   }
   pruneProgressWithArchive(entry, 5000, nowMs);
   pruneObjectByTimestamp(entry.favorites, 2000, v => Number(v && v.updatedAt) || 0);
@@ -2671,7 +2704,18 @@ async function handleSync(req, res) {
   if (isMainProfile) rememberAchievements(entry, computed);
   all.users[slotKey] = entry;
   saveJson(SYNC_FILE, all);
-  if (removed) removalGenerations.set(entry, syncGeneration);
+  // Запись, пришедшая поверх ожидающего удаления, тоже не уйдёт в журнал.
+  // Обновляем поколение до возможного ожидания асинхронных действий.
+  if (removed || removalPending(entry)) removalGenerations.set(entry, syncGeneration);
+  if (SYNC_FLUSH_DELAY_MS > 0 && !removalPending(entry)) {
+    try {
+      if (!syncJournal.remember(slotKey, entry, syncGeneration, changes)) {
+        removalGenerations.set(entry, syncGeneration);
+      }
+    } catch {
+      return jsonRes(res, 503, { error: 'sync_pending' });
+    }
+  }
   let statsChanged = false;
   let trialJustGranted = false;
   if (isMainProfile) {
@@ -4885,6 +4929,7 @@ async function handleImportShikimori(req, res) {
   pruneObjectByTimestamp(entry.favorites, 2000, v => Number(v && v.updatedAt) || 0);
   all.users[slotKey] = entry;
   saveJson(SYNC_FILE, all);
+  await flushSyncStoreAsync({ throwOnError: true });
 
   if (isMainProfile) {
     await withUsersLock(() => {
@@ -4982,6 +5027,7 @@ async function handleMoments(req, res) {
     if (entry.moments.length > 200) entry.moments = entry.moments.slice(-200);
     all.users[slotKey] = entry;
     saveJson(SYNC_FILE, all);
+    await flushSyncStoreAsync({ throwOnError: true });
     return jsonRes(res, 200, { ok: true, profileId, moment });
   }
 
@@ -5952,6 +5998,7 @@ async function handleFamilyProfiles(req, res) {
     if (all.users && all.users[delKey]) {
       delete all.users[delKey];
       saveJson(SYNC_FILE, all);
+      await flushSyncStoreAsync({ throwOnError: true });
     }
   }
   return jsonRes(res, result.status, result);
@@ -6626,6 +6673,7 @@ async function resolveProxyWithCache({
 if (require.main === module) {
   // Страховка на случай промисов вне запросов (таймеры, почта): лог вместо падения процесса.
   process.on('unhandledRejection', (e) => console.error('unhandledRejection:', diagnosticCategory(e)));
+  syncJournal.recover(() => loadUsersReadOnly()._byId);
   const LISTEN_PORT = Number(process.env.ANIPULSE_PORT || 8090);
   server.listen(LISTEN_PORT, '127.0.0.1', () => {
     const addr = server.address();

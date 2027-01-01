@@ -406,13 +406,15 @@ private fun NativePlayer(
             if (event == Lifecycle.Event.ON_RESUME) resumed = true
             if (event == Lifecycle.Event.ON_PAUSE) resumed = false
             if (event == Lifecycle.Event.ON_STOP) {
-                exo.pause()
+                // Сначала отмечаем явную отправку. pause() может синхронно вызвать
+                // onIsPlayingChanged(false) и поставить в очередь тот же POST.
                 val dur = exo.duration
                 if (loadedStreamKey != null && mediaReadyStreamKey == loadedStreamKey && dur != C.TIME_UNSET && dur > 0L) {
                     lastCloudSyncAtMs = System.currentTimeMillis()
                     viewModel.saveProgress(exo.currentPosition, dur, loadedEpisode, pushCloud = true)
                     runCatching { AniPulseWidgetProvider.updateAllWidgets(context) }
                 }
+                exo.pause()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -1053,7 +1055,6 @@ private fun NativePlayer(
         if (sleepTimerEndMs <= 0L) return@LaunchedEffect
         val waitMs = (sleepTimerEndMs - System.currentTimeMillis()).coerceAtLeast(0L)
         delay(waitMs)
-        exo.pause()
         if (loadedStreamKey != null && mediaReadyStreamKey == loadedStreamKey) {
             val dur = exo.duration
             if (dur != C.TIME_UNSET && dur > 0L) {
@@ -1062,6 +1063,7 @@ private fun NativePlayer(
             }
             runCatching { AniPulseWidgetProvider.updateAllWidgets(context) }
         }
+        exo.pause()
         sleepTimerEndMs = 0L
         sleepTimerMinutes = 0
         Toast.makeText(context, "Таймер сна: воспроизведение на паузе", Toast.LENGTH_SHORT).show()

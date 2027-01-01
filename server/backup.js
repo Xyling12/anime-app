@@ -611,6 +611,12 @@ function restoreBackup(backupFile, options = {}) {
   const outDir = options.outDir;
   if (!outDir) throw new Error("restoreBackup requires outDir");
   const resolvedOut = path.resolve(String(outDir));
+  // Журнал рабочей базы нельзя накладывать на восстановленный снимок по совпавшим ID.
+  for (const name of ["sync.pending.json", "sync.pending.json.writing", "sync.json.writing"]) {
+    if (fs.lstatSync(path.join(resolvedOut, name), { throwIfNoEntry: false })) {
+      throw new Error("restore_target_conflict: " + name);
+    }
+  }
 
   // 1. Валидируем ВЕСЬ архив в памяти ДО записи первого файла на диск.
   const { bundle, encrypted } = readBackupBundle(backupFile, options);
@@ -1428,7 +1434,10 @@ async function createBackup(options = {}) {
 
   // Перед чтением снимка просим живой шлюз сбросить RAM-буферы на диск.
   assertRestoreComplete(dataDir);
-  await triggerPreBackupFlush(dataDir);
+  const flush = await triggerPreBackupFlush(dataDir);
+  if (!flush.ok && fs.existsSync(path.join(dataDir, "sync.pending.json"))) {
+    throw new Error("Uncheckpointed sync changes: gateway flush required");
+  }
 
   const key = useEncryption ? loadEncryptionKey(keyFile) : null;
   const timestamp = formatDate();

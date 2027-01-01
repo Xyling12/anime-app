@@ -226,6 +226,7 @@ compare_host "$HOST" /opt/anipulse/data-retention.js    server/data-retention.js
 compare_host "$HOST" /opt/anipulse/donate.js            server/donate.js                                  "Контур меценатов ЮMoney (donate.js)"
 compare_host "$HOST" /opt/anipulse/donate-funnel.js     server/donate-funnel.js                           "Воронка поддержки (donate-funnel.js)"
 compare_host "$HOST" /opt/anipulse/watch-party.js       server/watch-party.js                             "Комнаты «Смотреть вместе» (watch-party.js)"
+compare_host "$HOST" /opt/anipulse/sync-durability.js   server/sync-durability.js                      "Журнал прогресса (sync-durability.js)"
 compare_host "$HOST" /opt/anipulse/wave3.js             server/wave3.js                                   "Семейные профили, аналитика, списки, голоса (wave3.js)"
 compare_host "$HOST" /opt/anipulse/hls-sign.js          server/hls-sign.js                                "HMAC-подпись HLS и edge-перезапись (hls-sign.js)"
 compare_host "$HOST" /opt/anipulse/kodik-check.js       server/kodik-check.js                             "Проверка Kodik (kodik-check.js)"

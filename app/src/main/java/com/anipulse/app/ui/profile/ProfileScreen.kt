@@ -73,9 +73,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -129,6 +132,44 @@ fun ProfileScreen(
     viewModel: ProfileViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
+    val logoutStep by viewModel.logoutStep.collectAsState()
+    logoutStep?.let { step ->
+        val saving = step == LogoutStep.Saving
+        AlertDialog(
+            onDismissRequest = { viewModel.decideLogout(false) },
+            title = { Text(if (saving) "Сохраняем данные перед выходом" else "Не удалось подтвердить сохранение") },
+            text = {
+                Text(
+                    if (saving) "Проверяем историю, избранное и удаления. Это может занять несколько секунд."
+                    else "При выходе данные аккаунта на этом устройстве будут очищены. " +
+                        "Последние изменения могут потеряться. Можно отменить выход и повторить позже.",
+                )
+            },
+            confirmButton = {
+                if (!saving) {
+                    val cancelFocus = remember { FocusRequester() }
+                    if (rememberIsTv()) {
+                        LaunchedEffect(cancelFocus) {
+                            withFrameNanos {}
+                            runCatching { cancelFocus.requestFocus() }
+                        }
+                    }
+                    Button(
+                        onClick = { viewModel.decideLogout(false) },
+                        modifier = Modifier.focusRequester(cancelFocus).tvFocusHighlight(RoundedCornerShape(12.dp)),
+                    ) { Text("Отменить выход") }
+                }
+            },
+            dismissButton = {
+                if (!saving) {
+                    TextButton(
+                        onClick = { viewModel.decideLogout(true) },
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(12.dp)),
+                    ) { Text("Выйти без сохранения") }
+                }
+            },
+        )
+    }
     var showAchievementsFirst by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(requestedRankings) {
         requestedRankings?.let {
@@ -300,7 +341,7 @@ private fun ProfileRedesign(
                 bindEmailDialog = true
             },
             onLogout = { viewModel.logout(); profileDialog = null },
-            onLogoutAll = { viewModel.logoutAllDevices(); profileDialog = null },
+            onLogoutAll = { viewModel.logout(allDevices = true); profileDialog = null },
             onRequestDeleteAccount = {
                 profileDialog = null
                 viewModel.clearAuthError()
